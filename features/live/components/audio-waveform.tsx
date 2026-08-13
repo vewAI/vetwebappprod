@@ -13,6 +13,7 @@ export function AudioWaveform({ isActive, mode, className }: AudioWaveformProps)
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animationRef = useRef<number>(0);
   const phaseRef = useRef(0);
+  const drawRef = useRef<(() => void) | null>(null);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -98,10 +99,13 @@ export function AudioWaveform({ isActive, mode, className }: AudioWaveformProps)
       }
     }
 
-    animationRef.current = requestAnimationFrame(draw);
+    if (drawRef.current) {
+      animationRef.current = requestAnimationFrame(drawRef.current);
+    }
   }, [mode]);
 
   useEffect(() => {
+    drawRef.current = draw;
     animationRef.current = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(animationRef.current);
   }, [draw]);
