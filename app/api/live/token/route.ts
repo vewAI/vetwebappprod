@@ -117,11 +117,13 @@ export async function POST(req: Request) {
     );
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  // Never send the provider credential to the browser. The current client
+  // connects directly to Gemini, so Live remains disabled until a server-side
+  // proxy or provider-supported short-lived token is available.
+  if (!process.env.GEMINI_API_KEY) {
     return NextResponse.json(
-      { error: "Gemini API key not configured" },
-      { status: 500 }
+      { error: "Live service is not configured" },
+      { status: 503 }
     );
   }
 
@@ -154,10 +156,10 @@ export async function POST(req: Request) {
       console.warn("Case existence check failed (transient):", e);
     }
 
-    return NextResponse.json({
-      token: apiKey,
-      model: "gemini-3.1-flash-live-preview",
-    });
+    return NextResponse.json(
+      { error: "Live service is temporarily unavailable" },
+      { status: 503 }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
