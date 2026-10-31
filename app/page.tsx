@@ -288,7 +288,7 @@ export default function HomePage() {
                 variant="sessions-outline"
                 className="rounded-full border-sessions/50 bg-sessions/10 text-sessions-foreground hover:bg-sessions/20 hover:text-sessions-foreground dark:border-sessions/40 dark:text-white"
               >
-                <Link href="/live">Jump into training</Link>
+                <Link href="/case-sessions">Join Active Session (Code)</Link>
               </Button>
             </div>
           </div>

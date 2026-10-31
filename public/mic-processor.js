@@ -10,6 +10,10 @@
  * plain JavaScript. Do NOT use TypeScript syntax (e.g. `private` class
  * fields or type annotations) — it will throw a SyntaxError in the
  * AudioWorklet module and the mic will silently fail.
+ *
+ * PERFORMANCE: Chunks are accumulated to ~100ms (1,600 samples at 16 kHz)
+ * before posting. This reduces WebSocket messages from ~375/sec to ~10/sec,
+ * cutting Base64 overhead and network chatter dramatically.
  */
 class MicProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -20,6 +24,12 @@ class MicProcessor extends AudioWorkletProcessor {
     // Buffer enough samples for one output frame at target rate
     this.buffer = new Float32Array(Math.ceil(128 * this.resampleRatio) + 1);
     this.bufferPos = 0;
+
+    // Accumulator: collect downsampled Int16 samples until we have ~100ms
+    // worth (1,600 samples at 16 kHz = 3,200 bytes per chunk).
+    this.TARGET_SAMPLES = 1600;
+    this.accumulator = new Int16Array(this.TARGET_SAMPLES + 256); // small headroom
+    this.accumulatorPos = 0;
   }
 
   process(inputs) {
@@ -34,7 +44,7 @@ class MicProcessor extends AudioWorkletProcessor {
     // Collect input samples into buffer
     for (let i = 0; i < inputLen; i++) {
       if (this.bufferPos >= this.buffer.length) {
-        // Flush and downsample
+        // Flush and downsample into the accumulator
         this.flushAndDownsample();
         this.bufferPos = 0;
       }
@@ -46,7 +56,6 @@ class MicProcessor extends AudioWorkletProcessor {
 
   flushAndDownsample() {
     const outputLen = Math.floor((this.bufferPos - 1) / this.resampleRatio) + 1;
-    const int16 = new Int16Array(outputLen);
 
     for (let i = 0; i < outputLen; i++) {
       const srcIdx = Math.floor(i * this.resampleRatio);
@@ -58,10 +67,18 @@ class MicProcessor extends AudioWorkletProcessor {
 
       // Clamp and convert to int16
       const s = Math.max(-1, Math.min(1, sample));
-      int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      this.accumulator[this.accumulatorPos++] = s < 0 ? s * 0x8000 : s * 0x7fff;
     }
 
-    this.port.postMessage(int16.buffer, [int16.buffer]);
+    // Post the chunk only when accumulator reaches the target (~100ms)
+    if (this.accumulatorPos >= this.TARGET_SAMPLES) {
+      const chunk = new Int16Array(this.accumulatorPos);
+      chunk.set(this.accumulator.subarray(0, this.accumulatorPos));
+      this.port.postMessage(chunk.buffer, [chunk.buffer]);
+      // Reset accumulator (re-allocate since the buffer was transferred)
+      this.accumulator = new Int16Array(this.TARGET_SAMPLES + 256);
+      this.accumulatorPos = 0;
+    }
   }
 }
 

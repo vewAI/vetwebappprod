@@ -285,6 +285,12 @@ function cleanValue(value: string): string {
     .trim();
 }
 
+// In-memory cache for case findings (immutable during a session).
+// Keyed by caseId, each entry holds the raw findings text and a timestamp.
+// TTL of 15 minutes avoids stale data if findings are edited between sessions.
+const FINDINGS_CACHE_TTL_MS = 15 * 60 * 1000;
+const findingsCache = new Map<string, { physical: string; diagnostic: string; fetchedAt: number }>();
+
 export async function POST(request: Request) {
   try {
     const auth = await requireUser(request);
@@ -304,18 +310,38 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "caseId and userText or assistantText are required" }, { status: 400 });
     }
 
-    const { supabase } = auth;
-    const { data: caseRow, error } = await supabase
-      .from("cases")
-      .select("physical_exam_findings, diagnostic_findings")
-      .eq("id", caseId)
-      .maybeSingle();
-    if (error || !caseRow) {
-      return NextResponse.json({ error: "Case not found" }, { status: 404 });
-    }
+    // Check in-memory cache first (findings are immutable during a session)
+    let physText = "";
+    let diagText = "";
+    const cached = findingsCache.get(caseId);
 
-    const physText = typeof caseRow.physical_exam_findings === "string" ? caseRow.physical_exam_findings : "";
-    const diagText = typeof caseRow.diagnostic_findings === "string" ? caseRow.diagnostic_findings : "";
+    if (cached && Date.now() - cached.fetchedAt < FINDINGS_CACHE_TTL_MS) {
+      physText = cached.physical;
+      diagText = cached.diagnostic;
+    } else {
+      const { supabase } = auth;
+      const { data: caseRow, error } = await supabase
+        .from("cases")
+        .select("physical_exam_findings, diagnostic_findings")
+        .eq("id", caseId)
+        .maybeSingle();
+      if (error || !caseRow) {
+        return NextResponse.json({ error: "Case not found" }, { status: 404 });
+      }
+
+      physText = typeof caseRow.physical_exam_findings === "string" ? caseRow.physical_exam_findings : "";
+      diagText = typeof caseRow.diagnostic_findings === "string" ? caseRow.diagnostic_findings : "";
+
+      findingsCache.set(caseId, { physical: physText, diagnostic: diagText, fetchedAt: Date.now() });
+
+      // Evict old entries (keep cache bounded)
+      if (findingsCache.size > 50) {
+        const now = Date.now();
+        for (const [key, entry] of findingsCache) {
+          if (now - entry.fetchedAt > FINDINGS_CACHE_TTL_MS) findingsCache.delete(key);
+        }
+      }
+    }
 
     const items: FindingItem[] = [];
     const seen = new Set<string>();
@@ -330,7 +356,8 @@ export async function POST(request: Request) {
     const physEntries = extractFindingsEntries(physText);
     const physAllowed = stageAllowsReveal("physical", stageType);
 
-    if (physAllowed && (requestedCanonical.size > 0 || userText.trim())) {      for (const entry of physEntries) {
+    if (physAllowed && (requestedCanonical.size > 0 || userText.trim())) {
+      for (const entry of physEntries) {
         if (isGarbageEntry(entry.label, entry.value)) continue;
         const entryKeys = canonicalKeysForLabel(entry.label);
         const canonicalHit = entryKeys.some((k) => requestedCanonical.has(k));
