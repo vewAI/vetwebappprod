@@ -1202,6 +1202,7 @@ export function LiveSession({
             stageTitle={currentStage?.title ?? ""}
             isSpeaking={live.isSpeaking}
             waveformMode={live.status === "connected" ? waveformMode : "idle"}
+            caseId={caseItem.id}
             getLevel={waveformMode === "speaking" ? player.getOutputLevel : mic.getMicLevel}
           />
         </div>

@@ -1,22 +1,30 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import Image from "next/image";
 import type { PersonaInstruction } from "../types";
 import { AudioWaveform } from "./audio-waveform";
+import { OpenSplineAvatar } from "./OpenSplineAvatar";
 
 type PersonaHeaderProps = {
   persona: PersonaInstruction | null;
   stageTitle: string;
   isSpeaking: boolean;
   waveformMode?: "speaking" | "listening" | "idle";
+  caseId?: string;
   /** Real-time audio level source so the waveform reflects actual sound. */
   getLevel?: () => number;
 };
 
 // Horizontal header: avatar + identity on the left, stage and voice activity
 // on the right — keeps the vertical space for the conversation transcript.
-export function PersonaHeader({ persona, stageTitle, isSpeaking, waveformMode = "idle", getLevel }: PersonaHeaderProps) {
+export function PersonaHeader({
+  persona,
+  stageTitle,
+  isSpeaking,
+  waveformMode = "idle",
+  caseId,
+  getLevel,
+}: PersonaHeaderProps) {
   const roleLabel =
     persona?.roleKey === "owner"
       ? "Pet Owner"
@@ -35,29 +43,14 @@ export function PersonaHeader({ persona, stageTitle, isSpeaking, waveformMode = 
           : "border-border bg-primary/5"
       )}
     >
-      {/* Portrait (current speaker — highlighted) */}
-      <div
-        className={cn(
-          "relative h-16 w-16 shrink-0 overflow-hidden rounded-full border-[3px] transition-all duration-500 sm:h-[4.5rem] sm:w-[4.5rem]",
-          isSpeaking
-            ? "border-primary shadow-[0_0_22px_rgba(59,130,246,0.55)] scale-105"
-            : "border-primary/50 shadow-md"
-        )}
-      >
-        {persona?.portraitUrl ? (
-          <Image
-            src={persona.portraitUrl}
-            alt={persona.displayName}
-            fill
-            className="object-cover"
-            sizes="72px"
-          />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center bg-muted text-xl font-semibold text-muted-foreground">
-            {persona?.displayName?.charAt(0) ?? "?"}
-          </div>
-        )}
-      </div>
+      {/* Live OpenSpline Video / 2D Reactive Avatar */}
+      <OpenSplineAvatar
+        persona={persona}
+        isSpeaking={isSpeaking}
+        caseId={caseId}
+        size="md"
+        showToggle={true}
+      />
 
       {/* Identity */}
       <div className="min-w-0">
