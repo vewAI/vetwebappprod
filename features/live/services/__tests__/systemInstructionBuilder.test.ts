@@ -53,7 +53,7 @@ describe("buildPersonaSystemInstruction", () => {
       },
     });
 
-    expect(result.systemInstruction).toContain("SHARED CLASSIC CHAT GUIDELINES");
+    expect(result.systemInstruction).toContain("LIVE SESSION GUIDELINES");
     expect(result.systemInstruction).toContain("CLASSIC ROLE-INFO LAYER (getOwnerPrompt)");
     expect(result.systemInstruction).toContain("You are worried but cooperative");
 
@@ -101,12 +101,83 @@ describe("buildPersonaSystemInstruction", () => {
         ...stage,
         id: "stage-3",
         title: "Laboratory Tests",
-        settings: { stage_type: "laboratory" },
+        settings: { stage_type: "diagnostic" },
       },
       personaRoleKey: "veterinary-nurse",
     });
 
     expect(labResult.systemInstruction).toContain("Diagnostic/Lab Results:");
+    expect(labResult.systemInstruction).toContain("CURRENT STAGE: Laboratory Tests (laboratory)");
     expect(labResult.systemInstruction).toContain("Elevated lactate");
+  });
+
+  it("gives the owner author-supplied exercise facts when the persona background omits them", () => {
+    const result = buildPersonaSystemInstruction({
+      caseItem: {
+        ...caseItem,
+        details: "2 Presenting signs and clinical history\n2.4 Frequency, severity and triggers\nToday 30 km hilly; usual rides 10–15 km flat.\nEssential\n3.6 Exercise, work, training or daily activity\nUsually 10–15 km flat.\nEssential",
+      },
+      stage,
+      personaRoleKey: "owner",
+      ownerBackground: "She thought it was an enjoyable weekend hack.",
+    });
+
+    expect(result.systemInstruction).toContain("AUTHOR-SUPPLIED HISTORY FACTS");
+    expect(result.systemInstruction).toContain("Today 30 km hilly; usual rides 10–15 km flat.");
+    expect(result.systemInstruction).toContain("these take precedence over shorthand owner background");
+  });
+
+  describe("difficulty-based clinical reasoning guidance for veterinary nurse", () => {
+    it("scaffolds student reasoning without quizzing the clinician when difficulty is Easy", () => {
+      const easyResult = buildPersonaSystemInstruction({
+        caseItem: { ...caseItem, difficulty: "Easy" },
+        stage: { ...stage, settings: { stage_type: "physical" } },
+        personaRoleKey: "veterinary-nurse",
+      });
+
+      expect(easyResult.systemInstruction).toContain("CLINICAL REASONING GUIDANCE (EARLY-YEAR / NOVICE STUDENT SCAFFOLDING)");
+      expect(easyResult.systemInstruction).toContain("NO SOCRATIC QUIZZING OF THE CLINICIAN");
+      expect(easyResult.systemInstruction).toContain("NEVER ask the doctor 'What do you think?'");
+      expect(easyResult.systemInstruction).toContain("Never ask for a differential or justification before making the requested result available");
+      expect(easyResult.systemInstruction).toContain("NON-SPOILER GUARDRAIL");
+      expect(easyResult.systemInstruction).toContain("CLINICAL REASONING SCAFFOLDING (EASY DIFFICULTY)");
+      expect(easyResult.systemInstruction).toContain("EQUINE CLINICAL DISTINCTION - DIGITAL PULSES VS PERIPHERAL PULSES");
+    });
+
+    it("provides standard professional assistance when difficulty is Medium", () => {
+      const mediumResult = buildPersonaSystemInstruction({
+        caseItem: { ...caseItem, difficulty: "Medium" },
+        stage: { ...stage, settings: { stage_type: "physical" } },
+        personaRoleKey: "veterinary-nurse",
+      });
+
+      expect(mediumResult.systemInstruction).toContain("CLINICAL REASONING GUIDANCE (INTERMEDIATE CLINICAL PRACTICE)");
+      expect(mediumResult.systemInstruction).toContain("standard professional clinical assistance");
+      expect(mediumResult.systemInstruction).not.toContain("EARLY-YEAR / NOVICE");
+    });
+
+    it("enforces strict exam neutrality and no hints when difficulty is Hard", () => {
+      const hardResult = buildPersonaSystemInstruction({
+        caseItem: { ...caseItem, difficulty: "Hard" },
+        stage: { ...stage, settings: { stage_type: "physical" } },
+        personaRoleKey: "veterinary-nurse",
+      });
+
+      expect(hardResult.systemInstruction).toContain("CLINICAL REASONING GUIDANCE (ADVANCED / EXAM SIMULATION)");
+      expect(hardResult.systemInstruction).toContain("STRICT NEUTRALITY");
+      expect(hardResult.systemInstruction).toContain("EXAM CONDITIONS (HARD DIFFICULTY)");
+      expect(hardResult.systemInstruction).not.toContain("SOCRATIC QUESTIONS");
+    });
+
+    it("does not include nurse clinical reasoning guidance for non-clinical roles (owner)", () => {
+      const ownerResult = buildPersonaSystemInstruction({
+        caseItem: { ...caseItem, difficulty: "Easy" },
+        stage: { ...stage, settings: { stage_type: "history" } },
+        personaRoleKey: "owner",
+      });
+
+      expect(ownerResult.systemInstruction).not.toContain("CLINICAL REASONING GUIDANCE");
+      expect(ownerResult.systemInstruction).not.toContain("SOCRATIC QUESTIONS");
+    });
   });
 });

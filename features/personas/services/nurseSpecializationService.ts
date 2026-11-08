@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { NurseSpecialization } from "@/features/personas/models/nurseSpecialization";
 import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
+import { findDistinctAlternativeVoice, normalizeVoiceId } from "@/features/personas/utils/personaVoiceValidation";
 
 export async function getNurseForSpecies(supabase: SupabaseClient, species?: string | null): Promise<NurseSpecialization | null> {
   if (!species) return null;
@@ -29,6 +30,7 @@ export async function getNurseForSpecies(supabase: SupabaseClient, species?: str
     labReferenceRanges: data.lab_reference_ranges ?? null,
     vitalReferenceRanges: data.vital_reference_ranges ?? null,
     commonPathologies: data.common_pathologies ?? null,
+    bundledTests: (data.metadata?.bundled_tests as Record<string, string[]> | undefined) ?? data.bundled_tests ?? null,
     metadata: data.metadata ?? null,
     createdAt: data.created_at ?? undefined,
     updatedAt: data.updated_at ?? undefined,
@@ -50,7 +52,7 @@ export async function applySpecializedNurse(supabase: SupabaseClient, caseId: st
   // Check existing persona for the case
   const { data: existing, error: fetchError } = await supabase
     .from("case_personas")
-    .select("generated_by, id")
+    .select("generated_by, id, display_name, metadata")
     .eq("case_id", caseId)
     .eq("role_key", "veterinary-nurse")
     .maybeSingle();
@@ -60,19 +62,52 @@ export async function applySpecializedNurse(supabase: SupabaseClient, caseId: st
     // continue with upsert (best-effort)
   }
 
-  if (existing && existing.generated_by === "manual") {
-    // Respect manual edits
+  // Respect truly manual edits by professors, but NOT the old generic Martin Lambert placeholder
+  // and NOT personas missing species specialization metadata
+  const hasSpecialization = Boolean((existing?.metadata as Record<string, unknown> | null)?.nurseSpecialization);
+  if (existing && existing.generated_by === "manual" && existing.display_name !== "Martin Lambert" && hasSpecialization) {
     return;
   }
 
+  // Check if owner persona exists on this case and avoid duplicate voices
+  let effectiveNurseVoice = nurse.voiceId ?? undefined;
+  const { data: siblingPersonas } = await supabase
+    .from("case_personas")
+    .select("role_key, metadata")
+    .eq("case_id", caseId);
+
+  if (siblingPersonas && siblingPersonas.length > 0 && effectiveNurseVoice) {
+    const takenVoiceIds: string[] = [];
+    siblingPersonas.forEach((p) => {
+      if (p.role_key === "veterinary-nurse") return;
+      const m = p.metadata as Record<string, unknown> | null;
+      const v = (m?.voiceId ?? (m?.identity as Record<string, unknown>)?.voiceId) as string | undefined;
+      if (v) takenVoiceIds.push(v);
+    });
+    if (takenVoiceIds.some((taken) => normalizeVoiceId(taken) === normalizeVoiceId(effectiveNurseVoice))) {
+      effectiveNurseVoice = findDistinctAlternativeVoice(takenVoiceIds, nurse.sex, effectiveNurseVoice);
+    }
+  }
+
   const metadata: Record<string, unknown> = {
+    sex: nurse.sex ?? undefined,
+    voiceId: effectiveNurseVoice,
+    identity: {
+      sex: nurse.sex ?? undefined,
+      voiceId: effectiveNurseVoice,
+    },
     nurseSpecialization: {
       id: nurse.id,
       speciesKey: nurse.speciesKey,
+      displayName: nurse.displayName,
+      imageUrl: nurse.imageUrl,
+      sex: nurse.sex,
+      voiceId: effectiveNurseVoice,
       skills: nurse.skills,
       labReferenceRanges: nurse.labReferenceRanges,
       vitalReferenceRanges: nurse.vitalReferenceRanges,
       commonPathologies: nurse.commonPathologies,
+      bundledTests: nurse.bundledTests,
     },
   };
 
@@ -83,6 +118,7 @@ export async function applySpecializedNurse(supabase: SupabaseClient, caseId: st
     behavior_prompt: nurse.behaviorPrompt,
     metadata,
     image_url: nurse.imageUrl ?? null,
+    sex: nurse.sex ?? null,
     status: "ready",
     generated_by: "system",
   };
@@ -92,4 +128,49 @@ export async function applySpecializedNurse(supabase: SupabaseClient, caseId: st
   if (upsertError) {
     console.error("Failed to upsert specialized nurse persona", upsertError);
   }
+}
+
+/** Refresh clinical knowledge in automatically assigned case nurses after an admin save. */
+export async function refreshSpecializedNurseCases(
+  supabase: SupabaseClient,
+  speciesKey: string,
+): Promise<number> {
+  const nurse = await getNurseForSpecies(supabase, speciesKey);
+  if (!nurse) throw new Error("Saved nurse specialization could not be reloaded");
+
+  const { data: personas, error: fetchError } = await supabase
+    .from("case_personas")
+    .select("id, metadata")
+    .eq("role_key", "veterinary-nurse")
+    .eq("generated_by", "system")
+    .contains("metadata", { nurseSpecialization: { speciesKey: nurse.speciesKey } });
+  if (fetchError) throw fetchError;
+
+  for (const persona of personas ?? []) {
+    const metadata = (persona.metadata ?? {}) as Record<string, unknown>;
+    const previous = (metadata.nurseSpecialization ?? {}) as Record<string, unknown>;
+    const { error: updateError } = await supabase
+      .from("case_personas")
+      .update({
+        metadata: {
+          ...metadata,
+          nurseSpecialization: {
+            ...previous,
+            id: nurse.id,
+            speciesKey: nurse.speciesKey,
+            displayName: nurse.displayName,
+            skills: nurse.skills,
+            labReferenceRanges: nurse.labReferenceRanges,
+            vitalReferenceRanges: nurse.vitalReferenceRanges,
+            commonPathologies: nurse.commonPathologies,
+            bundledTests: nurse.bundledTests,
+          },
+        },
+      })
+      .eq("id", persona.id)
+      .eq("generated_by", "system");
+    if (updateError) throw updateError;
+  }
+
+  return personas?.length ?? 0;
 }

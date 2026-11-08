@@ -3,6 +3,7 @@ import { getSupabaseAdminClient } from "@/lib/supabase-admin";
 import { requireAdmin, requireUser } from "@/app/api/_lib/auth";
 import { caseConfig } from "@/features/config/case-config";
 import { resolveChatPersonaRoleKey } from "@/features/chat/utils/persona-guardrails";
+import { publicStageSettings, validateRecheckOutcomes } from "@/features/stages/recheckPlan";
 
 type RouteContext = { params: Promise<{ caseId: string }> };
 
@@ -28,7 +29,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
       // Keep runtime clients on a deliberately small DTO.
       const stages = auth.role === "admin"
         ? data
-        : data.map(({ stage_prompt: _stagePrompt, ...stage }) => stage);
+        : data.map((stage) => {
+            const publicStage = { ...stage };
+            delete publicStage.stage_prompt;
+            publicStage.settings = publicStageSettings(stage.settings);
+            return publicStage;
+          });
       return NextResponse.json({ stages, source: "db" });
     }
   }
@@ -88,10 +94,25 @@ export async function PUT(request: NextRequest, context: RouteContext) {
   for (let i = 0; i < stages.length; i += 1) {
     const stage = stages[i] as Record<string, unknown>;
     if (typeof stage.title !== "string" || stage.title.trim().length === 0) {
-      return NextResponse.json({ error: `Stage ${i}: title is required` }, { status: 400 });
+      return NextResponse.json({ error: `Stage ${i + 1}: title is required` }, { status: 400 });
     }
     if (typeof stage.persona_role_key !== "string" || stage.persona_role_key.trim().length === 0) {
-      return NextResponse.json({ error: `Stage ${i}: persona_role_key is required` }, { status: 400 });
+      return NextResponse.json({ error: `Stage ${i + 1}: persona_role_key is required` }, { status: 400 });
+    }
+    const settings = stage.settings as Record<string, unknown> | undefined;
+    if (stage.is_active !== false && settings?.stage_type === "recheck_transition") {
+      const hasPreviousEncounter = stages.slice(0, i).some((previous) => previous.is_active !== false &&
+        (previous.settings as Record<string, unknown> | undefined)?.stage_type !== "recheck_transition");
+      const hasNextEncounter = stages.slice(i + 1).some((following) => following.is_active !== false &&
+        (following.settings as Record<string, unknown> | undefined)?.stage_type !== "recheck_transition");
+      if (typeof stage.transition_message !== "string" || !stage.transition_message.trim() ||
+          !hasPreviousEncounter || !hasNextEncounter) {
+        return NextResponse.json({ error: `Stage ${i + 1}: recheck transition needs a message between two active encounters` }, { status: 400 });
+      }
+      if (settings.recheck_outcomes !== undefined) {
+        const outcomeError = validateRecheckOutcomes(settings.recheck_outcomes);
+        if (outcomeError) return NextResponse.json({ error: `Stage ${i + 1}: ${outcomeError}` }, { status: 400 });
+      }
     }
   }
 

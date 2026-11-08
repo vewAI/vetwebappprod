@@ -18,8 +18,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Loader2, Plus, Trash2, Edit, Save, X } from "lucide-react";
+import { Loader2, Plus, Trash2, Edit, Save, X, ClipboardList, Search, Layers } from "lucide-react";
 import { getAccessToken } from "@/lib/auth-headers";
+import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
+import { BulkReferenceRangesDialog } from "@/features/personas/components/BulkReferenceRangesDialog";
+import { BundledTestsEditor } from "@/features/personas/components/BundledTestsEditor";
+import { LabReferenceRangesTable } from "@/features/personas/components/LabReferenceRangesTable";
+import {
+  getDefaultBundledTests,
+  renameTestInBundles,
+  STANDARD_BUNDLE_DEFINITIONS,
+  type BundledTestsMap,
+} from "@/features/personas/utils/bundledTests";
 
 type Skill = {
   name: string;
@@ -39,6 +49,7 @@ type Specialization = {
   lab_reference_ranges: Record<string, string>;
   vital_reference_ranges: Record<string, string>;
   common_pathologies: string[];
+  bundled_tests?: BundledTestsMap;
   metadata?: Record<string, unknown>;
 };
 
@@ -62,6 +73,8 @@ const emptySpec = (): Specialization => ({
   lab_reference_ranges: {},
   vital_reference_ranges: {},
   common_pathologies: [],
+  bundled_tests: getDefaultBundledTests(),
+  metadata: { bundled_tests: getDefaultBundledTests() },
 });
 
 export default function NurseSpecializationsPage() {
@@ -79,6 +92,7 @@ export default function NurseSpecializationsPage() {
   const [newSkillDesc, setNewSkillDesc] = useState("");
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState("");
 
   const fetchSpecs = useCallback(async () => {
     setLoading(true);
@@ -89,7 +103,14 @@ export default function NurseSpecializationsPage() {
       });
       if (res.ok) {
         const data = await res.json();
-        setSpecs(data.specializations ?? []);
+        const loaded = (data.specializations ?? []).map((s: any) => ({
+          ...s,
+          bundled_tests:
+            (s.metadata?.bundled_tests as BundledTestsMap | undefined) ??
+            s.bundled_tests ??
+            getDefaultBundledTests(),
+        }));
+        setSpecs(loaded);
       } else {
         console.error("Failed to fetch specializations:", res.status);
       }
@@ -107,6 +128,20 @@ export default function NurseSpecializationsPage() {
   const handleSave = async (spec: Specialization) => {
     setSaving(true);
     try {
+      const activeBundles =
+        (spec.metadata?.bundled_tests as BundledTestsMap | undefined) ??
+        spec.bundled_tests ??
+        getDefaultBundledTests();
+
+      const specToSave = {
+        ...spec,
+        bundled_tests: activeBundles,
+        metadata: {
+          ...(spec.metadata ?? {}),
+          bundled_tests: activeBundles,
+        },
+      };
+
       const token = await getAccessToken().catch(() => null);
       const res = await fetch("/api/admin/nurse-specializations", {
         method: "POST",
@@ -114,12 +149,14 @@ export default function NurseSpecializationsPage() {
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify(spec),
+        body: JSON.stringify(specToSave),
       });
       if (res.ok) {
+        const saved = await res.json();
         await fetchSpecs();
         setEditingId(null);
         setCreateDialogOpen(false);
+        setSaveNotice(saved.warning ?? `Saved changes to ${spec.display_name}.`);
       } else {
         const err = await res.json();
         alert(err.error ?? "Save failed");
@@ -151,8 +188,15 @@ export default function NurseSpecializationsPage() {
   };
 
   const startEdit = (spec: Specialization) => {
+    setSaveNotice("");
     setEditingId(spec.species_key);
-    setEditForm({ ...spec });
+    setEditForm({
+      ...spec,
+      bundled_tests:
+        (spec.metadata?.bundled_tests as BundledTestsMap | undefined) ??
+        spec.bundled_tests ??
+        getDefaultBundledTests(),
+    });
   };
 
   const cancelEdit = () => {
@@ -160,30 +204,36 @@ export default function NurseSpecializationsPage() {
     setEditForm(emptySpec());
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[50vh]">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
-
   return (
-    <div className="max-w-5xl mx-auto p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Nurse Specializations</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Manage species-specific veterinary nurse personas with clinical knowledge bases.
-          </p>
-        </div>
-        <Button onClick={() => { setEditForm(emptySpec()); setCreateDialogOpen(true); }}>
+    <div className="container mx-auto px-4 pb-8">
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <Breadcrumb
+          className="mb-0"
+          items={[
+            { label: "Home", href: "/dashboard" },
+            { label: "Admin", href: "/admin" },
+            { label: "Nurse Specializations" },
+          ]}
+        />
+        <Button onClick={() => { setSaveNotice(""); setEditForm(emptySpec()); setCreateDialogOpen(true); }}>
           <Plus className="h-4 w-4 mr-2" /> Add Species
         </Button>
       </div>
 
-      {/* Species Cards */}
-      {specs.length === 0 ? (
+      <header className="mb-8 text-center">
+        <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">Nurse Specializations</h1>
+        <p className="mt-4 text-xl text-muted-foreground">
+          Manage species-specific veterinary nurse personas with clinical knowledge bases.
+        </p>
+      </header>
+
+      {saveNotice && <p role="status" className="mb-4 rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">{saveNotice}</p>}
+
+      {loading ? (
+        <div className="flex items-center justify-center min-h-[50vh]">
+          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        </div>
+      ) : specs.length === 0 ? (
         <div className="text-center py-12 text-muted-foreground">
           No nurse specializations found. Run the seed script or add species above.
         </div>
@@ -306,12 +356,16 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
           <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
             {Object.keys(spec.lab_reference_ranges ?? {}).length} lab refs
           </span>
+          <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full">
+            {Object.keys(spec.bundled_tests ?? (spec.metadata?.bundled_tests as BundledTestsMap | undefined) ?? getDefaultBundledTests()).length} bundles
+          </span>
         </div>
         <div className="flex gap-2">
           {isEditing ? (
             <>
               <Button size="sm" onClick={onSave} disabled={saving}>
                 {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
+                <span className="ml-1.5">{saving ? "Saving..." : "Save changes"}</span>
               </Button>
               <Button size="sm" variant="outline" onClick={onCancel}>
                 <X className="h-3 w-3" />
@@ -333,6 +387,7 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
       {/* Content */}
       {isEditing ? (
         <div className="p-4">
+          <p className="mb-3 text-sm text-muted-foreground">Changes are not saved automatically. Click Save changes when finished.</p>
           <SpecEditForm
             form={editForm}
             setForm={setEditForm}
@@ -354,6 +409,12 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
             newSkillDesc={newSkillDesc}
             setNewSkillDesc={setNewSkillDesc}
           />
+          <div className="mt-5 flex justify-end">
+            <Button type="button" onClick={onSave} disabled={saving}>
+              {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+              {saving ? "Saving..." : "Save changes"}
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="p-4 space-y-3">
@@ -368,7 +429,9 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
               Vital Ranges ({Object.keys(spec.vital_reference_ranges ?? {}).length})
             </summary>
             <div className="grid grid-cols-2 gap-x-6 gap-y-1 mt-2 ml-4">
-              {Object.entries(spec.vital_reference_ranges ?? {}).map(([k, v]) => (
+              {Object.entries(spec.vital_reference_ranges ?? {})
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([k, v]) => (
                 <span key={k} className="text-xs"><strong>{k}:</strong> {v}</span>
               ))}
             </div>
@@ -377,10 +440,31 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
             <summary className="cursor-pointer text-muted-foreground font-medium">
               Lab Reference Ranges ({Object.keys(spec.lab_reference_ranges ?? {}).length})
             </summary>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-1 mt-2 ml-4">
-              {Object.entries(spec.lab_reference_ranges ?? {}).map(([k, v]) => (
-                <span key={k} className="text-xs"><strong>{k}:</strong> {v}</span>
-              ))}
+            <div className="mt-2 ml-4">
+              <LabReferenceRangesTable ranges={spec.lab_reference_ranges ?? {}} bundles={spec.bundled_tests ?? {}} maxHeightClassName="max-h-60" />
+            </div>
+          </details>
+          <details className="text-sm">
+            <summary className="cursor-pointer text-muted-foreground font-medium">
+              Bundled Tests &amp; Profiles ({Object.keys(spec.bundled_tests ?? (spec.metadata?.bundled_tests as BundledTestsMap | undefined) ?? getDefaultBundledTests()).length} panels)
+            </summary>
+            <div className="space-y-2 mt-2 ml-4 max-h-64 overflow-y-auto pr-2">
+              {Object.entries(spec.bundled_tests ?? (spec.metadata?.bundled_tests as BundledTestsMap | undefined) ?? getDefaultBundledTests()).map(([bundleId, tests]) => {
+                const def = STANDARD_BUNDLE_DEFINITIONS.find((d) => d.id === bundleId);
+                const label = def?.label ?? bundleId.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+                return (
+                  <div key={bundleId} className="border-l-2 border-primary/40 pl-2.5 py-0.5">
+                    <span className="text-xs font-semibold text-foreground">{label} ({tests.length}):</span>
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {tests.map((t, idx) => (
+                        <span key={idx} className="text-[11px] bg-muted/80 text-foreground px-1.5 py-0.5 rounded border border-border/40 font-normal">
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </details>
           <details className="text-sm">
@@ -420,6 +504,59 @@ function SpecEditForm({ form, setForm, isNew, newLabKey, setNewLabKey, newLabVal
   newSkillDesc: string;
   setNewSkillDesc: (v: string) => void;
 }) {
+  const [bulkModalType, setBulkModalType] = useState<"lab" | "vital" | null>(null);
+  const [labSearch, setLabSearch] = useState("");
+  const [vitalSearch, setVitalSearch] = useState("");
+  const [editingRange, setEditingRange] = useState<{ kind: "lab" | "vital"; originalName: string; name: string; value: string } | null>(null);
+  const [editError, setEditError] = useState("");
+  const activeBundles = (form.metadata?.bundled_tests as BundledTestsMap | undefined)
+    ?? form.bundled_tests ?? getDefaultBundledTests();
+
+  const applyRangeEdit = () => {
+    if (!editingRange) return;
+    const name = editingRange.name.trim();
+    const value = editingRange.value.trim();
+    const ranges = editingRange.kind === "lab" ? form.lab_reference_ranges : form.vital_reference_ranges;
+    if (!name || !value) {
+      setEditError("Enter both a parameter name and a reference range.");
+      return;
+    }
+    if (Object.keys(ranges).some((key) => key !== editingRange.originalName && key.toLowerCase() === name.toLowerCase())) {
+      setEditError("A reference range with this parameter name already exists.");
+      return;
+    }
+    const updatedRanges = Object.fromEntries(Object.entries(ranges).map(([key, currentValue]) =>
+      key === editingRange.originalName ? [name, value] : [key, currentValue]
+    ));
+    if (editingRange.kind === "lab") {
+      const updatedBundles = renameTestInBundles(activeBundles, editingRange.originalName, name);
+      setForm({ ...form, lab_reference_ranges: updatedRanges, bundled_tests: updatedBundles, metadata: { ...(form.metadata ?? {}), bundled_tests: updatedBundles } });
+    } else {
+      setForm({ ...form, vital_reference_ranges: updatedRanges });
+    }
+    setEditingRange(null);
+    setEditError("");
+  };
+
+  const handleApplyBulk = (newRanges: Record<string, string>, mode: "merge" | "replace") => {
+    if (bulkModalType === "vital") {
+      setForm({
+        ...form,
+        vital_reference_ranges:
+          mode === "replace"
+            ? newRanges
+            : { ...form.vital_reference_ranges, ...newRanges },
+      });
+    } else if (bulkModalType === "lab") {
+      setForm({
+        ...form,
+        lab_reference_ranges:
+          mode === "replace"
+            ? newRanges
+            : { ...form.lab_reference_ranges, ...newRanges },
+      });
+    }
+  };
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-4">
@@ -477,24 +614,74 @@ function SpecEditForm({ form, setForm, isNew, newLabKey, setNewLabKey, newLabVal
 
       {/* Vital Reference Ranges */}
       <div>
-        <Label className="text-sm font-medium">Vital Reference Ranges</Label>
-        <div className="space-y-1 mt-1 mb-2">
-          {Object.entries(form.vital_reference_ranges).map(([k, v]) => (
-            <div key={k} className="flex items-center gap-2 text-xs">
-              <span className="font-medium w-40 truncate">{k}:</span>
-              <span className="flex-1">{v}</span>
-              <button className="text-destructive hover:text-destructive/80" onClick={() => {
-                const next = { ...form.vital_reference_ranges };
-                delete next[k];
-                setForm({ ...form, vital_reference_ranges: next });
-              }}><X className="h-3 w-3" /></button>
+        <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center gap-2">
+            <Label className="text-sm font-medium">Vital Reference Ranges</Label>
+            <span className="text-xs bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full">
+              {Object.keys(form.vital_reference_ranges).length}
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setBulkModalType("vital")}
+            className="h-7 text-xs gap-1 border-dashed hover:border-solid"
+          >
+            <ClipboardList className="h-3.5 w-3.5 text-primary" /> Bulk Paste
+          </Button>
+        </div>
+
+        {Object.keys(form.vital_reference_ranges).length > 6 && (
+          <div className="relative mb-2">
+            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              placeholder="Filter vital ranges..."
+              value={vitalSearch}
+              onChange={(e) => setVitalSearch(e.target.value)}
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+        )}
+
+        <div className="space-y-1 mt-1 mb-2 max-h-48 overflow-y-auto divide-y divide-border/40">
+          {Object.entries(form.vital_reference_ranges)
+            .filter(([k, v]) => !vitalSearch || k.toLowerCase().includes(vitalSearch.toLowerCase()) || v.toLowerCase().includes(vitalSearch.toLowerCase()))
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([k, v]) => (
+            <div key={k} className="flex items-center gap-2 py-1 text-xs">
+              <span className="font-medium w-40 truncate" title={k}>{k}:</span>
+              <span className="flex-1 truncate" title={v}>{v}</span>
+              <button
+                type="button"
+                aria-label={`Edit ${k}`}
+                title={`Edit ${k}`}
+                className="flex items-center gap-1 p-0.5 text-primary hover:text-primary/80"
+                onClick={() => { setEditingRange({ kind: "vital", originalName: k, name: k, value: v }); setEditError(""); }}
+              >
+                <Edit className="h-3.5 w-3.5" /> Edit
+              </button>
+              <button
+                type="button"
+                className="text-destructive hover:text-destructive/80 p-0.5"
+                onClick={() => {
+                  const next = { ...form.vital_reference_ranges };
+                  delete next[k];
+                  setForm({ ...form, vital_reference_ranges: next });
+                }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           ))}
+          {Object.keys(form.vital_reference_ranges).length === 0 && (
+            <p className="text-xs text-muted-foreground py-2 italic">No vital ranges added yet.</p>
+          )}
         </div>
         <div className="flex gap-2">
           <Input placeholder="Parameter" value={newVitalKey} onChange={(e) => setNewVitalKey(e.target.value)} className="flex-1" />
           <Input placeholder="Normal range" value={newVitalValue} onChange={(e) => setNewVitalValue(e.target.value)} className="flex-1" />
-          <Button size="sm" onClick={() => {
+          <Button size="sm" type="button" onClick={() => {
             if (!newVitalKey.trim()) return;
             setForm({ ...form, vital_reference_ranges: { ...form.vital_reference_ranges, [newVitalKey.trim()]: newVitalValue.trim() } });
             setNewVitalKey(""); setNewVitalValue("");
@@ -504,30 +691,112 @@ function SpecEditForm({ form, setForm, isNew, newLabKey, setNewLabKey, newLabVal
 
       {/* Lab Reference Ranges */}
       <div>
-        <Label className="text-sm font-medium">Lab Reference Ranges</Label>
-        <div className="space-y-1 mt-1 mb-2 max-h-40 overflow-y-auto">
-          {Object.entries(form.lab_reference_ranges).map(([k, v]) => (
-            <div key={k} className="flex items-center gap-2 text-xs">
-              <span className="font-medium w-32 truncate">{k}:</span>
-              <span className="flex-1 truncate">{v}</span>
-              <button className="text-destructive hover:text-destructive/80" onClick={() => {
-                const next = { ...form.lab_reference_ranges };
-                delete next[k];
-                setForm({ ...form, lab_reference_ranges: next });
-              }}><X className="h-3 w-3" /></button>
-            </div>
-          ))}
+        <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center gap-2">
+            <Label className="text-sm font-medium">Lab Reference Ranges</Label>
+            <span className="text-xs bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full">
+              {Object.keys(form.lab_reference_ranges).length}
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setBulkModalType("lab")}
+            className="h-7 text-xs gap-1 border-dashed hover:border-solid"
+          >
+            <ClipboardList className="h-3.5 w-3.5 text-primary" /> Bulk Paste
+          </Button>
+        </div>
+
+        {Object.keys(form.lab_reference_ranges).length > 6 && (
+          <div className="relative mb-2">
+            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              placeholder="Filter lab parameters..."
+              value={labSearch}
+              onChange={(e) => setLabSearch(e.target.value)}
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+        )}
+
+        <div className="mb-2">
+          <LabReferenceRangesTable
+            ranges={form.lab_reference_ranges}
+            bundles={activeBundles}
+            filter={labSearch}
+            onBundleChange={(updated) => setForm({ ...form, bundled_tests: updated, metadata: { ...(form.metadata ?? {}), bundled_tests: updated } })}
+            onEdit={(name, value) => { setEditingRange({ kind: "lab", originalName: name, name, value }); setEditError(""); }}
+            onRemove={(name) => {
+              const next = { ...form.lab_reference_ranges };
+              delete next[name];
+              setForm({ ...form, lab_reference_ranges: next });
+            }}
+          />
         </div>
         <div className="flex gap-2">
           <Input placeholder="Parameter" value={newLabKey} onChange={(e) => setNewLabKey(e.target.value)} className="flex-1" />
           <Input placeholder="Normal range" value={newLabValue} onChange={(e) => setNewLabValue(e.target.value)} className="flex-1" />
-          <Button size="sm" onClick={() => {
+          <Button size="sm" type="button" onClick={() => {
             if (!newLabKey.trim()) return;
             setForm({ ...form, lab_reference_ranges: { ...form.lab_reference_ranges, [newLabKey.trim()]: newLabValue.trim() } });
             setNewLabKey(""); setNewLabValue("");
           }}>Add</Button>
         </div>
       </div>
+
+      <Dialog open={editingRange !== null} onOpenChange={(open) => { if (!open) { setEditingRange(null); setEditError(""); } }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Edit reference range</DialogTitle></DialogHeader>
+          {editingRange && (
+            <div className="space-y-4">
+              <div>
+                <Label htmlFor="edit-range-name">Parameter</Label>
+                <Input id="edit-range-name" className="mt-1" value={editingRange.name} onChange={(event) => { setEditingRange({ ...editingRange, name: event.target.value }); setEditError(""); }} />
+              </div>
+              <div>
+                <Label htmlFor="edit-range-value">Reference range</Label>
+                <Textarea id="edit-range-value" className="mt-1" rows={3} value={editingRange.value} onChange={(event) => { setEditingRange({ ...editingRange, value: event.target.value }); setEditError(""); }} />
+              </div>
+              {editError && <p role="alert" className="text-sm text-destructive">{editError}</p>}
+              <p className="text-xs text-muted-foreground">Click Save changes on the nurse card after applying this edit.</p>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => { setEditingRange(null); setEditError(""); }}>Cancel</Button>
+                <Button type="button" onClick={applyRangeEdit}>Apply edit</Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <BulkReferenceRangesDialog
+        open={bulkModalType !== null}
+        onOpenChange={(open) => {
+          if (!open) setBulkModalType(null);
+        }}
+        title={bulkModalType === "vital" ? "Bulk Paste Vital Reference Ranges" : "Bulk Paste Lab Reference Ranges"}
+        existingCount={bulkModalType === "vital" ? Object.keys(form.vital_reference_ranges).length : Object.keys(form.lab_reference_ranges).length}
+        onApply={handleApplyBulk}
+      />
+
+      {/* Bundled Tests & Panels */}
+      <BundledTestsEditor
+        bundles={
+          activeBundles
+        }
+        onChange={(updated) => {
+          setForm({
+            ...form,
+            bundled_tests: updated,
+            metadata: {
+              ...(form.metadata ?? {}),
+              bundled_tests: updated,
+            },
+          });
+        }}
+        availableLabKeys={Object.keys(form.lab_reference_ranges ?? {})}
+      />
 
       {/* Common Pathologies */}
       <div>

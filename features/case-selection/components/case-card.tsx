@@ -13,13 +13,19 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChevronRight, Mic } from "lucide-react";
+import { cn } from "@/lib/utils";
 import type { Case } from "@/features/case-selection/models/case";
+import { studentCaseHref } from "@/features/case-selection/caseViewHref";
 
 type CaseCardProps = {
   caseItem: Case;
+  href?: string;
+  titleClassName?: string;
+  className?: string;
 };
 
-export function CaseCard({ caseItem }: CaseCardProps) {
+export function CaseCard({ caseItem, href, titleClassName, className }: CaseCardProps) {
+  const caseHref = href ?? studentCaseHref(caseItem.id);
   const imageSrc =
     /^https?:\/\//.test(String(caseItem.imageUrl ?? ""))
       ? String(caseItem.imageUrl)
@@ -27,7 +33,7 @@ export function CaseCard({ caseItem }: CaseCardProps) {
 
   return (
     <Card
-      className="group pt-0 overflow-hidden transition-all duration-300 hover:shadow-lg flex flex-col justify-between"
+      className={cn("group h-full pt-0 overflow-hidden transition-all duration-300 hover:shadow-lg flex flex-col justify-between", className)}
       tabIndex={0}
     >
       <div>
@@ -64,18 +70,18 @@ export function CaseCard({ caseItem }: CaseCardProps) {
           )}
         </div>
         <CardHeader>
-          <CardTitle>{caseItem.title}</CardTitle>
+          <CardTitle className={titleClassName}>{caseItem.title}</CardTitle>
           <CardDescription>
             {caseItem.species} - {caseItem.category}
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex-1">
           <p className="line-clamp-2 text-sm text-muted-foreground">
             {caseItem.description}
           </p>
         </CardContent>
       </div>
-      <CardFooter className="flex flex-col gap-2 pt-0 pb-4">
+      <CardFooter className="flex flex-col gap-2 pt-0 pb-4 mt-auto">
         <Link href={`/live/${caseItem.id}`} className="w-full">
           <Button className="w-full flex items-center justify-center gap-1.5 shadow-sm">
             <Mic className="h-4 w-4" />
@@ -83,9 +89,9 @@ export function CaseCard({ caseItem }: CaseCardProps) {
             <ChevronRight className="ml-1 h-4 w-4" />
           </Button>
         </Link>
-        <Link href={`/case/${caseItem.id}/instructions`} className="w-full">
+        <Link href={caseHref} className="w-full">
           <Button variant="ghost" size="sm" className="w-full text-xs text-muted-foreground hover:text-foreground">
-            Instructions & Details
+            View Case & Instructions
           </Button>
         </Link>
       </CardFooter>

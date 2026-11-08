@@ -15,6 +15,11 @@ type AuthContextType = {
   isAdmin: boolean;
   profileLoading: boolean;
   forcePasswordChange: boolean;
+  yearGroupId: string | null;
+  yearGroupName: string | null;
+  institutionId: string | null;
+  institutionName: string | null;
+  refreshProfile: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 };
@@ -28,6 +33,11 @@ const AuthContext = createContext<AuthContextType>({
   isAdmin: false,
   profileLoading: false,
   forcePasswordChange: false,
+  yearGroupId: null,
+  yearGroupName: null,
+  institutionId: null,
+  institutionName: null,
+  refreshProfile: async () => {},
   signIn: async () => {},
   signOut: async () => {},
 });
@@ -38,6 +48,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [role, setRole] = useState<string | null>(null);
   const [forcePasswordChange, setForcePasswordChange] = useState(false);
+  const [yearGroupId, setYearGroupId] = useState<string | null>(null);
+  const [yearGroupName, setYearGroupName] = useState<string | null>(null);
+  const [institutionId, setInstitutionId] = useState<string | null>(null);
+  const [institutionName, setInstitutionName] = useState<string | null>(null);
   const [profileLoading, setProfileLoading] = useState<boolean>(false);
   const [isInitialized, setIsInitialized] = useState(false);
   const lastUserIdRef = useRef<string | null>(null);
@@ -61,10 +75,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
             await clearInvalidRefreshTokenState(supabase);
 
-            // Redirect to login so the developer can sign in again
-            try {
-              router.push("/login");
-            } catch (__) {}
+            // Redirect to login so the developer can sign in again (skip public pages)
+            const isPublicPage = pathname === "/" || pathname === "/login" || pathname === "/auth/callback";
+            if (!isPublicPage) {
+              try {
+                router.push("/login");
+              } catch (__) {}
+            }
           } else {
             // Non-refresh related auth errors are useful to log for debugging
             if (process.env.NODE_ENV !== "production") {
@@ -88,11 +105,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(newSession);
       setLoading(false);
 
+      const isPublicPage = pathname === "/" || pathname === "/login" || pathname === "/auth/callback";
+
       // Only handle redirects during initial auth events or explicit sign-in/out actions
       if (!isInitialized) {
         setIsInitialized(true);
-        // Initial auth check - redirect only if needed
-        if (!newSession && event === "INITIAL_SESSION") {
+        // Initial auth check - redirect only if on a protected route
+        if (!newSession && event === "INITIAL_SESSION" && !isPublicPage) {
           router.push("/login");
         }
       } else {
@@ -101,10 +120,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Avoid forcing a redirect when the user is already on an authenticated page
           // such as /admin or /case-entry. Only redirect after explicit sign-in flows.
           if (pathname === "/login" || pathname === "/auth/callback") {
-            router.push("/");
+            router.push("/dashboard");
           }
         } else if (event === "SIGNED_OUT") {
-          router.push("/login");
+          if (pathname !== "/") {
+            router.push("/login");
+          }
         }
       }
     });
@@ -129,6 +150,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // If we don't have a user id or an access token, skip fetching
       if (!currentUserId || !session?.access_token) {
         setRole(null);
+        setYearGroupId(null);
+        setYearGroupName(null);
+        setInstitutionId(null);
+        setInstitutionName(null);
         setProfileLoading(false);
         lastUserIdRef.current = null;
         return;
@@ -146,6 +171,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!res.ok) {
           const txt = await res.text().catch(() => "");
           setRole(null);
+          setYearGroupId(null);
+          setYearGroupName(null);
+          setInstitutionId(null);
+          setInstitutionName(null);
           setProfileLoading(false);
           return;
         }
@@ -154,6 +183,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const profile = json?.profile ?? null;
         setRole(profile?.role ?? null);
         setForcePasswordChange(profile?.force_password_change ?? false);
+        setYearGroupId(profile?.yearGroupId ?? profile?.year_group_id ?? null);
+        setYearGroupName(profile?.yearGroupName ?? null);
+        setInstitutionId(profile?.institutionId ?? profile?.institution_id ?? null);
+        setInstitutionName(profile?.institutionName ?? null);
 
         if (profile?.force_password_change) {
           router.push("/change-password");
@@ -170,6 +203,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const fallbackRole = session?.user?.app_metadata?.role ?? null;
         setRole(fallbackRole ?? null);
         setForcePasswordChange(false);
+        setYearGroupId(null);
+        setYearGroupName(null);
+        setInstitutionId(null);
+        setInstitutionName(null);
         setProfileLoading(false);
       }
     };
@@ -182,9 +219,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     fetchProfile().catch((err) => {
       console.error("fetchProfile unexpected rejection:", err);
       setRole(null);
+      setYearGroupId(null);
+      setYearGroupName(null);
+      setInstitutionId(null);
+      setInstitutionName(null);
       setProfileLoading(false);
     });
   }, [session]);
+
+  const refreshProfile = async () => {
+    const currentUserId = session?.user?.id;
+    if (!currentUserId || !session?.access_token) return;
+    const res = await fetch("/api/profile", {
+      headers: {
+        Authorization: `Bearer ${session.access_token}`,
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) return;
+    const json = await res.json();
+    const profile = json?.profile ?? null;
+    setRole(profile?.role ?? null);
+    setForcePasswordChange(profile?.force_password_change ?? false);
+    setYearGroupId(profile?.yearGroupId ?? profile?.year_group_id ?? null);
+    setYearGroupName(profile?.yearGroupName ?? null);
+    setInstitutionId(profile?.institutionId ?? profile?.institution_id ?? null);
+    setInstitutionName(profile?.institutionName ?? null);
+  };
 
   // Sign in function that can be called from any component using useAuth()
   const signIn = async (email: string, password: string) => {
@@ -223,6 +284,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAdmin: role === "admin",
         profileLoading,
         forcePasswordChange,
+        yearGroupId,
+        yearGroupName,
+        institutionId,
+        institutionName,
+        refreshProfile,
         signIn,
         signOut,
       }}

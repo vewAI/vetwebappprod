@@ -11,8 +11,11 @@ import { useGeminiLive } from "../hooks/useGeminiLive";
 import { useMicrophone } from "../hooks/useMicrophone";
 import { useAudioPlayer } from "../hooks/useAudioPlayer";
 import { useLiveProgress } from "../hooks/useLiveProgress";
+import { isRecheckTransitionStage } from "@/features/stages/types";
 import { useSaveAttempt } from "@/features/attempts/hooks/useSaveAttempt";
 import { PersonaHeader } from "./persona-header";
+import { PersonaTabs, type PersonaTabDef } from "@/features/chat/components/PersonaTabs";
+import type { AllowedChatPersonaKey } from "@/features/chat/utils/persona-guardrails";
 import type { LivePersonaDef, LivePersonaRoleKey } from "./live-controls";
 import { LiveControls } from "./live-controls";
 import { ProgressSidebar } from "@/features/chat/components/progress-sidebar";
@@ -26,7 +29,8 @@ import {
   copyTranscriptToClipboard,
 } from "../services/transcriptExport";
 import { buildConversationContext } from "../utils/conversationContext";
-import { normalizeStageType, inferStageTypeFromText } from "../utils/normalizeStageType";
+import { normalizeStageType, inferStageTypeFromText, resolveLiveStageType } from "../utils/normalizeStageType";
+import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import { Button } from "@/components/ui/button";
 import { FileText, Download, Copy, Check, PanelLeft } from "lucide-react";
 
@@ -142,11 +146,51 @@ export function LiveSession({
   const [initError, setInitError] = useState<string | null>(null);
   const [initRetryNonce, setInitRetryNonce] = useState(0);
   const currentStage = progress.stages[progress.currentStageIndex];
+  const isRecheckTransition = isRecheckTransitionStage(currentStage);
   const nextStage =
     progress.currentStageIndex < progress.stages.length - 1
       ? progress.stages[progress.currentStageIndex + 1]
       : null;
   const [showAdvanceHint, setShowAdvanceHint] = useState(false);
+
+  const defaultStagePersonaRole = resolveLivePersonaRoleKey(currentStage);
+  const activePersonaKey = (activePersonaRole ?? defaultStagePersonaRole ?? "owner") as AllowedChatPersonaKey;
+
+  const hasLabStage = useMemo(() => {
+    return progress.stages.some((s) => {
+      const stageType = resolveLiveStageType(s);
+      return (
+        stageType === "laboratory" ||
+        s.role === "Laboratory Technician" ||
+        s.personaRoleKey === "lab-technician"
+      );
+    });
+  }, [progress.stages]);
+
+  const extendedTabs: PersonaTabDef[] = useMemo(() => {
+    const tabs: PersonaTabDef[] = [
+      {
+        key: "owner",
+        label: "OWNER",
+        isSpeaking: live.isSpeaking && activePersonaKey === "owner",
+      },
+      {
+        key: "veterinary-nurse",
+        label: "NURSE",
+        isSpeaking: live.isSpeaking && activePersonaKey === "veterinary-nurse",
+      },
+    ];
+
+    if (hasLabStage) {
+      tabs.push({
+        key: "lab-technician",
+        label: "LAB",
+        isSpeaking: live.isSpeaking && activePersonaKey === "lab-technician",
+      });
+    }
+
+    return tabs;
+  }, [activePersonaKey, live.isSpeaking, hasLabStage]);
 
   // P3.8: Session timer
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -163,23 +207,39 @@ export function LiveSession({
   // Timed stations: each stage gets a 90-second countdown. Pausing freezes
   // the countdown, the ring and the total-time accumulation. At zero the
   // stage auto-advances (the last stage ends the case).
-  const STAGE_SECONDS = 90;
-  const [stageSecondsLeft, setStageSecondsLeft] = useState(STAGE_SECONDS);
-  const stageProgress = Math.max(0, Math.min(1, stageSecondsLeft / STAGE_SECONDS));
+  // Timed stations: history collection stage gets 180 seconds; subsequent stages default to 90 seconds
+  // (unless overridden by stage.settings?.time_limit_seconds or duration_seconds).
+  const getStageDuration = useCallback((stage?: typeof currentStage): number => {
+    if (!stage) return 90;
+    const settings = stage.settings as Record<string, unknown> | undefined;
+    const explicit = Number(settings?.time_limit_seconds ?? settings?.duration_seconds);
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+    const stageType =
+      normalizeStageType(typeof settings?.stage_type === "string" ? settings.stage_type : "") ||
+      inferStageTypeFromText(stage.title || "");
+    if (stageType === "history") return 180;
+    return 90;
+  }, []);
+
+  const [stageDuration, setStageDuration] = useState(() => getStageDuration(currentStage));
+  const [stageSecondsLeft, setStageSecondsLeft] = useState(stageDuration);
+  const stageProgress = Math.max(0, Math.min(1, stageSecondsLeft / (stageDuration || 1)));
   const countdownDisplay = formatElapsed(stageSecondsLeft);
 
   useEffect(() => {
-    setStageSecondsLeft(STAGE_SECONDS);
-  }, [progress.currentStageIndex]);
+    const dur = getStageDuration(currentStage);
+    setStageDuration(dur);
+    setStageSecondsLeft(dur);
+  }, [progress.currentStageIndex, currentStage, getStageDuration]);
 
   useEffect(() => {
     const timer = setInterval(() => {
-      if (isPausedRef.current) return; // paused: freeze countdown and clock
+      if (isPausedRef.current || isRecheckTransition) return; // written recheck notices have no time limit
       timeSpentRef.current += 1;
       setStageSecondsLeft((s) => (s > 0 ? s - 1 : 0));
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isRecheckTransition]);
 
   // P3.7: Listen for guided mode changes from other tabs/components
   useEffect(() => {
@@ -206,16 +266,24 @@ export function LiveSession({
   }, [live.messages]);
 
   // Test results panel: reveal entries as the conversation progresses —
-  // triggered by BOTH the student's requests and the persona's spoken
-  // replies, debounced so streaming text settles before the lookup.
+  // triggered by the student's requests in the CURRENT stage, debounced so
+  // speech settles before the lookup.
   const [revealedFindings, setRevealedFindings] = useState<RevealedFinding[]>([]);
+
+  // Ensure findings panel starts completely empty at the beginning of a consultation (stage 0)
+  useEffect(() => {
+    if (progress.currentStageIndex === 0) {
+      setRevealedFindings([]);
+    }
+  }, [caseItem.id, progress.currentStageIndex]);
+
   // Prime the signature with the INITIAL transcript so resumed history is
   // acknowledged without triggering anything — but the first NEW message of
   // any session (fresh or resumed) is always evaluated.
   const initLastUser = initialMessages.filter((m) => m.role === "user").slice(-1)[0];
   const initLastAssistant = initialMessages.filter((m) => m.role !== "user").slice(-1)[0];
   const findingsSignatureRef = useRef<string>(
-    `${initLastUser?.id ?? ""}|${initLastAssistant?.id ?? ""}|${initLastAssistant?.content?.length ?? 0}`
+    `${progress.currentStageIndex}|${initLastUser?.id ?? ""}|${initLastAssistant?.id ?? ""}|${initLastAssistant?.content?.length ?? 0}`
   );
   const findingsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -223,28 +291,11 @@ export function LiveSession({
     if (msgs.length === 0) return;
     const lastUser = [...msgs].reverse().find((m) => m.role === "user");
     const lastAssistant = [...msgs].reverse().find((m) => m.role !== "user");
-    const signature = `${lastUser?.id ?? ""}|${lastAssistant?.id ?? ""}|${lastAssistant?.content?.length ?? 0}`;
+    const signature = `${progress.currentStageIndex}|${lastUser?.id ?? ""}|${lastAssistant?.id ?? ""}|${lastAssistant?.content?.length ?? 0}`;
     if (signature === findingsSignatureRef.current) return;
     const currentStage = progress.stages[progress.currentStageIndex];
-    const currentSettings = currentStage?.settings as Record<string, unknown> | undefined;
-    const currentStageRaw =
-      typeof currentSettings?.stage_type === "string" ? currentSettings.stage_type : "";
-    // settings.stage_type is authoritative (backfilled in DB); infer from the
-    // title/description only when it is missing. Title inference must NOT run
-    // first: a Laboratory stage whose description mentions "diagnostic" would
-    // be misclassified and the gate would block all lab reveals.
-    const normalizedCurrentStageType =
-      normalizeStageType(currentStageRaw) ||
-      inferStageTypeFromText(`${currentStage?.title ?? ""} ${currentStage?.description ?? ""}`);
+    const normalizedCurrentStageType = resolveLiveStageType(currentStage);
     if (normalizedCurrentStageType === "history") {
-      findingsSignatureRef.current = signature;
-      return;
-    }
-
-    // Stage-transition phrases ("let's do the physical examination") advance
-    // the stage — they are NOT findings requests, so they never reveal.
-    const intentText = lastUser?.content ?? "";
-    if (intentText && Object.values(STAGE_INTENT_PATTERNS).some((p) => p.test(intentText))) {
       findingsSignatureRef.current = signature;
       return;
     }
@@ -253,6 +304,20 @@ export function LiveSession({
     findingsTimerRef.current = setTimeout(async () => {
       findingsSignatureRef.current = signature;
       try {
+        // Only evaluate user requests sent in the CURRENT stage to clinical staff.
+        // Never pull messages from prior stages or questions directed to the owner.
+        const stageUserMessages = msgs
+          .filter((m) => m.role === "user" && m.stageIndex === progress.currentStageIndex && m.personaRoleKey !== "owner")
+          .map((m) => m.content)
+          .filter(Boolean);
+
+        // If the student has not asked anything in this stage yet, the Result Panel must stay completely empty.
+        if (stageUserMessages.length === 0) {
+          return;
+        }
+
+        const userText = stageUserMessages.join(", ").slice(0, 1800);
+
         const accessToken = await getAccessToken().catch(() => null);
         const res = await fetch("/api/live/findings", {
           method: "POST",
@@ -262,7 +327,7 @@ export function LiveSession({
           },
           body: JSON.stringify({
             caseId: caseItem.id,
-            userText: lastUser?.content ?? "",
+            userText,
             assistantText: lastAssistant?.content ?? "",
             stageType: normalizedCurrentStageType,
           }),
@@ -370,6 +435,18 @@ export function LiveSession({
   const hasConnectedRef = useRef(false);
   const retryCountRef = useRef(0);
   useEffect(() => {
+    if (!isRecheckTransition) return;
+    userInitiatedDisconnectRef.current = true;
+    hasConnectedRef.current = false;
+    retryCountRef.current = 0;
+    setInitError(null);
+    setShowAdvanceConfirm(false);
+    mic.stop();
+    player.stop();
+    live.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRecheckTransition, progress.currentStageIndex]);
+  useEffect(() => {
     if (!persona) return;
     // If a previous attempt was aborted (e.g. persona changed while the token
     // fetch was in flight) and the session never connected, allow a fresh one.
@@ -384,7 +461,6 @@ export function LiveSession({
     async function init() {
       try {
         if (!persona) return;
-        userInitiatedDisconnectRef.current = false;
         const accessToken = await getAccessToken().catch(() => null);
 
         console.log("[Session] Fetching token for case:", caseItem.id);
@@ -406,10 +482,11 @@ export function LiveSession({
         if (cancelled) return;
         console.log("[Session] Got token, connecting with persona:", persona.displayName);
         await live.connect(token, persona);
+        userInitiatedDisconnectRef.current = false;
         // Mark this persona as already connected so the persona-switch effect
         // does NOT treat the initial connection as a handoff (that made the
         // owner answer the HANDOFF goodbye instead of the first-contact greeting).
-        switchedPersonaRoleRef.current = persona.roleKey;
+        switchedPersonaRoleRef.current = `${persona.roleKey}:${progress.currentStageIndex}`;
 
         if (!isPausedRef.current) {
           await mic.start();
@@ -493,7 +570,7 @@ export function LiveSession({
         if (cancelled) return;
         console.log("[Session] Reconnected with persona:", persona.displayName);
         await live.connect(token, persona);
-        switchedPersonaRoleRef.current = persona.roleKey;
+        switchedPersonaRoleRef.current = `${persona.roleKey}:${progress.currentStageIndex}`;
         if (!isPausedRef.current) {
           await mic.start();
         }
@@ -556,17 +633,19 @@ export function LiveSession({
       stageAdvancePendingRef.current =
         progress.currentStageIndex > prevStageIndexRef.current;
       prevStageIndexRef.current = progress.currentStageIndex;
+      setActivePersonaRole(null);
     }
   }, [progress.currentStageIndex]);
 
   useEffect(() => {
     if (!persona) return;
-    if (persona.roleKey === switchedPersonaRoleRef.current) return;
+    const personaStageKey = `${persona.roleKey}:${progress.currentStageIndex}`;
+    if (personaStageKey === switchedPersonaRoleRef.current) return;
 
     if (live.status === "connected") {
       // Commit the switch only when it actually runs, so a switch requested
       // while reconnecting is retried once the status flips to connected.
-      switchedPersonaRoleRef.current = persona.roleKey;
+      switchedPersonaRoleRef.current = personaStageKey;
       // Replay the transcript so a voice-change reconnect (owner↔nurse↔lab)
       // keeps continuity instead of treating the stage change as first contact.
       live.switchPersona(persona, buildConversationContext(live.messages, { viewerRoleKey: persona.roleKey }));
@@ -587,9 +666,9 @@ export function LiveSession({
         // Stage-specific ask so the incoming persona opens with the RIGHT move.
         const handoffAsk: Record<string, string> = {
           history: "Ask the veterinarian what history they would like to take.",
-          physical: "Ask the veterinarian which findings or body system they would like to examine first.",
+          physical: "Say: \"I'm ready to assist with the examination, Doctor. Please request the specific parameters you want to appear in the test panel.\"",
           diagnostic: "Ask the veterinarian which differentials or diagnostics they are considering.",
-          laboratory: "Ask the veterinarian which tests or panels they would like run.",
+          laboratory: "Say: \"I'm ready to assist with laboratory testing, Doctor. Please request the specific tests or panels you want to appear in the test panel.\"",
           treatment: "Ask the veterinarian FOR THE TREATMENT PLAN (e.g. 'So doctor, what's the treatment plan?').",
           communication: "Invite the veterinarian to explain the plan and prognosis to the owner.",
         };
@@ -697,23 +776,56 @@ export function LiveSession({
 
   const handleConfirmAdvance = useCallback(() => {
     setShowAdvanceConfirm(false);
+    // Resume the session if it was paused.
+    if (isPausedRef.current) {
+      isPausedRef.current = false;
+      setIsPaused(false);
+      player.setMuted(false);
+      void mic.start();
+    }
     // Advance FIRST — the case must never stall on a save error.
     const nextIndex = progress.currentStageIndex + 1;
     progress.advanceStage();
     void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
-  }, [progress, saveProgress, live.messages]);
+  }, [progress, saveProgress, live.messages, player, mic]);
+
+  const handleContinueRecheck = useCallback(() => {
+    if (!nextStage) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    player.setMuted(isMuted);
+    const nextIndex = progress.currentStageIndex + 1;
+    progress.advanceStage();
+    void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
+  }, [nextStage, progress, saveProgress, live.messages, player, isMuted]);
 
   const handleCancelAdvance = useCallback(() => {
     setShowAdvanceConfirm(false);
-  }, []);
+    if (timerExpiredRef.current && nextStage) {
+      // Timer has expired — "Stay" is not possible, force advance.
+      console.log("[Session] Stay clicked but timer expired — advancing anyway");
+      if (isPausedRef.current) {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        player.setMuted(false);
+      }
+      progress.advanceStage();
+      void saveProgress(progress.currentStageIndex, live.messages, timeSpentRef.current).catch(() => {});
+    } else {
+      // Timer still running — resume the session if it was paused by the banner.
+      if (isPausedRef.current) {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        void mic.start();
+        player.setMuted(false);
+      }
+    }
+  }, [nextStage, progress, saveProgress, live.messages, mic, player]);
 
-  // Stage-intent auto-advance: when the student explicitly tells the persona
-  // they want to move to the NEXT stage (e.g. "let's do the physical
-  // examination"), advance immediately, bring the incoming persona into
-  // focus, and let them open the conversation.
-  // The signature is primed with the INITIAL transcript's last user message:
-  // resumed history is acknowledged without acting on it, while the first
-  // NEW message of any session is always evaluated.
+  // MANUAL-ONLY STAGE TRANSITIONS: NLP intent detection still runs for
+  // orientation hints and logging, but no longer auto-advances.
+  // Instead, when intent is detected, show the confirmation banner so the
+  // student must explicitly click to advance.
   const initialLastUser = initialMessages.filter((m) => m.role === "user").slice(-1)[0];
   const intentProcessedSigRef = useRef<string>(
     initialLastUser ? `${initialLastUser.id}:${initialLastUser.content.length}` : ""
@@ -723,22 +835,19 @@ export function LiveSession({
     const userMsgs = live.messages.filter((m) => m.role === "user");
     const last = userMsgs[userMsgs.length - 1];
     if (!last) return;
-    // Interim entries GROW in place with a stable id — re-evaluate on every
-    // content change, not just the first time an id is seen.
     const signature = `${last.id}:${last.content.length}`;
     if (intentProcessedSigRef.current === signature) return;
     intentProcessedSigRef.current = signature;
 
     const settings = nextStage.settings as Record<string, unknown> | undefined;
-    // settings.stage_type is authoritative; infer from the title only when missing.
     const stageType =
       normalizeStageType(typeof settings?.stage_type === "string" ? settings.stage_type : "") ||
       inferStageTypeFromText(`${nextStage.title ?? ""} ${nextStage.description ?? ""}`);
 
-    // Generic explicit request: "next stage" always advances.
+    // Generic explicit request: "next stage" — show confirmation banner.
     if (/\b(?:the )?next (?:stage|phase)\b|\bsiguient(?:e|es) (?:etapa|fase|paso)\b/i.test(last.content)) {
-      console.log("[Session] Generic next-stage request detected ->", last.content);
-      handleConfirmAdvance();
+      console.log("[Session] Generic next-stage request detected (manual mode) ->", last.content);
+      setShowAdvanceConfirm(true);
       return;
     }
 
@@ -759,6 +868,7 @@ export function LiveSession({
         text: last.content.slice(0, 80),
       })
     );
+    // Stage-specific intent detected: show confirmation banner instead of auto-advancing.
     if (pattern && matched) {
       setShowAdvanceConfirm(true);
     }
@@ -789,6 +899,8 @@ export function LiveSession({
           currentStageIndex: progress.currentStageIndex,
           status: "completed",
           messages: finalMessages,
+          promptTokens: live.tokenUsage.promptTokens,
+          completionTokens: live.tokenUsage.completionTokens,
         }),
       });
     } catch {
@@ -860,7 +972,12 @@ export function LiveSession({
           "Content-Type": "application/json",
           ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
         },
-        body: JSON.stringify({ attemptId, status: "completed" }),
+        body: JSON.stringify({
+          attemptId,
+          status: "completed",
+          promptTokens: live.tokenUsage.promptTokens,
+          completionTokens: live.tokenUsage.completionTokens,
+        }),
       });
     } catch {
       // reload regardless — worst case the same attempt resumes
@@ -868,28 +985,38 @@ export function LiveSession({
     window.location.reload();
   }, [mic, live, attemptId]);
 
-  // Timed stations: when the countdown reaches zero, advance automatically
-  // ONCE per zero-crossing (the flag resets when the next stage's countdown
-  // restarts at 90). In the LAST stage, ending the countdown ends the case.
+  // Timed stations: when the countdown reaches zero, show the confirmation
+  // banner AND pause the session. The student must click a button to continue:
+  //   - "Advance" → proceeds to the next stage
+  //   - "Stay" → if time has expired, auto-advances immediately since the
+  //     stage time limit has been reached
+  // In the LAST stage, ending the countdown still ends the case (OSCE time limit).
   const autoAdvancedRef = useRef(false);
   const autoEndedRef = useRef(false);
+  // Track whether the timer expired so handleCancelAdvance knows to force-advance.
+  const timerExpiredRef = useRef(false);
   useEffect(() => {
+    if (isRecheckTransition) return;
     if (stageSecondsLeft > 0) {
       autoAdvancedRef.current = false;
+      timerExpiredRef.current = false;
       return;
     }
-    if (isPausedRef.current) return; // paused: clock frozen, no auto-advance
+    timerExpiredRef.current = true;
     if (autoAdvancedRef.current) return;
     autoAdvancedRef.current = true;
+
+    // Stage timer has ended: dismiss any advance prompt immediately
+    setShowAdvanceConfirm(false);
+
     if (nextStage) {
-      console.log("[Session] Stage time expired, auto-advancing to:", nextStage.title);
+      console.log("[Session] Stage time expired, advancing automatically to:", nextStage.title);
       handleConfirmAdvance();
     } else {
-      console.log("[Session] Case time expired, ending session");
+      console.log("[Session] Final stage time expired, ending session");
       void handleEndSession();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession]);
+  }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, isRecheckTransition]);
 
   // P3.6: Export handlers + click-outside close
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -1013,6 +1140,22 @@ export function LiveSession({
             <PanelLeft className="h-4 w-4" />
           </Button>
         </div>
+        {isRecheckTransition ? (
+          <div className="flex flex-1 items-center justify-center overflow-y-auto px-4 py-8">
+            <section aria-labelledby="recheck-transition-title" className="w-full max-w-2xl rounded-2xl border-2 border-orange-400 bg-orange-50 p-6 shadow-lg dark:border-orange-600 dark:bg-orange-950/50 sm:p-10">
+              <div className="mb-3 text-sm font-semibold uppercase tracking-wide text-orange-800 dark:text-orange-200">Case progression</div>
+              <h1 id="recheck-transition-title" className="mb-5 text-2xl font-bold text-orange-950 dark:text-orange-50 sm:text-3xl">
+                {currentStage?.title || "Recheck transition"}
+              </h1>
+              <p className="whitespace-pre-wrap text-lg leading-relaxed text-orange-950 dark:text-orange-50">
+                {currentStage?.transitionMessage?.trim() || "Continue to the recheck encounter."}
+              </p>
+              <Button onClick={handleContinueRecheck} disabled={!nextStage} className="mt-8 min-h-12 bg-orange-600 px-6 text-white hover:bg-orange-700">
+                Continue to {nextStage?.title ?? "recheck"}
+              </Button>
+            </section>
+          </div>
+        ) : <>
         {/* P3.5: Persona joining banner */}
         {personaJoining && (
           <div
@@ -1042,7 +1185,17 @@ export function LiveSession({
           </div>
         )}
 
-        {/* Top: Persona header (horizontal — keeps vertical space for the transcript) */}
+        {/* Top: Persona tabs (switch between OWNER and NURSE to view separate conversations) */}
+        <div className="flex-shrink-0 px-4 pt-2">
+          <PersonaTabs
+            activePersona={activePersonaKey}
+            onChange={(key) => setActivePersonaRole(key)}
+            extendedTabs={extendedTabs}
+            className="mb-2"
+          />
+        </div>
+
+        {/* Persona header (horizontal — keeps vertical space for the transcript) */}
         <div className="flex-shrink-0">
           <PersonaHeader
             persona={persona}
@@ -1067,6 +1220,7 @@ export function LiveSession({
             messages={live.messages}
             isOpen={true}
             stages={progress.stages}
+            filterPersona={activePersonaKey}
           />
         </div>
 
@@ -1110,7 +1264,7 @@ export function LiveSession({
         {/* Bottom: Controls */}
         <div className="relative flex-shrink-0">
           {/* Top-right action buttons */}
-          <div className="absolute right-4 top-2 z-10 flex gap-1">
+          <div className="relative z-10 flex flex-wrap justify-end gap-1 px-4 py-1">
             {/* P3.6: Export button */}
             <div className="relative">
               <Button
@@ -1158,12 +1312,12 @@ export function LiveSession({
             {/* P2.4: Notepad toggle */}
             <Button
               variant="ghost"
-              size="icon"
               onClick={() => setShowNotepad((prev) => !prev)}
-              className="h-9 w-9 rounded-full"
+              className="h-10 gap-2 px-3"
               title="Clinical Notes"
             >
               <FileText className="h-4 w-4" />
+              <span>Clinical Notes</span>
             </Button>
           </div>
 
@@ -1177,6 +1331,7 @@ export function LiveSession({
             isMuted={isMuted}
             showAdvanceHint={showAdvanceHint}
             elapsedTime={countdownDisplay}
+            stageSecondsLeft={stageSecondsLeft}
             stageProgress={stageProgress}
             personas={personaDefs}
             onToggleMic={handleToggleMic}
@@ -1226,6 +1381,7 @@ export function LiveSession({
           </div>
         )}
         </div>
+        </>}
       </div>
 
       {/* P2.4: Notepad overlay */}

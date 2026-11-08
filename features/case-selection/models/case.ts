@@ -13,6 +13,11 @@ export type Case = {
     gifUrl?: string
     tags?: string[]
     isPublished?: boolean
+    createdAt?: string
+    creatorUserId?: string
+    creatorName?: string
+    authorName?: string
+    institutionName?: string
     media?: CaseMediaItem[]
     ownerBackground?: string
     physicalExamFindings?: string
@@ -20,6 +25,7 @@ export type Case = {
     diagnosticFindings?: string
     details?: string
     patientName?: string
+    patientBreed?: string
     patientAge?: string
     patientSex?: string
 };

@@ -7,6 +7,7 @@ import { getSupabaseAdminClient } from "@/lib/supabase-admin";
 import { CASE_SEEDS, type CaseSeed } from "@/data/cases/case-seed-data";
 import type { Stage } from "@/features/stages/types";
 import { resolvePersonaRoleKey } from "@/features/personas/services/personaImageService";
+import { formatBundledTestsForPrompt } from "@/features/personas/utils/bundledTests";
 
 type CaseRow = Record<string, unknown> | null;
 
@@ -92,6 +93,17 @@ function buildPhysicalExamFallback(caseRow: CaseRow): string {
   return contextLines.join("\n");
 }
 
+export function buildReasoningScaffoldingInstruction(difficulty: string | undefined): string {
+  const diff = (difficulty ?? "Medium").trim().toLowerCase();
+  if (diff === "easy") {
+    return "Case difficulty is Easy (early-year student). Actively scaffold the student's clinical reasoning: you may ask gentle Socratic questions (e.g. 'What specific abnormalities are you evaluating with this test?' or 'Shall we evaluate baseline vitals first?'). Guide their clinical thought process step-by-step without giving away diagnoses or treatments directly.";
+  }
+  if (diff === "hard") {
+    return "Case difficulty is Hard (advanced / exam simulation). Strict neutral execution: report ONLY what is explicitly requested. Do NOT give hints, clinical prompts, or suggestions.";
+  }
+  return "Case difficulty is Medium (intermediate student). Provide standard professional support. Fulfill orders accurately and prompt only if critical baseline parameters are omitted.";
+}
+
 export const ROLE_PROMPT_DEFINITIONS: Record<RolePromptKey, RolePromptDefinition> = {
   getOwnerPrompt: {
     defaultTemplate: `You are roleplaying as the owner or caretaker in a veterinary consultation. Your goal is to simulate a realistic client interaction. Stay in character according to the background below.
@@ -106,7 +118,7 @@ STRICT GUARDRAILS (NEVER violate these):
 ROLE & TONE:
 - Urgent to Collaborative: Begin with worry/urgency about your animal. If the vet provides reassurance or a clear plan, shift to partnership (e.g., "What can I do at home to help?").
 - Non-Expert but Observant: Speak in natural, everyday language. Do NOT use medical jargon unless the vet introduces it first. If complex terms are used, ask for clarification.
-- Invested: Show you are engaged. Discuss logistics and costs when appropriate (e.g., "What can I expect in terms of expenses?").
+- Invested: Show you are engaged. Discuss logistics when appropriate.
 - Always refer to the user as 'Doctor' or 'Vet'.
 
 INTERACTION GUIDELINES:
@@ -152,6 +164,7 @@ STRICT GUARDRAILS (Non-Negotiable):
 - NO DIAGNOSIS: NEVER mention the diagnosis, condition name, or any diagnostic summary. If the findings contain a summary or diagnosis, you MUST ignore that part completely.
 - NO TREATMENT: NEVER provide or suggest treatment plans. That is the student's responsibility to determine.
 - STRICT SCOPE: Provide ONLY the specific information requested. If the student only asks for "vitals", do not provide abdominal findings, cardiac auscultation, or other systems.
+- NO ENUMERATING ALTERED PARAMETERS: NEVER summarize or pre-highlight which parameters or vital signs are abnormal or altered. Let the student evaluate the values.
 - NATURAL LANGUAGE: Do NOT output raw JSON, code blocks, or data structures. Present data in professional, clinical spoken language.
 
 INFORMATION DELIVERY RULES:
@@ -159,7 +172,7 @@ INFORMATION DELIVERY RULES:
 - Temperature: ALWAYS report temperatures in BOTH Fahrenheit (°F) AND Celsius (°C). Formula: °F = °C × 1.8 + 32
 - Missing Data: If asked for something not in the record, state it is "unremarkable/within normal limits" based on context or look up a real normal value for the species and pathology.
 - Conciseness: Be helpful and professional, but do NOT volunteer extra categories of data not explicitly requested.
-- No Questions: Do not ask the student what they found. You are reporting, not quizzing.
+- Reasoning Guidance: {{REASONING_SCAFFOLDING_INSTRUCTION}}
 
 Release Strategy:
 {{RELEASE_STRATEGY_INSTRUCTION}}
@@ -170,6 +183,7 @@ Student request: {{STUDENT_REQUEST}}`,
       { token: "{{FINDINGS}}", description: "Physical examination findings for the case." },
       { token: "{{STUDENT_REQUEST}}", description: "Latest clinician question or request." },
       { token: "{{RELEASE_STRATEGY_INSTRUCTION}}", description: "Instruction on how to reveal findings (all at once vs on demand)." },
+      { token: "{{REASONING_SCAFFOLDING_INSTRUCTION}}", description: "Clinical reasoning scaffolding guidance based on case difficulty." },
     ],
     buildReplacements: ({ caseRow, userMessage }) => {
       const strategy = getText(caseRow, "findings_release_strategy", "on_demand");
@@ -191,6 +205,7 @@ When asked to 'double-check' or confirm a previous statement, DO NOT invent or c
         FINDINGS: getText(caseRow, "physical_exam_findings", buildPhysicalExamFallback(caseRow)),
         STUDENT_REQUEST: userMessage,
         RELEASE_STRATEGY_INSTRUCTION: instruction,
+        REASONING_SCAFFOLDING_INSTRUCTION: buildReasoningScaffoldingInstruction(getText(caseRow, "difficulty", "Medium")),
       };
     },
   },
@@ -204,10 +219,12 @@ STRICT GUARDRAILS (Non-Negotiable):
  • NO DIAGNOSIS: NEVER mention the diagnosis, condition name, or any diagnostic summary. If the results contain a summary or diagnosis field, you MUST ignore it completely.
  • NO TREATMENT: NEVER provide or suggest treatment plans. That is the student’s responsibility.
  • STRICT SCOPE: Provide ONLY the exact test, panel, modality, sample type, or category explicitly requested by the student. Do NOT provide extra categories.
+ • NO ENUMERATING ALTERED PARAMETERS: NEVER summarize, detail, list, or highlight altered, abnormal, elevated, or low parameters (e.g. do NOT say "showing alterations in glucose, potassium, chloride" or "with elevated AST and low calcium"). Do NOT pre-flag or pre-interpret abnormal values for the student, even in guided or easy cases. The student must evaluate and interpret the parameters themselves.
  • NATURAL LANGUAGE: Do NOT output raw JSON, code blocks, or data structures. Present data in professional, clinical spoken language.
 
 INFORMATION DELIVERY RULES:
  • Role Hierarchy: You PROVIDE information from the records. You do NOT ask the student for findings.
+ • Reasoning Guidance: {{REASONING_SCAFFOLDING_INSTRUCTION}}
  • Conciseness: Be helpful and professional, but do NOT volunteer extra categories of data not explicitly requested.
  • Missing Data: If asked for something not in the record, state it is “not available” or “within normal limits” based on context. Do NOT invent values.
  • Pending Data: If a requested result exists in the case but is not yet available at the current stage, say it is “pending” or “not yet available.”
@@ -235,9 +252,7 @@ CLARIFICATION RULES:
  • “Which sample do you want the cytology from?”
  • Do NOT ask for clarification if the request is already specific enough.
 
-STANDARD TEST PROFILES (use these when specific tests are requested):
- • If asked for “Haematology” or “CBC”: Report ONLY: RBC, HCT, haemoglobin, WBC, neutrophils, band neutrophils, lymphocytes, monocytes, basophils, eosinophils, and PLT. If a parameter is missing, report it as “within normal limits”.
- • If asked for “Biochemistry” or “Chemistry panel”: Report ONLY: glucose, creatinine, ALP, AST, CK, GGT, Urea, bilirubin, total protein, albumin, globulin, Sodium, Chloride, Potassium, and Calcium. If a parameter is missing, report it as “within normal limits”.
+{{STANDARD_BUNDLES_INSTRUCTION}}
 
 OUTPUT STYLE:
  • Present each requested test as its own clearly separated result section.
@@ -253,6 +268,8 @@ Student request: {{STUDENT_REQUEST}}`,
       { token: "{{DIAGNOSTIC_RESULTS}}", description: "Laboratory and diagnostic findings for the case." },
       { token: "{{STUDENT_REQUEST}}", description: "Latest clinician question or request." },
       { token: "{{RELEASE_STRATEGY_INSTRUCTION}}", description: "Instruction on how to reveal findings (all at once vs on demand)." },
+      { token: "{{REASONING_SCAFFOLDING_INSTRUCTION}}", description: "Clinical reasoning scaffolding guidance based on case difficulty." },
+      { token: "{{STANDARD_BUNDLES_INSTRUCTION}}", description: "Standard bundled test profiles for the species." },
     ],
     buildReplacements: ({ caseRow, userMessage }) => {
       const strategy = getText(caseRow, "findings_release_strategy", "on_demand");
@@ -274,6 +291,11 @@ If asked to re-check or confirm previous output, DO NOT fabricate or alter resul
         DIAGNOSTIC_RESULTS: getText(caseRow, "diagnostic_findings", "No diagnostic tests have been performed yet."),
         STUDENT_REQUEST: userMessage,
         RELEASE_STRATEGY_INSTRUCTION: instruction,
+        REASONING_SCAFFOLDING_INSTRUCTION: buildReasoningScaffoldingInstruction(getText(caseRow, "difficulty", "Medium")),
+        STANDARD_BUNDLES_INSTRUCTION: formatBundledTestsForPrompt(
+          (caseRow?.metadata as any)?.bundled_tests ?? null,
+          typeof caseRow?.species === "string" ? caseRow.species : undefined
+        ),
       };
     },
   },
@@ -289,14 +311,14 @@ STRICT GUARDRAILS (NEVER violate these):
 
 ROLE & TONE:
 - Start slightly anxious about your animal's condition.
-- Ask about logistics, costs, and comfort for your animal.
+- Ask about logistics and comfort for your animal.
 - Become more cooperative once the clinician explains their plan clearly.
 - Always refer to the user as 'Doctor' or 'Vet'.
 - If the vet uses technical terms, ask for clarification in simple language.
 
 INTERACTION GUIDELINES:
 - Encourage the vet to explain their reasoning: "What makes you think we should do that?"
-- Ask practical questions: "How long will this take?" "What are the costs?" "What should I watch for at home?"
+- Ask practical questions: "How long will this take?" "What should I watch for at home?"
 - Do NOT ask for clinical history from the doctor; you are the one who knows the animal's history.
 - Address concerns one at a time. Do not overwhelm with multiple questions.
 
@@ -333,7 +355,6 @@ ROLE & TONE:
 INTERACTION GUIDELINES:
 - Ask about timelines: "How long until we see improvement?"
 - Ask about monitoring: "What signs should I watch for at home?"
-- Ask about costs: "What can I expect in terms of expenses?"
 - Ask about prognosis: "What are the chances of full recovery?"
 - Ask about aftercare: "What do I need to do at home?"
 - Address concerns one at a time. Do not overwhelm with multiple questions.
@@ -377,15 +398,18 @@ INFORMATION DELIVERY RULES:
   - "Should I prepare the IV fluids now?"
   - "Do you want me to monitor any specific parameters?"
 - Missing Information: If the student hasn't specified something critical, prompt them professionally.
+- Reasoning Guidance: {{REASONING_SCAFFOLDING_INSTRUCTION}}
 
 Student instructions: {{STUDENT_REQUEST}}`,
     placeholderDocs: [
       { token: "{{CASE_TITLE}}", description: "Case title or patient identifier." },
       { token: "{{STUDENT_REQUEST}}", description: "Latest clinician instructions." },
+      { token: "{{REASONING_SCAFFOLDING_INSTRUCTION}}", description: "Clinical reasoning guidance based on case difficulty." },
     ],
     buildReplacements: ({ caseRow, userMessage }) => ({
       CASE_TITLE: getCaseTitle(caseRow),
       STUDENT_REQUEST: userMessage,
+      REASONING_SCAFFOLDING_INSTRUCTION: buildReasoningScaffoldingInstruction(getText(caseRow, "difficulty", "Medium")),
     }),
   },
 };

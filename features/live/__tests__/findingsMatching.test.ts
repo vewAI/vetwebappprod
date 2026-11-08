@@ -1,19 +1,45 @@
 import { describe, expect, it } from "vitest";
 import {
   DIAG_SYNONYMS,
+  EQUINE_NORMAL_PHYSICAL_BASELINES,
+  canonicalKeysForLabel,
   entryMatchesUserText,
+  extractFindingsEntries,
+  extractFindingsFromDescription,
+  extractFindingsFromDetails,
   extractDiagPairs,
   findMatchingSynonymKeys,
   isAllLabsRequest,
   isAvailabilityInquiry,
+  isGarbageEntry,
   isGeneralBloodworkRequest,
   labelSpokenIn,
+  matchDiagnosticFinding,
+  physicalEntryMatchesUserText,
+  splitCompoundEntries,
   stageAllowsReveal,
 } from "@/app/api/live/findings/route";
-import { parseRequestedKeys } from "@/features/chat/services/physFinder";
+import { matchPhysicalFindings, parseRequestedKeys } from "@/features/chat/services/physFinder";
+import { resolveLiveStageType } from "@/features/live/utils/normalizeStageType";
 
 describe("live findings matching & stage gating", () => {
   describe("Physical exam selectivity (prevent false positive leaks)", () => {
+    it("keeps mucous membranes, CRT and respiratory auscultation as separate requests", () => {
+      const request = "Heart rate, respiratory rate and mucous membranes, please";
+      const keys = parseRequestedKeys(request).canonical;
+
+      expect(keys).toContain("mucous_membranes");
+      expect(keys).not.toContain("capillary_refill_time");
+      expect(canonicalKeysForLabel("Capillary refill time")).toEqual(["capillary_refill_time"]);
+      expect(canonicalKeysForLabel("Respiratory auscultation")).toEqual(["thoracic_auscultation"]);
+      expect(physicalEntryMatchesUserText("Respiratory auscultation", request)).toBe(false);
+      expect(physicalEntryMatchesUserText("Respiratory rate", request)).toBe(true);
+      expect(parseRequestedKeys("Please check CRT").canonical).toContain("capillary_refill_time");
+      expect(canonicalKeysForLabel("Gut sounds (gastrointestinal borborygmi)")).toContain("abdomen");
+      expect(parseRequestedKeys("Please check gut sounds").canonical).toContain("abdomen");
+      expect(canonicalKeysForLabel("Gastrointestinal borborygmi")).toContain("abdomen");
+    });
+
     it("does not match temperature, coronary band, or hoof testers when asking about respiratory and heart rate", () => {
       const userText = "So about respiratory and heart rate.";
 
@@ -47,6 +73,92 @@ describe("live findings matching & stage gating", () => {
       expect(labelSpokenIn("Coronary band", spokenAssistant)).toBe(false);
       expect(labelSpokenIn("Hoof testers", spokenAssistant)).toBe(false);
     });
+
+    it("matches all 5 requested physical parameters when student asks for heart rate, respiration, gut sounds, rectal temperature, and palpating the muscles", () => {
+      const userText = "Could you check the heart rate, respiration, gut sounds, and rectal temperature, as well as palpating the muscles?";
+      const requested = parseRequestedKeys(userText);
+
+      expect(requested.canonical).toContain("heart_rate");
+      expect(requested.canonical).toContain("respiratory_rate");
+      expect(requested.canonical).toContain("abdomen");
+      expect(requested.canonical).toContain("temperature");
+      expect(requested.canonical).toContain("musculoskeletal");
+
+      expect(physicalEntryMatchesUserText("Heart rate", userText)).toBe(true);
+      expect(physicalEntryMatchesUserText("Respiratory rate", userText)).toBe(true);
+      expect(physicalEntryMatchesUserText("Gut sounds", userText)).toBe(true);
+      expect(physicalEntryMatchesUserText("Rectal temperature", userText)).toBe(true);
+      expect(physicalEntryMatchesUserText("Musculoskeletal", userText)).toBe(true);
+      expect(physicalEntryMatchesUserText("Muscle palpation", userText)).toBe(true);
+      expect(canonicalKeysForLabel("Musculoskeletal")).toContain("musculoskeletal");
+      expect(canonicalKeysForLabel("Musculoskeletal (muscles)")).toContain("musculoskeletal");
+    });
+
+    it("correctly handles digital pulses as an independent parameter without leaking heart rate", () => {
+      const digitalPulseReq = "Can you check the digital pulses?";
+      const parsed = parseRequestedKeys(digitalPulseReq);
+
+      expect(parsed.canonical).toContain("digital_pulse");
+      expect(parsed.canonical).not.toContain("heart_rate");
+
+      expect(canonicalKeysForLabel("Digital pulses")).toEqual(["digital_pulse"]);
+      expect(canonicalKeysForLabel("Digital pulse")).toEqual(["digital_pulse"]);
+      expect(canonicalKeysForLabel("Palmar digital pulse")).toEqual(["digital_pulse"]);
+      expect(canonicalKeysForLabel("Heart rate")).toEqual(["heart_rate"]);
+
+      expect(physicalEntryMatchesUserText("Digital pulses", digitalPulseReq)).toBe(true);
+      expect(physicalEntryMatchesUserText("Hooves & digital pulses", digitalPulseReq)).toBe(true);
+      expect(physicalEntryMatchesUserText("Heart rate", digitalPulseReq)).toBe(false);
+
+      // Verify complete isolation in matchPhysicalFindings
+      const caseFindings = [
+        "Heart rate: 44 bpm",
+        "Pulses: strong and synchronous",
+        "Digital pulses: normal, no increased pulsation",
+        "Respiratory rate: 16 breaths/min",
+      ].join("\n");
+
+      const digitalRes = matchPhysicalFindings({ raw: "digital pulses", tokens: ["digital", "pulses"], canonical: ["digital_pulse"] }, caseFindings);
+      const digMatch = digitalRes.find((r) => r.canonicalKey === "digital_pulse");
+      expect(digMatch?.lines).toEqual(["Digital pulses: normal, no increased pulsation"]);
+
+      const pulseRes = matchPhysicalFindings({ raw: "pulses", tokens: ["pulses"], canonical: ["pulse"] }, caseFindings);
+      const pulseMatch = pulseRes.find((r) => r.canonicalKey === "pulse");
+      expect(pulseMatch?.lines).toEqual(["Pulses: strong and synchronous"]);
+    });
+
+    it("matches muscle palpation across compound labels and typo variations", () => {
+      expect(parseRequestedKeys("muscle palpation").canonical).toContain("musculoskeletal");
+      expect(parseRequestedKeys("muscle pa;pation").canonical).toContain("musculoskeletal");
+      expect(parseRequestedKeys("palpating the muscles").canonical).toContain("musculoskeletal");
+
+      expect(canonicalKeysForLabel("Muscle tone / palpation")).toContain("musculoskeletal");
+      expect(canonicalKeysForLabel("Epaxial muscles")).toContain("musculoskeletal");
+
+      expect(physicalEntryMatchesUserText("Muscle tone / palpation", "muscle palpation")).toBe(true);
+      expect(physicalEntryMatchesUserText("Epaxial muscles", "palpating the muscles")).toBe(true);
+    });
+
+    it("preserves all 5 canonical keys across multi-turn accumulated history", () => {
+      const multiTurnText = "HR and RR, temperature, HR and RR, digital pulses, muscle palpation";
+      const parsed = parseRequestedKeys(multiTurnText);
+
+      expect(parsed.canonical).toContain("heart_rate");
+      expect(parsed.canonical).toContain("respiratory_rate");
+      expect(parsed.canonical).toContain("temperature");
+      expect(parsed.canonical).toContain("digital_pulse");
+      expect(parsed.canonical).toContain("musculoskeletal");
+
+      // Also verify when joined with newlines
+      const newlineText = "HR and RR\ntemperature\nHR and RR\ndigital pulses\nmuscle palpation";
+      const parsedNewline = parseRequestedKeys(newlineText);
+
+      expect(parsedNewline.canonical).toContain("heart_rate");
+      expect(parsedNewline.canonical).toContain("respiratory_rate");
+      expect(parsedNewline.canonical).toContain("temperature");
+      expect(parsedNewline.canonical).toContain("digital_pulse");
+      expect(parsedNewline.canonical).toContain("musculoskeletal");
+    });
   });
 
   describe("Laboratory availability inquiries vs requests", () => {
@@ -70,6 +182,8 @@ describe("live findings matching & stage gating", () => {
     it("detects general blood work requests", () => {
       expect(isGeneralBloodworkRequest("Can we run blood work?")).toBe(true);
       expect(isGeneralBloodworkRequest("Let's do the routine bloods")).toBe(true);
+      expect(isGeneralBloodworkRequest("Can we run blood tests?")).toBe(true);
+      expect(isGeneralBloodworkRequest("I would like blood tests please")).toBe(true);
       expect(isGeneralBloodworkRequest("What labs do we have?")).toBe(false);
     });
   });
@@ -83,6 +197,19 @@ PCV/TPP: PCV 42%, TPP 75 g/L
 Urinalysis: Specific gravity 1.030, pH 7.0, protein negative
 Abdominal radiographs: Gas distension of the large colon with ventral displacement
 `;
+
+    it("matches requested short analyte names in a case laboratory table", () => {
+      const entries = extractDiagPairs(`| Test | Analyte | Value | Units | Reference Range | Note |
+| --- | --- | --- | --- | --- | --- |
+| Biochemistry | CK | Approximately 15% above reference interval | | Not supplied | Day 1 |
+| Biochemistry | AST | Unremarkable | | Not supplied | Day 1 |
+| Urinalysis | USG | 1.045 | | Not supplied | Day 1 |`);
+      const request = "Please show me CK and USG";
+      const keys = findMatchingSynonymKeys(request, DIAG_SYNONYMS);
+      const matched = entries.filter((entry) => matchDiagnosticFinding(entry, keys, request, false, false));
+
+      expect(matched.map((entry) => entry.label)).toEqual(["CK", "USG"]);
+    });
 
     it("extracts individual diagnostic entries correctly", () => {
       const entries = extractDiagPairs(caseDiagText);
@@ -148,9 +275,130 @@ Abdominal radiographs: Gas distension of the large colon with ventral displaceme
       expect(matchedLabels).not.toContain("Urinalysis");
       expect(matchedLabels).not.toContain("Abdominal radiographs");
     });
+
+    it("matches all biochemistry analytes when student asks 'Tell me biochemistry.'", () => {
+      const case4DiagText = `{
+        "blood_BHB" or "beta-hydroxybutyrate": "3.5 mmol/L",
+        "urine_ketone_bodies": "++ (moderate ketonuria)",
+        "bloodwork": {
+          "potassium": "3.2 mmol/L (low)",
+          "chloride": "90 mmol/L (low-normal)",
+          "calcium": "2.1 mmol/L (low)",
+          "haematology": "mild neutrophilia otherwise normal",
+          "glucose": "normal",
+          "AST": "elevated",
+          "PCV": "51%"
+        },
+        "ultrasound_left_side": {
+          "dorsal_findings": "Gas cap",
+          "ventral_findings": "Echogenic ingesta"
+        }
+      }`;
+
+      const entries = extractDiagPairs(case4DiagText);
+      const userText = "Tell me biochemistry.";
+      const userKeys = findMatchingSynonymKeys(userText, DIAG_SYNONYMS);
+      const isBloodwork = isGeneralBloodworkRequest(userText);
+      const isAll = isAllLabsRequest(userText);
+
+      const matched = entries.filter((e) => matchDiagnosticFinding(e, userKeys, userText, isAll, isBloodwork));
+      const labels = matched.map((m) => m.label.toLowerCase());
+
+      expect(labels).toContain("potassium");
+      expect(labels).toContain("chloride");
+      expect(labels).toContain("calcium");
+      expect(labels).toContain("glucose");
+      expect(labels).toContain("ast");
+      expect(labels).toContain("beta-hydroxybutyrate");
+      expect(labels).not.toContain("dorsal findings");
+      expect(labels).not.toContain("urine ketone bodies");
+    });
+
+    it("matches only calcium when student asks 'Check calcium'", () => {
+      const case4DiagText = `{
+        "bloodwork": {
+          "potassium": "3.2 mmol/L (low)",
+          "calcium": "2.1 mmol/L (low)",
+          "glucose": "normal"
+        }
+      }`;
+      const entries = extractDiagPairs(case4DiagText);
+      const userText = "Check calcium";
+      const userKeys = findMatchingSynonymKeys(userText, DIAG_SYNONYMS);
+      const isBloodwork = isGeneralBloodworkRequest(userText);
+      const isAll = isAllLabsRequest(userText);
+
+      const matched = entries.filter((e) => matchDiagnosticFinding(e, userKeys, userText, isAll, isBloodwork));
+      expect(matched.map((m) => m.label)).toEqual(["calcium"]);
+    });
+
+    it("matches ultrasound findings when student asks for ultrasound", () => {
+      const case4DiagText = `{
+        "ultrasound_left_side": {
+          "dorsal_findings": "Gas cap with reverberation artefacts",
+          "ventral_findings": "Echogenic ingesta with abomasal folds"
+        }
+      }`;
+      const entries = extractDiagPairs(case4DiagText);
+      const userText = "Can we do an ultrasound?";
+      const userKeys = findMatchingSynonymKeys(userText, DIAG_SYNONYMS);
+      const isBloodwork = isGeneralBloodworkRequest(userText);
+      const isAll = isAllLabsRequest(userText);
+
+      const matched = entries.filter((e) => matchDiagnosticFinding(e, userKeys, userText, isAll, isBloodwork));
+      expect(matched.map((m) => m.label)).toEqual(["dorsal findings", "ventral findings"]);
+    });
+
+    it("matches all bloodwork analytes including un-categorized CK, AST, Urea, Creatinine when student asks for 'blood tests'", () => {
+      const bloodworkCaseText = `
+        CK: 4500 U/L [high]
+        AST: 850 U/L [high]
+        Urea: 7.2 mmol/L
+        Creatinine: 110 umol/L
+        Total Protein: 68 g/L
+        Albumin: 32 g/L
+        Abdominal Ultrasound: Normal peritoneal space, no free fluid
+      `;
+      const entries = extractDiagPairs(bloodworkCaseText);
+      const userText = "Can we run blood tests, please?";
+      const userKeys = findMatchingSynonymKeys(userText, DIAG_SYNONYMS);
+      const isBloodwork = isGeneralBloodworkRequest(userText);
+      const isAll = isAllLabsRequest(userText);
+
+      expect(isBloodwork).toBe(true);
+
+      const matched = entries.filter((e) => matchDiagnosticFinding(e, userKeys, userText, isAll, isBloodwork));
+      const matchedLabels = matched.map((m) => m.label.toLowerCase());
+
+      expect(matchedLabels).toContain("ck");
+      expect(matchedLabels).toContain("ast");
+      expect(matchedLabels).toContain("urea");
+      expect(matchedLabels).toContain("creatinine");
+      expect(matchedLabels).toContain("total protein");
+      expect(matchedLabels).toContain("albumin");
+      expect(matchedLabels).not.toContain("abdominal ultrasound");
+    });
   });
 
   describe("Stage gating", () => {
+    it("treats a clearly named laboratory stage as laboratory despite stale diagnostic metadata", () => {
+      expect(resolveLiveStageType({
+        title: "Laboratory & Tests",
+        description: "Request diagnostics, imaging, and lab outputs",
+        settings: { stage_type: "diagnostic" },
+      })).toBe("laboratory");
+      expect(resolveLiveStageType({
+        title: "Laboratory & Tests",
+        description: "Request diagnostics, imaging, and lab outputs",
+        settings: {},
+      })).toBe("laboratory");
+      expect(resolveLiveStageType({
+        title: "Diagnostic Planning",
+        description: "Explain planned tests",
+        settings: {},
+      })).toBe("diagnostic");
+    });
+
     it("never reveals diagnostic findings during physical examination or history", () => {
       expect(stageAllowsReveal("diagnostic", "physical")).toBe(false);
       expect(stageAllowsReveal("diagnostic", "history")).toBe(false);
@@ -162,6 +410,145 @@ Abdominal radiographs: Gas distension of the large colon with ventral displaceme
       expect(stageAllowsReveal("physical", "history")).toBe(false);
       expect(stageAllowsReveal("physical", "laboratory")).toBe(false);
       expect(stageAllowsReveal("physical", "physical")).toBe(true);
+    });
+  });
+  describe("Structured Case Submission fallback and ASR tolerance", () => {
+    it("tolerates common ASR phonetic mis-transcriptions for vitals (e.g. 'age Aaron RR')", () => {
+      const requested = parseRequestedKeys("Um, tell me age Aaron RR.");
+      expect(requested.canonical).toContain("heart_rate");
+      expect(requested.canonical).toContain("respiratory_rate");
+    });
+
+    it("extracts physical and diagnostic sections from structured case details", () => {
+      const sampleDetails = `
+1 Case and teaching purpose
+Author: Marco Duz
+4 Physical examination
+4.3  Heart rate HR in beats per minute
+66 beats/min.
+4.4  Respiratory rate RR in breaths per minute
+14 breaths/min.
+4.5  Temperature in degrees Celsius; site or method
+38.1 °C, rectal.
+5 Diagnostics and results
+5.4  Admission CBC
+RBC 9.5 x10^12/L [6.4-10.4], WBC 12.2 x10^9/L
+6 Diagnosis and treatment decisions
+Final diagnosis: Larval cyathostominosis
+`;
+      const extracted = extractFindingsFromDetails(sampleDetails);
+      expect(extracted.physical).toContain("Heart rate: 66 beats/min.");
+      expect(extracted.physical).toContain("Respiratory rate: 14 breaths/min.");
+      expect(extracted.physical).toContain("Temperature: 38.1 °C, rectal.");
+      expect(extracted.diagnostic).toContain("Admission CBC: RBC 9.5 x10^12/L");
+    });
+  });
+
+  describe("Equine pulse separation & compound vitals splitting", () => {
+    it("strictly separates heart_rate, peripheral pulse, and digital_pulse requests", () => {
+      // 1. Asking for heart rate only
+      const hrReq = parseRequestedKeys("What is the heart rate?");
+      expect(hrReq.canonical).toContain("heart_rate");
+      expect(hrReq.canonical).not.toContain("pulse");
+      expect(hrReq.canonical).not.toContain("digital_pulse");
+
+      // 2. Asking for peripheral pulses only
+      const pulseReq = parseRequestedKeys("Can you check the pulses?");
+      expect(pulseReq.canonical).toContain("pulse");
+      expect(pulseReq.canonical).not.toContain("digital_pulse");
+      expect(pulseReq.canonical).not.toContain("heart_rate");
+
+      const periphPulseReq = parseRequestedKeys("Check the peripheral pulse quality and facial artery pulse");
+      expect(periphPulseReq.canonical).toContain("pulse");
+      expect(periphPulseReq.canonical).not.toContain("digital_pulse");
+
+      // 3. Asking for digital pulses only
+      const digReq = parseRequestedKeys("Please check digital pulses");
+      expect(digReq.canonical).toContain("digital_pulse");
+      expect(digReq.canonical).not.toContain("pulse");
+      expect(digReq.canonical).not.toContain("heart_rate");
+
+      // Canonical label mappings
+      expect(canonicalKeysForLabel("Heart rate")).toEqual(["heart_rate"]);
+      expect(canonicalKeysForLabel("Pulse")).toEqual(["pulse"]);
+      expect(canonicalKeysForLabel("Peripheral pulse")).toEqual(["pulse"]);
+      expect(canonicalKeysForLabel("Digital pulse")).toEqual(["digital_pulse"]);
+      expect(canonicalKeysForLabel("Digital pulses")).toEqual(["digital_pulse"]);
+
+      // Vocabulary matching mutual exclusion
+      expect(physicalEntryMatchesUserText("Pulse", "What is the heart rate?")).toBe(false);
+      expect(physicalEntryMatchesUserText("Digital pulse", "What is the heart rate?")).toBe(false);
+      expect(physicalEntryMatchesUserText("Heart rate", "Can you check the pulses?")).toBe(false);
+      expect(physicalEntryMatchesUserText("Digital pulse", "Can you check the pulses?")).toBe(false);
+      expect(physicalEntryMatchesUserText("Pulse", "Please check digital pulses")).toBe(false);
+      expect(physicalEntryMatchesUserText("Digital pulse", "Please check digital pulses")).toBe(true);
+    });
+
+    it("splits compound vitals so heart rate does not group pulses with HR", () => {
+      const compoundText = "Heart rate: 44 bpm, pulses strong and synchronous";
+      const entries = extractFindingsEntries(compoundText);
+
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toEqual({ label: "Heart rate", value: "44 bpm" });
+      expect(entries[1]).toEqual({ label: "Pulse", value: "strong and synchronous" });
+    });
+
+    it("splits three-way compound findings with digital pulses into separate lines", () => {
+      const compoundThree = "Heart rate: 44 bpm, peripheral pulses strong and regular, digital pulses faint and equal";
+      const entries = extractFindingsEntries(compoundThree);
+
+      expect(entries).toHaveLength(3);
+      expect(entries[0]).toEqual({ label: "Heart rate", value: "44 bpm" });
+      expect(entries[1]).toEqual({ label: "Peripheral pulse", value: "strong and regular" });
+      expect(entries[2]).toEqual({ label: "Digital pulse", value: "faint and equal" });
+    });
+
+    it("extracts muscle palpation from narrative case description when authored there", () => {
+      const caseDescription =
+        "Cerveso is a 9-year-old gelding presenting with acute reluctance to move after a 2-hour hack. The epaxial and gluteal muscles are hard and painful on palpation. Heart rate is 44 bpm.";
+      const extracted = extractFindingsFromDescription(caseDescription);
+
+      expect(extracted.length).toBeGreaterThanOrEqual(1);
+      const muscleFinding = extracted.find((e) => e.label.includes("Muscle"));
+      expect(muscleFinding).toBeDefined();
+      expect(muscleFinding?.value).toContain("hard and painful on palpation");
+
+      const gaitFinding = extracted.find((e) => e.label.includes("Gait"));
+      expect(gaitFinding).toBeDefined();
+      expect(gaitFinding?.value).toContain("reluctance to move");
+    });
+
+    it("does not reject clinical labels containing forward slashes in isGarbageEntry", () => {
+      expect(isGarbageEntry("Musculoskeletal / Muscle palpation", "firm and painful")).toBe(false);
+      expect(isGarbageEntry("Muscle tone / palpation", "tense")).toBe(false);
+      expect(isGarbageEntry("PCV / TP", "42% / 7.2 g/dL")).toBe(false);
+      expect(isGarbageEntry("Gait / Locomotion", "stiff")).toBe(false);
+
+      // Web URLs or questions should still be identified as garbage
+      expect(isGarbageEntry("https://example.com/file", "data")).toBe(true);
+      expect(isGarbageEntry("Question", "Which specific test do you want to know about?")).toBe(true);
+    });
+
+    it("provides equine normal reference baselines for unauthored parameters", () => {
+      expect(EQUINE_NORMAL_PHYSICAL_BASELINES.digital_pulse).toBeDefined();
+      expect(EQUINE_NORMAL_PHYSICAL_BASELINES.digital_pulse.value).toContain("faint");
+      expect(EQUINE_NORMAL_PHYSICAL_BASELINES.pulse).toBeDefined();
+      expect(EQUINE_NORMAL_PHYSICAL_BASELINES.pulse.value).toContain("Strong, regular, synchronous");
+      expect(EQUINE_NORMAL_PHYSICAL_BASELINES.gut_sounds).toBeDefined();
+      expect(EQUINE_NORMAL_PHYSICAL_BASELINES.musculoskeletal).toBeDefined();
+    });
+
+    it("ensures physical exam panel starts empty and greetings never leak vitals", () => {
+      // Greetings or conversational introductions should yield 0 canonical keys
+      expect(parseRequestedKeys("Hi Amanda, I am ready to start.").canonical).toEqual([]);
+      expect(parseRequestedKeys("Let us begin the physical examination.").canonical).toEqual([]);
+
+      // Non-requested vitals must not match
+      expect(physicalEntryMatchesUserText("Heart rate", "Hi Amanda, I am ready to start.")).toBe(false);
+      expect(physicalEntryMatchesUserText("Pulse", "Hi Amanda, I am ready to start.")).toBe(false);
+      expect(physicalEntryMatchesUserText("Digital pulse", "Hi Amanda, I am ready to start.")).toBe(false);
+      expect(physicalEntryMatchesUserText("Respiratory rate", "Let us begin the physical examination.")).toBe(false);
+      expect(physicalEntryMatchesUserText("Temperature", "Let us begin the physical examination.")).toBe(false);
     });
   });
 });

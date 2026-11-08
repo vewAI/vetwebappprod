@@ -12,7 +12,7 @@ import { useAuth } from "@/features/auth/services/authService";
 import ImageUploader from "@/components/ui/image-uploader";
 import { caseFieldMeta, createEmptyCaseFormState, orderedCaseFieldKeys, type CaseFieldKey, getFieldMeta } from "@/features/cases/fieldMeta";
 import { CaseMediaEditor } from "@/features/cases/components/case-media-editor";
-import { AvatarSelector } from "@/features/cases/components/avatar-selector";
+import { PersonaEditor, type PersonaConfig } from "@/features/personas/components/PersonaEditor";
 import type { CaseMediaItem } from "@/features/cases/models/caseMedia";
 import { VerificationChatbot } from "@/features/case-intake/components/VerificationChatbot";
 import NurseIntroModal from "@/features/personas/components/NurseIntroModal";
@@ -20,6 +20,13 @@ import { AnalysisLoadingOverlay } from "@/features/case-intake/components/Analys
 import { caseVerificationService } from "@/features/case-intake/services/caseVerificationService";
 import type { CaseVerificationResult } from "@/features/case-intake/models/caseVerification";
 import { useCaseEntryDraft } from "@/features/cases/hooks/useCaseEntryDraft";
+import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
+import {
+  validatePersonaVoices,
+  findDistinctAlternativeVoice,
+  normalizeVoiceId,
+} from "@/features/personas/utils/personaVoiceValidation";
+import { AlertTriangle } from "lucide-react";
 
 type IntakeCompletionItem = {
   fieldKey: string;
@@ -71,10 +78,13 @@ function normalizeTargetField(field: string): string {
 const IDENTITY_FIELDS: ReadonlySet<string> = new Set([
   "id",
   "title",
+  "author_name",
+  "author_institution",
   "species",
   "condition",
   "category",
   "patient_name",
+  "patient_breed",
   "patient_age",
   "patient_sex",
   "difficulty",
@@ -113,6 +123,38 @@ export default function CaseEntryForm() {
   const [wizardIndex, setWizardIndex] = useState(0);
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
 
+  // Persona configurations (Owner customized, Nurse auto-assigned by species)
+  const [ownerPersonaConfig, setOwnerPersonaConfig] = useState<Partial<PersonaConfig>>({
+    displayName: "Pet Owner",
+    sex: "female",
+    voiceId: "shimmer",
+    imageUrl: "",
+  });
+  const [nursePersonaConfig, setNursePersonaConfig] = useState<Partial<PersonaConfig>>({});
+  const [nurseSpecialization, setNurseSpecialization] = useState<Record<string, unknown> | null>(null);
+  const ownerVoiceManuallyEditedRef = useRef(false);
+
+  // Validate that persona voices do not collide
+  const personaVoiceValidation = useMemo(() => {
+    return validatePersonaVoices([
+      {
+        role: "Animal Owner",
+        displayName: ownerPersonaConfig.displayName,
+        voiceId: ownerPersonaConfig.voiceId,
+      },
+      {
+        role: "Veterinary Nurse",
+        displayName: nursePersonaConfig.displayName,
+        voiceId: nursePersonaConfig.voiceId,
+      },
+    ]);
+  }, [
+    ownerPersonaConfig.displayName,
+    ownerPersonaConfig.voiceId,
+    nursePersonaConfig.displayName,
+    nursePersonaConfig.voiceId,
+  ]);
+
   // Draft auto-save / restore
   const draft = useCaseEntryDraft();
   const [draftRestored, setDraftRestored] = useState(false);
@@ -123,6 +165,8 @@ export default function CaseEntryForm() {
   intakeTextRef.current = intakeText;
   const savedCaseIdRef = useRef(savedCaseId);
   savedCaseIdRef.current = savedCaseId;
+  const ownerPersonaConfigRef = useRef(ownerPersonaConfig);
+  ownerPersonaConfigRef.current = ownerPersonaConfig;
 
   // Restore draft on mount
   useEffect(() => {
@@ -132,9 +176,88 @@ export default function CaseEntryForm() {
       setForm(data.form);
       setIntakeText(data.intakeText ?? "");
       if (data.savedCaseId) setSavedCaseId(data.savedCaseId);
+      if (data.ownerPersonaConfig) {
+        setOwnerPersonaConfig(data.ownerPersonaConfig);
+      } else if (data.form.owner_avatar_url) {
+        setOwnerPersonaConfig((prev) => ({
+          ...prev,
+          imageUrl: data.form.owner_avatar_url,
+        }));
+      }
     }
     setDraftRestored(true);
   }, [draftRestored]);
+
+  // Default species to Equine if unset
+  useEffect(() => {
+    setForm((prev) => {
+      if (!prev.species) {
+        return { ...prev, species: "Equine" };
+      }
+      return prev;
+    });
+  }, []);
+
+  // Auto-assign and load specialized nurse when species changes (defaults to Equine)
+  useEffect(() => {
+    const species = form.species?.trim() || "Equine";
+    let isCancelled = false;
+
+    async function loadNurse() {
+      try {
+        const token = await getAccessToken();
+        const headers = await buildAuthHeaders({ "Content-Type": "application/json" }, token);
+        const res = await fetch(`/api/personas/nurse?species=${encodeURIComponent(species)}`, { headers });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (isCancelled || !data?.nurse) return;
+        const nurseVoice = data.nurse.voiceId || "nova";
+        setNurseSpecialization(data.nurse);
+        setNursePersonaConfig({
+          displayName: data.nurse.displayName || "Veterinary Nurse",
+          imageUrl: data.nurse.imageUrl || "",
+          sex: data.nurse.sex || "female",
+          voiceId: nurseVoice,
+          behaviorPrompt: data.nurse.behaviorPrompt || undefined,
+        });
+        setForm((prev) => ({
+          ...prev,
+          nurse_avatar_url: data.nurse.imageUrl || prev.nurse_avatar_url,
+          nurse_persona_id: `nurse-spec:${data.nurse.speciesKey}`,
+        }));
+
+        // If author has not manually customized the owner voice yet and the loaded nurse
+        // shares the same voice, automatically select a non-colliding default for the owner
+        if (!ownerVoiceManuallyEditedRef.current && ownerPersonaConfigRef.current.voiceId) {
+          const currentOwnerVoice = normalizeVoiceId(ownerPersonaConfigRef.current.voiceId);
+          if (currentOwnerVoice === normalizeVoiceId(nurseVoice)) {
+            const alternativeVoice = findDistinctAlternativeVoice([nurseVoice], ownerPersonaConfigRef.current.sex);
+            setOwnerPersonaConfig((prev) => ({
+              ...prev,
+              voiceId: alternativeVoice,
+            }));
+          }
+        }
+      } catch (err) {
+        console.warn("Could not load nurse for species", err);
+      }
+    }
+
+    void loadNurse();
+    return () => {
+      isCancelled = true;
+    };
+  }, [form.species]);
+
+  const handleOwnerPersonaChange = useCallback((config: PersonaConfig) => {
+    ownerVoiceManuallyEditedRef.current = true;
+    setOwnerPersonaConfig(config);
+    setForm((prev) => ({
+      ...prev,
+      owner_avatar_url: config.imageUrl,
+      owner_persona_id: config.sourcePersonaId || prev.owner_persona_id,
+    }));
+  }, []);
 
   // Auto-save every 5 seconds
   useEffect(() => {
@@ -148,6 +271,7 @@ export default function CaseEntryForm() {
         form: f,
         intakeText: intakeTextRef.current,
         savedCaseId: savedCaseIdRef.current,
+        ownerPersonaConfig: ownerPersonaConfigRef.current,
       });
       setLastAutoSave(new Date().toISOString());
     }, 5000);
@@ -165,6 +289,7 @@ export default function CaseEntryForm() {
         form: f,
         intakeText: intakeTextRef.current,
         savedCaseId: savedCaseIdRef.current,
+        ownerPersonaConfig: ownerPersonaConfigRef.current,
       });
     };
     window.addEventListener("beforeunload", handler);
@@ -517,12 +642,39 @@ export default function CaseEntryForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setLoading(true);
     setSuccess("");
     setError("");
+
+    // Rule: Nurse, owner, and all personas must not have the same voice
+    if (!personaVoiceValidation.valid) {
+      const errorMsg =
+        personaVoiceValidation.error ??
+        "The owner and nurse cannot share the same voice. Please select a different voice for one of them before saving.";
+      setError(errorMsg);
+      const section = document.getElementById("case-personas-section");
+      section?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+
+    setLoading(true);
     try {
       const payload: Record<string, unknown> = { ...form };
       payload["media"] = mediaItems;
+      payload["_ownerPersonaConfig"] = ownerPersonaConfig;
+      payload["_nursePersonaConfig"] = nursePersonaConfig;
+
+      if (ownerPersonaConfig.imageUrl) {
+        payload["owner_avatar_url"] = ownerPersonaConfig.imageUrl;
+      }
+      if (nursePersonaConfig.imageUrl) {
+        payload["nurse_avatar_url"] = nursePersonaConfig.imageUrl;
+      }
+      if (ownerPersonaConfig.sourcePersonaId) {
+        payload["owner_persona_id"] = ownerPersonaConfig.sourcePersonaId;
+      }
+      if (nursePersonaConfig.sourcePersonaId) {
+        payload["nurse_persona_id"] = nursePersonaConfig.sourcePersonaId;
+      }
 
       const ensure = (key: CaseFieldKey, value: string) => {
         const v = payload[key];
@@ -640,6 +792,27 @@ Remain collaborative, use everyday language, and avoid offering your own medical
       const createdId = String(inserted?.id ?? payload.id ?? "").trim();
       if (createdId) {
         setSavedCaseId(createdId);
+        // Persist owner persona configuration to case_personas table
+        if (ownerPersonaConfig.imageUrl || ownerPersonaConfig.displayName) {
+          try {
+            await axios.put(
+              "/api/personas",
+              {
+                caseId: createdId,
+                roleKey: "owner",
+                displayName: ownerPersonaConfig.displayName,
+                imageUrl: ownerPersonaConfig.imageUrl,
+                sex: ownerPersonaConfig.sex,
+                voiceId: ownerPersonaConfig.voiceId,
+                sourcePersonaId: ownerPersonaConfig.sourcePersonaId,
+                behaviorPrompt: ownerPersonaConfig.behaviorPrompt ?? null,
+              },
+              { headers },
+            );
+          } catch (pErr) {
+            console.warn("Could not save owner persona config:", pErr);
+          }
+        }
       }
 
       setSuccess("Case saved successfully.");
@@ -656,15 +829,43 @@ Remain collaborative, use everyday language, and avoid offering your own medical
     }
   }
 
+  const pageHeader = (
+    <>
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <Breadcrumb
+          className="mb-0"
+          items={[
+            { label: "Home", href: "/dashboard" },
+            { label: "Admin", href: "/admin" },
+            { label: "Add New Case" },
+          ]}
+        />
+        {lastAutoSave && <span className="text-xs text-muted-foreground">Draft saved {new Date(lastAutoSave).toLocaleTimeString()}</span>}
+      </div>
+      <header className="mb-8 text-center">
+        <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">Add New Case</h1>
+        <p className="mt-4 text-xl text-muted-foreground">Create a new patient scenario for the case library.</p>
+      </header>
+    </>
+  );
+
   if (authLoading) {
-    return <div className="max-w-2xl mx-auto p-8 text-sm text-muted-foreground">Checking permissions...</div>;
+    return (
+      <div className="container mx-auto px-4 pb-8">
+        {pageHeader}
+        <p className="text-center text-sm text-muted-foreground">Checking permissions...</p>
+      </div>
+    );
   }
 
   if (!canCreate) {
     return (
-      <div className="max-w-2xl mx-auto p-8 space-y-3">
-        <h1 className="text-2xl font-bold text-red-600">Access denied</h1>
-        <p className="text-sm text-muted-foreground">Only professors and admins can create cases.</p>
+      <div className="container mx-auto px-4 pb-8">
+        {pageHeader}
+        <div className="text-center">
+          <h2 className="text-xl font-bold text-destructive">Access denied</h2>
+          <p className="mt-2 text-muted-foreground">Only professors and admins can create cases.</p>
+        </div>
       </div>
     );
   }
@@ -761,11 +962,9 @@ Remain collaborative, use everyday language, and avoid offering your own medical
   };
 
   return (
-    <div className="max-w-3xl mx-auto p-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Add New Case</h1>
-        {lastAutoSave && <span className="text-xs text-muted-foreground">Draft saved {new Date(lastAutoSave).toLocaleTimeString()}</span>}
-      </div>
+    <div className="container mx-auto px-4 pb-8">
+      {pageHeader}
+      <div className="mx-auto max-w-3xl space-y-6">
 
       {draftRestored && draft.hasDraft && (
         <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
@@ -848,9 +1047,64 @@ Remain collaborative, use everyday language, and avoid offering your own medical
           <p className="text-sm text-muted-foreground">Review, adjust, and save the complete case record.</p>
         </div>
 
+        {/* Unified Personas Section */}
+        <div id="case-personas-section" className="rounded-lg border border-border p-6 bg-card space-y-4">
+          <div>
+            <h2 className="text-xl font-semibold">Case Personas</h2>
+            <p className="text-sm text-muted-foreground mt-1">
+              Configure the AI characters for this case. Customise the animal owner, and review the veterinary nurse who is auto-assigned based on the patient&apos;s species ({form.species || "Equine"}).
+            </p>
+          </div>
+
+          {!personaVoiceValidation.valid && (
+            <div className="flex items-start gap-2.5 p-3.5 bg-destructive/15 border border-destructive/30 rounded-md text-sm text-destructive font-medium">
+              <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">Voice Conflict Detected</p>
+                <p className="text-xs mt-0.5">{personaVoiceValidation.error}</p>
+              </div>
+            </div>
+          )}
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            {/* Owner Persona */}
+            <div>
+              <h3 className="font-medium mb-3 text-lg">Animal Owner / Caretaker</h3>
+              <PersonaEditor
+                role="owner"
+                caseId={savedCaseId || form.id || "new-case"}
+                value={ownerPersonaConfig}
+                onChange={handleOwnerPersonaChange}
+                takenVoiceIds={[nursePersonaConfig.voiceId].filter(Boolean) as string[]}
+                otherPersonaRoleName="Veterinary Nurse"
+              />
+            </div>
+
+            {/* Nurse Persona - Auto-assigned based on species */}
+            <div>
+              <div className="flex items-center gap-2 mb-3">
+                <h3 className="font-medium text-lg">Veterinary Nurse</h3>
+                <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
+                  {`Auto-assigned (${form.species || "Equine"})`}
+                </span>
+              </div>
+              <PersonaEditor
+                role="nurse"
+                caseId={savedCaseId || form.id || "new-case"}
+                value={nursePersonaConfig}
+                onChange={(cfg) => setNursePersonaConfig(cfg)}
+                readOnly={true}
+                specializationData={nurseSpecialization}
+                takenVoiceIds={[ownerPersonaConfig.voiceId].filter(Boolean) as string[]}
+                otherPersonaRoleName="Animal Owner"
+              />
+            </div>
+          </div>
+        </div>
+
         {orderedCaseFieldKeys.map((key) => {
           const meta = caseFieldMeta[key];
-          if (meta.isSystem) return null;
+          if (meta.isSystem || meta.isPersonaEditor || meta.isAvatarSelector) return null;
           const helpId = meta.help ? `${key}-help` : undefined;
 
           if (meta.options && meta.options.length > 0) {
@@ -901,38 +1155,6 @@ Remain collaborative, use everyday language, and avoid offering your own medical
                     className="w-full"
                   />
                 </div>
-                {meta.help && (
-                  <p id={helpId} className="mt-1 text-sm text-muted-foreground">
-                    {meta.help}
-                  </p>
-                )}
-              </div>
-            );
-          }
-
-          if (meta.isAvatarSelector) {
-            return (
-              <div key={key}>
-                <label className="block font-medium mb-1" htmlFor={key}>
-                  {meta.label}
-                </label>
-                <AvatarSelector
-                  role={meta.avatarRole ?? "owner"}
-                  value={form[key]}
-                  onChange={(url, roleKey) =>
-                    setForm((prev) => {
-                      const next = { ...prev, [key]: url };
-                      if (roleKey) {
-                        if (meta.avatarRole === "nurse") {
-                          next["nurse_persona_id"] = roleKey;
-                        } else if (meta.avatarRole === "owner") {
-                          next["owner_persona_id"] = roleKey;
-                        }
-                      }
-                      return next;
-                    })
-                  }
-                />
                 {meta.help && (
                   <p id={helpId} className="mt-1 text-sm text-muted-foreground">
                     {meta.help}
@@ -1004,6 +1226,16 @@ Remain collaborative, use everyday language, and avoid offering your own medical
           </div>
         )}
 
+        {!personaVoiceValidation.valid && (
+          <div className="flex items-start gap-2.5 p-3.5 bg-destructive/15 border border-destructive/30 rounded-md text-sm text-destructive font-medium mb-3">
+            <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Cannot Save Case — Duplicate Voice</p>
+              <p className="text-xs mt-0.5">{personaVoiceValidation.error}</p>
+            </div>
+          </div>
+        )}
+
         <Button type="submit" disabled={loading} className="w-full">
           {loading ? "Saving..." : "Save Case"}
         </Button>
@@ -1023,7 +1255,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
               Download TXT
             </Button>
             <Button type="button" asChild variant="outline">
-              <Link href="/case-viewer">Edit Saved Case</Link>
+              <Link href={`/case-viewer?id=${encodeURIComponent(savedCaseId)}`}>Edit Saved Case</Link>
             </Button>
             <Button type="button" asChild variant="outline">
               <Link href="/admin/case-stage-manager">Edit Stages</Link>
@@ -1113,6 +1345,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
       </Dialog>
 
       {nurseForModal && <NurseIntroModal open={showNurseModal} nurse={nurseForModal} onClose={() => setShowNurseModal(false)} />}
+      </div>
     </div>
   );
 }

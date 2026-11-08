@@ -13,8 +13,16 @@ import {
   scrubConflictingSpeciesStrings,
 } from "@/features/cases/services/caseCompletion";
 import { requireUser } from "@/app/api/_lib/auth";
+import { moveCaseAuthorFields, prepareCaseSettings } from "@/features/cases/utils/caseAuthorship";
+import { validatePersonaVoices, type PersonaVoiceEntry } from "@/features/personas/utils/personaVoiceValidation";
 
-const openai = new OpenAi({ apiKey: process.env.OPENAI_API_KEY });
+let openaiInstance: OpenAi | null = null;
+function getOpenAI() {
+  if (!openaiInstance) {
+    openaiInstance = new OpenAi({ apiKey: process.env.OPENAI_API_KEY });
+  }
+  return openaiInstance;
+}
 
 function normalizeIncomingMedia(raw: unknown): CaseMediaItem[] {
   const normalized = normalizeCaseMedia(raw);
@@ -33,13 +41,27 @@ function normalizeIncomingMedia(raw: unknown): CaseMediaItem[] {
 }
 
 function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknown> {
-  const next = { ...body };
+  const next = moveCaseAuthorFields(body);
 
   // Remove temporary UI-only fields that aren't database columns
   delete next["_ownerPersonaConfig"];
   delete next["_nursePersonaConfig"];
   delete next["owner_persona_config"];
   delete next["nurse_persona_config"];
+
+  // patient_breed: normalize and mirror to settings so it is always preserved
+  if (next["patient_breed"] !== undefined && next["patient_breed"] !== "") {
+    const breedStr = String(next["patient_breed"]).trim();
+    next["patient_breed"] = breedStr || null;
+    const currentSettings =
+      typeof next["settings"] === "object" && next["settings"] !== null && !Array.isArray(next["settings"])
+        ? { ...(next["settings"] as Record<string, unknown>) }
+        : {};
+    currentSettings.patient_breed = breedStr || null;
+    next["settings"] = currentSettings;
+  } else if (next["patient_breed"] === "") {
+    next["patient_breed"] = null;
+  }
 
   // estimated_time
   if (next["estimated_time"] !== undefined && next["estimated_time"] !== "") {
@@ -117,13 +139,41 @@ export async function GET(req: Request) {
   }
   const { supabase } = auth;
   const url = new URL(req.url);
+  const caseId = url.searchParams.get("id")?.trim() ?? "";
   const includeArchived = url.searchParams.get("includeArchived") === "true";
+
+  if (caseId) {
+    const { data, error } = await supabase.from("cases").select("*").eq("id", caseId).limit(1);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    const row = Array.isArray(data) && data.length > 0 ? data[0] : null;
+    if (!row) {
+      return NextResponse.json({ error: "Case not found" }, { status: 404 });
+    }
+    if (row && typeof row === "object") {
+      const r = row as Record<string, unknown>;
+      if (!r.patient_breed && r.settings && typeof r.settings === "object" && (r.settings as any).patient_breed) {
+        r.patient_breed = (r.settings as any).patient_breed;
+      }
+    }
+    return NextResponse.json([row]);
+  }
+
   const { data, error } = await supabase.from("cases").select("*").order("created_at", { ascending: false }).limit(200);
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const rows = Array.isArray(data) ? data : [];
+  const rows = (Array.isArray(data) ? data : []).map((row) => {
+    if (row && typeof row === "object") {
+      const r = row as Record<string, unknown>;
+      if (!r.patient_breed && r.settings && typeof r.settings === "object" && (r.settings as any).patient_breed) {
+        r.patient_breed = (r.settings as any).patient_breed;
+      }
+    }
+    return row;
+  });
   if (includeArchived) {
     return NextResponse.json(rows);
   }
@@ -177,6 +227,33 @@ export async function POST(req: Request) {
       body = { details: String(parsed ?? "") };
     }
 
+    // Validate persona voices if supplied in payload: owner, nurse, and all personas must not share a voice
+    const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;
+    const rawNurse = (body["_nursePersonaConfig"] ?? body["nurse_persona_config"]) as Record<string, unknown> | undefined;
+    if (rawOwner || rawNurse) {
+      const personasToValidate: PersonaVoiceEntry[] = [];
+      if (rawOwner && typeof rawOwner === "object") {
+        personasToValidate.push({
+          role: "Owner",
+          displayName: typeof rawOwner.displayName === "string" ? rawOwner.displayName : undefined,
+          voiceId: typeof (rawOwner.voiceId ?? rawOwner.voice_id) === "string" ? String(rawOwner.voiceId ?? rawOwner.voice_id) : undefined,
+        });
+      }
+      if (rawNurse && typeof rawNurse === "object") {
+        personasToValidate.push({
+          role: "Veterinary Nurse",
+          displayName: typeof rawNurse.displayName === "string" ? rawNurse.displayName : undefined,
+          voiceId: typeof (rawNurse.voiceId ?? rawNurse.voice_id) === "string" ? String(rawNurse.voiceId ?? rawNurse.voice_id) : undefined,
+        });
+      }
+      if (personasToValidate.length > 1) {
+        const validation = validatePersonaVoices(personasToValidate);
+        if (!validation.valid) {
+          return NextResponse.json({ error: validation.error }, { status: 400 });
+        }
+      }
+    }
+
     // Normalize fields (estimated_time, details, media, tags, etc.)
     body = normalizeCaseBody(body);
 
@@ -212,23 +289,47 @@ export async function POST(req: Request) {
     const baseSpecies = typeof body["species"] === "string" ? body["species"] : null;
     scrubConflictingSpeciesStrings(body, baseSpecies);
     applyCaseDefaults(body);
+    const submittedSettings = body["settings"];
 
     // Attempt to enrich and expand case fields by asking the LLM to complete
     // any missing or terse fields. The model is asked to return a JSON object
     // with the same keys. This is best-effort — failures here will not block
     // insertion.
     try {
-      const parsedFromModel = await enrichCaseWithModel(body, openai);
+      const parsedFromModel = await enrichCaseWithModel(body, getOpenAI());
       body = mergeAugmentedFields(body, parsedFromModel, {
         species: baseSpecies,
       });
+      body = moveCaseAuthorFields(body);
+      if (submittedSettings) body["settings"] = submittedSettings;
+      else delete body["settings"];
     } catch (llmErr) {
       console.warn("LLM enrichment failed for new case:", llmErr);
     }
 
+    const { data: existingCase, error: existingCaseError } = await supabase
+      .from("cases")
+      .select("created_at, settings")
+      .eq("id", String(body["id"]))
+      .maybeSingle();
+    if (existingCaseError) {
+      return NextResponse.json({ error: existingCaseError.message }, { status: 500 });
+    }
+    body["settings"] = prepareCaseSettings(body["settings"], existingCase?.settings, auth.user.id, !existingCase);
+    if (existingCase?.created_at) body["created_at"] = existingCase.created_at;
+    else delete body["created_at"];
+
     // Upsert into Supabase: insert if new, update if exists (based on id conflict)
     // This prevents duplicate key errors when saving a case that already exists
-    const { data, error } = await supabase.from("cases").upsert([body], { onConflict: "id" }).select();
+    let { data, error } = await supabase.from("cases").upsert([body], { onConflict: "id" }).select();
+    if (error && (error.message?.includes("patient_breed") || (error as any).details?.includes("patient_breed"))) {
+      console.warn("Retrying upsert without patient_breed root column (safely stored in settings)...");
+      const fallbackBody = { ...body };
+      delete fallbackBody.patient_breed;
+      const retryResult = await supabase.from("cases").upsert([fallbackBody], { onConflict: "id" }).select();
+      data = retryResult.data;
+      error = retryResult.error;
+    }
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
@@ -236,8 +337,8 @@ export async function POST(req: Request) {
 
     if (insertedCase?.id) {
       await ensureCasePersonas(supabase, insertedCase.id, body);
-      scheduleCasePersonaPortraitGeneration(supabase, openai, insertedCase.id);
-      scheduleCaseImageGeneration(supabase, openai, insertedCase as Record<string, unknown>, { force: !insertedCase?.image_url });
+      scheduleCasePersonaPortraitGeneration(supabase, getOpenAI(), insertedCase.id);
+      scheduleCaseImageGeneration(supabase, getOpenAI(), insertedCase as Record<string, unknown>, { force: !insertedCase?.image_url });
     }
     return NextResponse.json({ success: true, data });
   } catch (err: unknown) {
@@ -264,11 +365,78 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: "id is required for update" }, { status: 400 });
     }
 
+    const bodyKeys = Object.keys(body).filter((key) => key !== "id");
+    if (bodyKeys.length === 1 && bodyKeys[0] === "is_published") {
+      const isPublished =
+        typeof body["is_published"] === "string" ? body["is_published"] === "true" : Boolean(body["is_published"]);
+      const { data, error } = await supabase
+        .from("cases")
+        .update({ is_published: isPublished })
+        .eq("id", body.id)
+        .select();
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      const updatedCase = Array.isArray(data) ? data[0] : data;
+      if (!updatedCase) {
+        return NextResponse.json({ error: `Case with id "${body.id}" not found` }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, data: updatedCase });
+    }
+
+    // Validate persona voices if supplied in payload: owner, nurse, and all personas must not share a voice
+    const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;
+    const rawNurse = (body["_nursePersonaConfig"] ?? body["nurse_persona_config"]) as Record<string, unknown> | undefined;
+    if (rawOwner || rawNurse) {
+      const personasToValidate: PersonaVoiceEntry[] = [];
+      if (rawOwner && typeof rawOwner === "object") {
+        personasToValidate.push({
+          role: "Owner",
+          displayName: typeof rawOwner.displayName === "string" ? rawOwner.displayName : undefined,
+          voiceId: typeof (rawOwner.voiceId ?? rawOwner.voice_id) === "string" ? String(rawOwner.voiceId ?? rawOwner.voice_id) : undefined,
+        });
+      }
+      if (rawNurse && typeof rawNurse === "object") {
+        personasToValidate.push({
+          role: "Veterinary Nurse",
+          displayName: typeof rawNurse.displayName === "string" ? rawNurse.displayName : undefined,
+          voiceId: typeof (rawNurse.voiceId ?? rawNurse.voice_id) === "string" ? String(rawNurse.voiceId ?? rawNurse.voice_id) : undefined,
+        });
+      }
+      if (personasToValidate.length > 1) {
+        const validation = validatePersonaVoices(personasToValidate);
+        if (!validation.valid) {
+          return NextResponse.json({ error: validation.error }, { status: 400 });
+        }
+      }
+    }
+
     body = normalizeCaseBody(body);
+    delete body.created_at;
+    if (Object.prototype.hasOwnProperty.call(body, "settings")) {
+      const { data: existingCase, error: existingCaseError } = await supabase
+        .from("cases")
+        .select("settings")
+        .eq("id", String(body.id))
+        .maybeSingle();
+      if (existingCaseError) {
+        return NextResponse.json({ error: existingCaseError.message }, { status: 500 });
+      }
+      body.settings = prepareCaseSettings(body.settings, existingCase?.settings, auth.user.id, false);
+    }
 
     // Try to update the row
     console.log(`[cases PUT] Calling supabase.update for case id="${body.id}"`);
-    const { data, error } = await supabase.from("cases").update(body).eq("id", body.id).select();
+    let { data, error } = await supabase.from("cases").update(body).eq("id", body.id).select();
+
+    if (error && (error.message?.includes("patient_breed") || (error as any).details?.includes("patient_breed"))) {
+      console.warn("Retrying update without patient_breed root column (safely stored in settings)...");
+      const fallbackBody = { ...body };
+      delete fallbackBody.patient_breed;
+      const retryResult = await supabase.from("cases").update(fallbackBody).eq("id", body.id).select();
+      data = retryResult.data;
+      error = retryResult.error;
+    }
 
     if (error) {
       console.error(
@@ -305,8 +473,8 @@ export async function PUT(req: Request) {
       }
 
       try {
-        scheduleCasePersonaPortraitGeneration(supabase, openai, updatedCase.id);
-        scheduleCaseImageGeneration(supabase, openai, updatedCase as Record<string, unknown>, { force: !updatedCase?.image_url });
+        scheduleCasePersonaPortraitGeneration(supabase, getOpenAI(), updatedCase.id);
+        scheduleCaseImageGeneration(supabase, getOpenAI(), updatedCase as Record<string, unknown>, { force: !updatedCase?.image_url });
       } catch (scheduleErr) {
         console.error(`[cases PUT] Image scheduling FAILED:`, scheduleErr);
         // Don't fail the whole request for scheduling issues

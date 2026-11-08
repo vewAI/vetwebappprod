@@ -5,14 +5,23 @@ import { useRouter, usePathname } from "next/navigation";
 import { useEffect, ReactNode } from "react";
 import { LoadingScreen } from "@/components/ui/loading-screen";
 
+function isAdminOnlyPath(pathname: string) {
+  return pathname.startsWith("/admin") || pathname === "/case-viewer";
+}
+
+function needsYearGroup(pathname: string, role: string | null, yearGroupId: string | null) {
+  if (role !== "student" || yearGroupId) return false;
+  return pathname.startsWith("/start/") || pathname.startsWith("/live/");
+}
+
 export function ProtectedRoute({ children }: { children: ReactNode }) {
-  const { user, loading, isAdmin, profileLoading } = useAuth();
+  const { user, loading, isAdmin, profileLoading, role, yearGroupId, forcePasswordChange } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
   useEffect(() => {
-    // Skip protection for login and auth callback (callback needs to establish session)
-    if (pathname === "/login" || pathname === "/auth/callback") {
+    // Skip protection for public home, login and auth callback (callback needs to establish session)
+    if (pathname === "/" || pathname === "/login" || pathname === "/auth/callback") {
       return;
     }
 
@@ -27,24 +36,32 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
       router.push("/login");
     }
 
-    // If user is authenticated but not admin and trying to access any /admin path, redirect
-    if (user && pathname.startsWith("/admin") && !isAdmin) {
+    // If user is authenticated but not admin and trying to access an admin-only path, redirect
+    if (user && isAdminOnlyPath(pathname) && !isAdmin) {
       console.log("Authenticated but not admin, redirecting away from admin area");
-      router.push("/");
+      router.push("/dashboard");
     }
-  }, [user, loading, profileLoading, router, pathname, isAdmin]);
 
-  // If on login page and authenticated, redirect to home
+    if (user && !forcePasswordChange && needsYearGroup(pathname, role, yearGroupId)) {
+      router.push("/select-year-group");
+    }
+
+    if (user && role === "student" && yearGroupId && pathname === "/select-year-group") {
+      router.push("/student");
+    }
+  }, [user, loading, profileLoading, router, pathname, isAdmin, role, yearGroupId, forcePasswordChange]);
+
+  // If on login page and authenticated, redirect to dashboard
   useEffect(() => {
     if (!loading && !profileLoading && user && pathname === "/login") {
-      console.log("Already authenticated, redirecting to home");
-      router.push("/");
+      console.log("Already authenticated, redirecting to dashboard");
+      router.push("/dashboard");
     }
   }, [user, loading, profileLoading, router, pathname]);
 
   // Show loading screen while checking auth or profile (except on callback, which needs to run)
   const isCallback = pathname === "/auth/callback";
-  if (!isCallback && (loading || profileLoading)) {
+  if (!isCallback && pathname !== "/" && (loading || profileLoading)) {
     return <LoadingScreen />;
   }
 
@@ -52,8 +69,8 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
     return <>{children}</>;
   }
 
-  // If path is within the admin area, ensure user is admin
-  if (pathname.startsWith("/admin")) {
+  // If path is admin-only, ensure user is admin
+  if (isAdminOnlyPath(pathname)) {
     if (!loading && user && isAdmin) {
       return <>{children}</>;
     }
@@ -61,8 +78,16 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
     return <LoadingScreen />;
   }
 
-  // If on login page or user is authenticated, render children
-  if (pathname === "/login" || user) {
+  if (user && !forcePasswordChange && needsYearGroup(pathname, role, yearGroupId)) {
+    return <LoadingScreen />;
+  }
+
+  if (user && role === "student" && yearGroupId && pathname === "/select-year-group") {
+    return <LoadingScreen />;
+  }
+
+  // If on public home, login page, or user is authenticated, render children
+  if (pathname === "/" || pathname === "/login" || user) {
     return <>{children}</>;
   }
 

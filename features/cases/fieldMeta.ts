@@ -1,9 +1,12 @@
 export type CaseFieldKey =
   | "id"
   | "title"
+  | "author_name"
+  | "author_institution"
   | "description"
   | "species"
   | "patient_name"
+  | "patient_breed"
   | "patient_age"
   | "patient_sex"
   | "condition"
@@ -70,6 +73,18 @@ const metaList: CaseFieldMeta[] = [
     help: "Displayed to learners on the case list and case header. Keep it descriptive and learner friendly.",
   },
   {
+    key: "author_name",
+    label: "Author",
+    placeholder: "Name of the clinical case author",
+    help: "The person who wrote or clinically authored this case. This may differ from the account that uploaded it.",
+  },
+  {
+    key: "author_institution",
+    label: "Institution",
+    placeholder: "University or organisation",
+    help: "The institution the case author wants credited for this case.",
+  },
+  {
     key: "description",
     label: "Learner-facing summary",
     placeholder: "Brief paragraph that sets the scene for the learner...",
@@ -89,6 +104,12 @@ const metaList: CaseFieldMeta[] = [
     label: "Patient Name",
     placeholder: "e.g. Buster",
     help: "Name of the animal patient.",
+  },
+  {
+    key: "patient_breed",
+    label: "Patient Breed",
+    placeholder: "e.g. Thoroughbred, Warmblood, Holstein, Labrador Retriever, Cob",
+    help: "Breed of the animal (crucial in veterinary medicine for signalment, size, and breed predispositions).",
   },
   {
     key: "patient_age",

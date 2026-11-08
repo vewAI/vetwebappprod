@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createOpenAIClient } from "@/lib/llm/openaiClient";
+import { generateCaseIntakeJson } from "../_lib/llm";
 import { requireUser } from "@/app/api/_lib/auth";
 
 const SYSTEM_PROMPT = `You are an expert veterinary clinical educator and case designer. You are reviewing a veterinary teaching case for an AI-powered clinical simulation platform where veterinary students will interact with AI personas (owner, nurse, lab technician) to practice clinical reasoning.
@@ -70,13 +70,17 @@ Organize findings into THREE CLINICAL TIERS:
 
 Verify: Are ESSENTIAL findings thoroughly documented with specific values and units? Are OPTIONAL findings appropriately included? Are COUNTERPRODUCTIVE items omitted?
 
-### D. DIAGNOSTIC & LABORATORY COMPLETENESS
+### D. DIAGNOSTIC & LABORATORY COMPLETENESS (ABNORMAL / PATHOLOGICAL FINDINGS ONLY)
+IMPORTANT CLINICAL RULE:
+The species-specialized veterinary nurse (e.g. Equine Nurse) already possesses all standard reference ranges and baseline vitals. The professor ONLY needs to specify the ABNORMAL or PATHOLOGICAL findings that define this patient's condition. Any test or panel requested by a learner whose analytes are not explicitly marked as abnormal will be automatically simulated within normal limits by the species nurse.
+DO NOT flag standard reference ranges or unspecified normal panel values as missing!
+
 Organize findings into THREE CLINICAL TIERS:
 
 **ESSENTIAL** (would almost certainly be performed for this presentation):
-- CBC/Haematology (hemoglobin, hematocrit, WBC, differential, platelets) with exact values and reference ranges
-- Serum Chemistry (electrolytes, kidney values, liver enzymes, glucose, albumin, globulins)
-- Urinalysis (if indicated)
+- CBC/Haematology abnormal findings (e.g. WBC, neutrophils, band cells, fibrinogen, SAA, hematocrit)
+- Serum Chemistry abnormal findings (electrolytes, kidney values, liver enzymes, glucose, albumin, globulins)
+- Urinalysis / Body fluid analysis (if indicated for the condition)
 - Blood Gas (if indicated)
 - Imaging (radiography, ultrasound views relevant to differential)
 - Culture/sensitivity (if infection suspected)
@@ -87,7 +91,7 @@ Organize findings into THREE CLINICAL TIERS:
 **COUNTERPRODUCTIVE** (no diagnostic value, harmful, or cost-prohibitive):
 - Tests unrelated to the differential, contraindicated procedures, cost-prohibitive tests without clear indication
 
-Verify: Are ESSENTIAL tests documented with exact values, units, AND reference ranges? Are values consistent with the suspected diagnosis? Are OPTIONAL tests appropriately included? Are COUNTERPRODUCTIVE tests avoided?
+Verify: Are key ESSENTIAL abnormal findings documented with values and units? Are values consistent with the suspected diagnosis? (DO NOT demand reference ranges from the author). Are OPTIONAL tests appropriately included? Are COUNTERPRODUCTIVE tests avoided?
 
 ### E. IMAGING COMPLETENESS
 - Are radiography findings documented? (which views, positive/negative findings)
@@ -194,6 +198,7 @@ export async function POST(request: NextRequest) {
       "category",
       "title",
       "patient_name",
+      "patient_breed",
       "patient_age",
       "patient_sex",
       "details",
@@ -227,54 +232,18 @@ export async function POST(request: NextRequest) {
       userPayload._sourceText = sourceText;
     }
 
-    let response;
-    let lastError: Error | null = null;
-
-    // Create validated OpenAI client for this request
-    let openai: any;
+    let parsed: any;
     try {
-      openai = await createOpenAIClient();
+      parsed = await generateCaseIntakeJson({
+        systemPrompt: SYSTEM_PROMPT,
+        userPrompt: JSON.stringify(userPayload, null, 2),
+        temperature: 0.3,
+        maxOutputTokens: 8192,
+      });
     } catch (err: any) {
-      return NextResponse.json({ error: err?.message ?? String(err) }, { status: 500 });
+      console.error("[VERIFY-API] LLM verification failed:", err);
+      return NextResponse.json({ error: err?.message ?? String(err) }, { status: 502 });
     }
-
-    // Try gpt-4o-mini first, fallback to gpt-3.5-turbo if project doesn't have access
-    for (const model of ["gpt-4o-mini", "gpt-3.5-turbo"]) {
-      try {
-        response = await openai.chat.completions.create({
-          model,
-          temperature: 0.3,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: SYSTEM_PROMPT },
-            { role: "user", content: JSON.stringify(userPayload, null, 2) },
-          ],
-        });
-        break; // Success, exit loop
-      } catch (err) {
-        lastError = err as Error;
-        const errorMsg = lastError.message || String(lastError);
-        if (errorMsg.includes("404") || errorMsg.includes("does not have access")) {
-          // Model not available, try next one
-          continue;
-        } else {
-          // Other error, don't retry
-          throw err;
-        }
-      }
-    }
-
-    if (!response) {
-      const msg = lastError?.message || "No model available for verification";
-      return NextResponse.json({ error: msg }, { status: 502 });
-    }
-
-    const content = response.choices?.[0]?.message?.content;
-    if (!content) {
-      return NextResponse.json({ error: "LLM returned no content" }, { status: 502 });
-    }
-
-    const parsed = JSON.parse(content);
 
     // Validate and normalize the response
     const result = {

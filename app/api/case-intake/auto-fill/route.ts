@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createOpenAIClient } from "@/lib/llm/openaiClient";
+import { generateCaseIntakeJson } from "../_lib/llm";
 import { requireUser } from "@/app/api/_lib/auth";
 
 export async function POST(request: NextRequest) {
@@ -52,8 +52,8 @@ IMPORTANT RULES:
 3. For feedback instructions: Make them specific to this case's clinical learning objectives.
 4. For learner-facing summary (description): Present the case from the learner's perspective. Include patient demographics, presenting complaint, observable signs (WITHOUT diagnosis), relevant history, and clinical context. DO NOT reveal diagnosis, pathology, treatment, or specific lab values.
 5. For physical_exam_findings: Be PARTICULARLY THOROUGH and COMPLETE.
-  For diagnostic_findings: When providing numeric laboratory data (CBC, biochemistry, electrolytes, etc.), format results as a Markdown table with columns: Test | Analyte | Value | Units | Reference Range | Note. Example row: | CBC | PCV | 51 | % | 32-45 | high |.
-  For imaging or narrative findings, include short bullet points below the table. Do NOT invent numeric values; if a value is not present in the source, set the field to null or explicitly state the test is pending/unavailable.
+  For diagnostic_findings: Focus on the patient's abnormal and pathological laboratory results with values and units. Standard reference ranges are provided by the species nurse, and unspecified panel parameters are automatically simulated within normal limits.
+  For imaging or narrative findings, include short bullet points below the laboratory results. Do NOT invent unrelated numeric values; if a value is not present in the source, set the field to null or state the test is pending.
 6. Keep responses concise but substantive.
 7. Return ONLY valid JSON with no markdown, no code blocks, no explanations.
 8. DATA PRESERVATION IS SACRED: If the case already has content in some fields, study it carefully. Your generated content for other fields MUST be consistent with and reference the specifics already provided. NEVER contradict or water down existing clinical details. If existing data includes breed-specific notes, unusual observations, environmental details, management nuances, or seemingly minor findings — these are INTENTIONAL and your suggestions should weave them in.
@@ -87,49 +87,18 @@ Return a JSON object with ONLY these fields (one per empty field passed to you):
 Only include fields that are in the emptyFields list passed. Set other fields to null.
 `;
 
-    // Create validated OpenAI client for this request
-    let openai: any;
+    let parsed: any;
     try {
-      openai = await createOpenAIClient();
+      parsed = await generateCaseIntakeJson<Record<string, unknown>>({
+        systemPrompt: "You are an expert veterinary medicine educator creating simulation cases for veterinary students. Return strict JSON only.",
+        userPrompt: systemPrompt,
+        temperature: 0.7,
+        maxOutputTokens: 4096,
+      });
     } catch (err: any) {
-      return NextResponse.json({ error: err?.message ?? String(err) }, { status: 500 });
+      console.error("[AUTO-FILL-API] LLM generation failed:", err);
+      return NextResponse.json({ error: err?.message ?? String(err) }, { status: 502 });
     }
-
-    let response;
-    let lastError: Error | null = null;
-
-    // Try gpt-4o-mini first, fallback to gpt-3.5-turbo
-    for (const model of ["gpt-4o-mini", "gpt-3.5-turbo"]) {
-      try {
-        response = await openai.chat.completions.create({
-          model,
-          temperature: 0.7,
-          response_format: { type: "json_object" },
-          messages: [{ role: "user", content: systemPrompt }],
-        });
-        break;
-      } catch (err) {
-        lastError = err as Error;
-        const errorMsg = lastError.message || String(lastError);
-        if (errorMsg.includes("404") || errorMsg.includes("does not have access")) {
-          continue;
-        } else {
-          throw err;
-        }
-      }
-    }
-
-    if (!response) {
-      const msg = lastError?.message || "No model available";
-      return NextResponse.json({ error: msg }, { status: 502 });
-    }
-
-    const content = response.choices?.[0]?.message?.content;
-    if (!content) {
-      return NextResponse.json({ error: "LLM returned no content" }, { status: 502 });
-    }
-
-    const parsed = JSON.parse(content);
 
     // Build result with only the fields that were requested
     const suggestions: Record<string, string | null> = {};
