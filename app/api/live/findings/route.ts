@@ -949,7 +949,7 @@ function cleanValue(value: string): string {
 
 // In-memory cache for case findings (immutable during a session).
 const FINDINGS_CACHE_TTL_MS = 15 * 60 * 1000;
-const findingsCache = new Map<string, { physical: string; diagnostic: string; fetchedAt: number }>();
+const findingsCache = new Map<string, { physical: string; diagnostic: string; isEquineCase: boolean; fetchedAt: number }>();
 
 export async function POST(request: Request) {
   try {
@@ -973,13 +973,15 @@ export async function POST(request: Request) {
     // Check in-memory cache first (findings are immutable during a session)
     let physText = "";
     let diagText = "";
+    let isEquineCase = false;
     const cached = findingsCache.get(caseId);
 
     if (cached && Date.now() - cached.fetchedAt < FINDINGS_CACHE_TTL_MS) {
       physText = cached.physical;
       diagText = cached.diagnostic;
+      isEquineCase = cached.isEquineCase;
     } else {
-        const { supabase } = auth;
+      const { supabase } = auth;
       const { data: caseRow, error } = await supabase
         .from("cases")
         .select("id, title, physical_exam_findings, diagnostic_findings, details, description, condition, species")
@@ -988,16 +990,16 @@ export async function POST(request: Request) {
       if (error || !caseRow) {
         return NextResponse.json({ error: "Case not found" }, { status: 404 });
       }
-  
-      let physText = typeof caseRow.physical_exam_findings === "string" ? caseRow.physical_exam_findings : "";
-      let diagText = typeof caseRow.diagnostic_findings === "string" ? caseRow.diagnostic_findings : "";
+
+      physText = typeof caseRow.physical_exam_findings === "string" ? caseRow.physical_exam_findings : "";
+      diagText = typeof caseRow.diagnostic_findings === "string" ? caseRow.diagnostic_findings : "";
       const detailsText = typeof (caseRow as Record<string, unknown>).details === "string" ? ((caseRow as Record<string, unknown>).details as string) : "";
       const descText = typeof (caseRow as Record<string, unknown>).description === "string" ? ((caseRow as Record<string, unknown>).description as string) : "";
       const condText = typeof (caseRow as Record<string, unknown>).condition === "string" ? ((caseRow as Record<string, unknown>).condition as string) : "";
-  
+
       const isPlaceholderPhys = !physText.trim() || /^List physical exam findings/i.test(physText.trim());
       const isPlaceholderDiag = !diagText.trim() || /^Share diagnostic results only/i.test(diagText.trim());
-  
+
       if (detailsText) {
         const extracted = extractFindingsFromDetails(detailsText);
         if (extracted.physical) {
@@ -1014,7 +1016,7 @@ export async function POST(request: Request) {
           diagText = extracted.diagnostic;
         }
       }
-  
+
       // Extract any clinical examination findings authored in description/condition
       const descFindings = extractFindingsFromDescription(descText, condText);
       for (const df of descFindings) {
@@ -1023,7 +1025,11 @@ export async function POST(request: Request) {
         }
       }
 
-      findingsCache.set(caseId, { physical: physText, diagnostic: diagText, fetchedAt: Date.now() });
+      isEquineCase =
+        (typeof caseRow?.species === "string" && /equine|horse/i.test(caseRow.species)) ||
+        /equine|horse|gelding|mare|stallion|thoroughbred/i.test(`${caseRow?.title ?? ""} ${detailsText} ${descText}`);
+
+      findingsCache.set(caseId, { physical: physText, diagnostic: diagText, isEquineCase, fetchedAt: Date.now() });
 
       // Evict old entries (keep cache bounded)
       if (findingsCache.size > 50) {
@@ -1066,10 +1072,6 @@ export async function POST(request: Request) {
       }
 
       // Equine normal reference baseline fallback for unauthored parameters
-      const isEquineCase =
-        (typeof caseRow?.species === "string" && /equine|horse/i.test(caseRow.species)) ||
-        /equine|horse|gelding|mare|stallion|thoroughbred/i.test(`${caseRow?.title ?? ""} ${caseRow?.details ?? ""} ${caseRow?.description ?? ""}`);
-
       if (isEquineCase) {
         for (const canonKey of requestedCanonical) {
           const alreadyMatched = items.some((it) => {
