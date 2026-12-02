@@ -3,6 +3,10 @@
 import { useRef, useState, useCallback, useEffect } from "react";
 import type { CaseFieldKey } from "../fieldMeta";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
+import type {
+  CustomCasePersonaConfig,
+  SelectableCasePersonaRole,
+} from "@/features/personas/components/CasePersonaSelector";
 
 const STORAGE_KEY = "case-entry-draft";
 
@@ -12,6 +16,9 @@ export type DraftData = {
   savedCaseId: string;
   savedAt: string;
   ownerPersonaConfig?: Partial<PersonaConfig>;
+  selectedPersonaRoles?: SelectableCasePersonaRole[];
+  vetPersonaConfig?: CustomCasePersonaConfig;
+  techPersonaConfig?: CustomCasePersonaConfig;
 };
 
 export function useCaseEntryDraft() {

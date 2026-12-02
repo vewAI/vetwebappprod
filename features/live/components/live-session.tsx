@@ -168,19 +168,43 @@ export function LiveSession({
   }, [progress.stages]);
 
   const extendedTabs: PersonaTabDef[] = useMemo(() => {
-    const tabs: PersonaTabDef[] = [
-      {
+    const stageRoles = new Set(progress.stages.map((s) => resolveLivePersonaRoleKey(s)));
+    const activeIsVet =
+      activePersonaKey === "veterinarian" || String(activePersonaKey).startsWith("veterinarian-");
+    const hasVet =
+      activeIsVet ||
+      Array.from(stageRoles).some((r) => r === "veterinarian" || r.startsWith("veterinarian-"));
+    const hasOwner =
+      stageRoles.has("owner") ||
+      Boolean(personaDirectory["owner"]) ||
+      activePersonaKey === "owner";
+    const hasNurse =
+      stageRoles.has("veterinary-nurse") ||
+      Boolean(personaDirectory["veterinary-nurse"]) ||
+      activePersonaKey === "veterinary-nurse";
+
+    const tabs: PersonaTabDef[] = [];
+    if (hasOwner || (!hasVet && !hasLabStage)) {
+      tabs.push({
         key: "owner",
         label: "OWNER",
         isSpeaking: live.isSpeaking && activePersonaKey === "owner",
-      },
-      {
+      });
+    }
+    if (hasNurse || (!hasVet && !hasLabStage)) {
+      tabs.push({
         key: "veterinary-nurse",
         label: "NURSE",
         isSpeaking: live.isSpeaking && activePersonaKey === "veterinary-nurse",
-      },
-    ];
-
+      });
+    }
+    if (hasVet) {
+      tabs.push({
+        key: "veterinarian",
+        label: "VET",
+        isSpeaking: live.isSpeaking && activeIsVet,
+      });
+    }
     if (hasLabStage) {
       tabs.push({
         key: "lab-technician",
@@ -190,7 +214,7 @@ export function LiveSession({
     }
 
     return tabs;
-  }, [activePersonaKey, live.isSpeaking, hasLabStage]);
+  }, [activePersonaKey, live.isSpeaking, hasLabStage, progress.stages, personaDirectory]);
 
   // P3.8: Session timer
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

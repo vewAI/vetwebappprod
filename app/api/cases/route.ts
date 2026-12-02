@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import OpenAi from "openai";
 import crypto from "crypto";
-import { ensureCasePersonas } from "@/features/personas/services/casePersonaPersistence";
+import {
+  ensureCasePersonas,
+  type CustomCasePersonaInput,
+} from "@/features/personas/services/casePersonaPersistence";
 import { applySpecializedNurse } from "@/features/personas/services/nurseSpecializationService";
 import { scheduleCasePersonaPortraitGeneration } from "@/features/personas/services/personaImageService";
 import { scheduleCaseImageGeneration } from "@/features/cases/services/caseImageService";
@@ -48,6 +51,10 @@ function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknow
   delete next["_nursePersonaConfig"];
   delete next["owner_persona_config"];
   delete next["nurse_persona_config"];
+  delete next["_selectedPersonaRoles"];
+  delete next["selected_persona_roles"];
+  delete next["_customPersonas"];
+  delete next["custom_personas"];
 
   // patient_breed: normalize and mirror to settings so it is always preserved
   if (next["patient_breed"] !== undefined && next["patient_breed"] !== "") {
@@ -227,23 +234,41 @@ export async function POST(req: Request) {
       body = { details: String(parsed ?? "") };
     }
 
-    // Validate persona voices if supplied in payload: owner, nurse, and all personas must not share a voice
+    // Extract optional selected persona roles and custom personas before normalizeCaseBody strips UI-only keys
+    const rawSelectedRoles = body["_selectedPersonaRoles"] ?? body["selected_persona_roles"];
+    const selectedRoles: string[] | undefined = Array.isArray(rawSelectedRoles)
+      ? rawSelectedRoles.map((r) => String(r).trim()).filter(Boolean)
+      : undefined;
+    const rawCustomPersonas = body["_customPersonas"] ?? body["custom_personas"];
+    const customPersonas: CustomCasePersonaInput[] = Array.isArray(rawCustomPersonas)
+      ? (rawCustomPersonas.filter((p) => p && typeof p === "object") as CustomCasePersonaInput[])
+      : [];
+
+    // Validate persona voices if supplied in payload: all selected personas must have distinct voices
     const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;
     const rawNurse = (body["_nursePersonaConfig"] ?? body["nurse_persona_config"]) as Record<string, unknown> | undefined;
-    if (rawOwner || rawNurse) {
+    if (rawOwner || rawNurse || customPersonas.length > 0) {
       const personasToValidate: PersonaVoiceEntry[] = [];
-      if (rawOwner && typeof rawOwner === "object") {
+      if (rawOwner && typeof rawOwner === "object" && (!selectedRoles || selectedRoles.includes("owner"))) {
         personasToValidate.push({
           role: "Owner",
           displayName: typeof rawOwner.displayName === "string" ? rawOwner.displayName : undefined,
           voiceId: typeof (rawOwner.voiceId ?? rawOwner.voice_id) === "string" ? String(rawOwner.voiceId ?? rawOwner.voice_id) : undefined,
         });
       }
-      if (rawNurse && typeof rawNurse === "object") {
+      if (rawNurse && typeof rawNurse === "object" && (!selectedRoles || selectedRoles.includes("veterinary-nurse"))) {
         personasToValidate.push({
           role: "Veterinary Nurse",
           displayName: typeof rawNurse.displayName === "string" ? rawNurse.displayName : undefined,
           voiceId: typeof (rawNurse.voiceId ?? rawNurse.voice_id) === "string" ? String(rawNurse.voiceId ?? rawNurse.voice_id) : undefined,
+        });
+      }
+      for (const cp of customPersonas) {
+        if (selectedRoles && !selectedRoles.includes(cp.roleKey)) continue;
+        personasToValidate.push({
+          role: cp.personaClass || cp.roleKey,
+          displayName: cp.displayName,
+          voiceId: cp.voiceId ?? undefined,
         });
       }
       if (personasToValidate.length > 1) {
@@ -256,6 +281,16 @@ export async function POST(req: Request) {
 
     // Normalize fields (estimated_time, details, media, tags, etc.)
     body = normalizeCaseBody(body);
+
+    // Mirror selected_persona_roles into settings so downstream APIs know which roles participate
+    if (selectedRoles && selectedRoles.length > 0) {
+      const currentSettings =
+        typeof body["settings"] === "object" && body["settings"] !== null && !Array.isArray(body["settings"])
+          ? { ...(body["settings"] as Record<string, unknown>) }
+          : {};
+      currentSettings.selected_persona_roles = selectedRoles;
+      body["settings"] = currentSettings;
+    }
 
     // Validate required fields (customize as needed)
     // If no id provided, generate one from title or uuid so the UI doesn't have to supply it.
@@ -336,7 +371,57 @@ export async function POST(req: Request) {
     const insertedCase = Array.isArray(data) ? data[0] : data;
 
     if (insertedCase?.id) {
-      await ensureCasePersonas(supabase, insertedCase.id, body);
+      await ensureCasePersonas(supabase, insertedCase.id, body, {
+        selectedRoles,
+        customPersonas,
+      });
+
+      // If this case explicitly omits Owner & Nurse (e.g. a Veterinarian-only case),
+      // seed a starter stage in case_stages so Live and Stage Manager open directly with that persona
+      // instead of falling back to hardcoded Owner/Nurse stages.
+      if (
+        selectedRoles &&
+        selectedRoles.length > 0 &&
+        !selectedRoles.includes("owner") &&
+        !selectedRoles.includes("veterinary-nurse")
+      ) {
+        try {
+          const { data: existingStages } = await supabase
+            .from("case_stages")
+            .select("id")
+            .eq("case_id", insertedCase.id)
+            .limit(1);
+
+          if (!existingStages || existingStages.length === 0) {
+            const primaryRole = selectedRoles[0];
+            const primaryCustom = customPersonas.find((cp) => cp.roleKey === primaryRole);
+            const roleLabel =
+              primaryCustom?.displayName ||
+              (primaryRole === "veterinarian" ? "Veterinarian" : "Laboratory Technician");
+
+            await supabase.from("case_stages").insert([
+              {
+                case_id: insertedCase.id,
+                sort_order: 0,
+                title: "Clinical Consultation",
+                description: `Conduct the clinical discussion with ${roleLabel}.`,
+                persona_role_key: primaryRole,
+                role_label: roleLabel,
+                role_info_key: null,
+                feedback_prompt_key: null,
+                stage_prompt: null,
+                is_active: true,
+                min_user_turns: 0,
+                min_assistant_turns: 0,
+                settings: { stage_type: "custom" },
+              },
+            ]);
+          }
+        } catch (stageSeedErr) {
+          console.warn("Could not seed starter stage for custom-persona case:", stageSeedErr);
+        }
+      }
+
       scheduleCasePersonaPortraitGeneration(supabase, getOpenAI(), insertedCase.id);
       scheduleCaseImageGeneration(supabase, getOpenAI(), insertedCase as Record<string, unknown>, { force: !insertedCase?.image_url });
     }

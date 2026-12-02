@@ -18,18 +18,56 @@ type DbPersonaRow = {
   last_generated_at?: string | null;
 };
 
+export type CustomCasePersonaInput = {
+  roleKey: string;
+  personaClass?: string;
+  displayName?: string;
+  imageUrl?: string | null;
+  sex?: string | null;
+  voiceId?: string | null;
+  behaviorPrompt?: string | null;
+  sourcePersonaId?: string | null;
+};
+
+export type EnsureCasePersonasOptions = {
+  selectedRoles?: string[];
+  customPersonas?: CustomCasePersonaInput[];
+};
+
+const VALID_SEX_VALUES = new Set(["male", "female", "neutral"]);
+
+export function resolveSelectedPersonaRoles(
+  caseBody: Record<string, unknown>,
+  explicitRoles?: string[]
+): Set<string> {
+  if (Array.isArray(explicitRoles) && explicitRoles.length > 0) {
+    return new Set(explicitRoles.map((r) => String(r).trim()).filter(Boolean));
+  }
+  const settings = toRecord(caseBody["settings"]);
+  const fromSettings = settings?.selected_persona_roles;
+  if (Array.isArray(fromSettings) && fromSettings.length > 0) {
+    return new Set(fromSettings.map((r) => String(r).trim()).filter(Boolean));
+  }
+  return new Set(["owner", "veterinary-nurse"]);
+}
+
 /**
  * Ensures case_personas rows exist for a case.
  *
  * SIMPLIFIED APPROACH (case-only personas):
  * - Each case has its own independent personas in case_personas table
- * - No global_personas dependency - personas are case-specific
+ * - Respects `selectedRoles` so cases can opt out of owner/nurse (e.g. vet-only cases)
  * - If admin selected a source persona (via AvatarSelector), we copy its data
  * - Otherwise we use generated defaults from persona templates
  */
-export async function ensureCasePersonas(supabase: SupabaseClient, caseId: string, caseBody: Record<string, unknown>): Promise<void> {
-  const seeds = buildPersonaSeeds(caseId, caseBody);
-  if (!seeds.length) return;
+export async function ensureCasePersonas(
+  supabase: SupabaseClient,
+  caseId: string,
+  caseBody: Record<string, unknown>,
+  options?: EnsureCasePersonasOptions
+): Promise<void> {
+  const allowedRoles = resolveSelectedPersonaRoles(caseBody, options?.selectedRoles);
+  const seeds = buildPersonaSeeds(caseId, caseBody).filter((seed) => allowedRoles.has(seed.roleKey));
 
   const { data: existingRows, error: fetchError } = await supabase
     .from("case_personas")
@@ -144,14 +182,68 @@ export async function ensureCasePersonas(supabase: SupabaseClient, caseId: strin
     }
   }
 
-  // Attempt to apply a species-specialized nurse for this case.
-  try {
-    const species = String(caseBody?.["species"] ?? "");
-    if (species) {
-      await applySpecializedNurse(supabase, caseId, species);
+  // Attempt to apply a species-specialized nurse ONLY when veterinary-nurse is selected for this case.
+  if (allowedRoles.has("veterinary-nurse")) {
+    try {
+      const species = String(caseBody?.["species"] ?? "");
+      if (species) {
+        await applySpecializedNurse(supabase, caseId, species);
+      }
+    } catch (e) {
+      console.warn("Failed to apply specialized nurse", e);
     }
-  } catch (e) {
-    console.warn("Failed to apply specialized nurse", e);
+  }
+
+  // Persist any selected additional personas (e.g. Veterinarian / Tutor, Lab Technician)
+  const customList = options?.customPersonas ?? [];
+  if (customList.length > 0) {
+    const customUpserts: Record<string, unknown>[] = [];
+    for (const cp of customList) {
+      const roleKey = String(cp.roleKey ?? "").trim();
+      if (!roleKey || !allowedRoles.has(roleKey)) continue;
+      const displayName = String(cp.displayName ?? "").trim() || roleKey;
+      const rawSex = typeof cp.sex === "string" ? cp.sex.trim().toLowerCase() : "";
+      const sex = VALID_SEX_VALUES.has(rawSex) ? rawSex : null;
+      const voiceId = typeof cp.voiceId === "string" && cp.voiceId.trim() ? cp.voiceId.trim() : undefined;
+      const imageUrl = typeof cp.imageUrl === "string" && cp.imageUrl.trim() ? cp.imageUrl.trim() : null;
+      const behaviorPrompt = typeof cp.behaviorPrompt === "string" ? cp.behaviorPrompt.trim() : "";
+      const personaClass = cp.personaClass || roleKey;
+
+      const metadata: Record<string, unknown> = {
+        persona: personaClass,
+        personaClass,
+        sex: sex ?? undefined,
+        voiceId,
+        sourcePersonaId: cp.sourcePersonaId ?? undefined,
+        identity: {
+          fullName: displayName,
+          sex: sex ?? "neutral",
+          voiceId: voiceId ?? "george",
+        },
+      };
+
+      customUpserts.push({
+        case_id: caseId,
+        role_key: roleKey,
+        display_name: displayName,
+        behavior_prompt: behaviorPrompt,
+        prompt: `Photorealistic portrait of ${displayName}, a ${personaClass.replace(/-/g, " ")} in a veterinary clinical setting.`,
+        image_url: imageUrl,
+        sex,
+        metadata,
+        status: imageUrl ? "ready" : "pending",
+        generated_by: "manual",
+      });
+    }
+
+    if (customUpserts.length > 0) {
+      const { error: customError } = await supabase
+        .from("case_personas")
+        .upsert(customUpserts, { onConflict: "case_id,role_key" });
+      if (customError) {
+        console.error("Failed to upsert custom case personas", customError);
+      }
+    }
   }
 }
 

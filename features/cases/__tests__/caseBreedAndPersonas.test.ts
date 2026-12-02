@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { caseFieldMeta, orderedCaseFieldKeys, createEmptyCaseFormState } from "@/features/cases/fieldMeta";
 import { formatSpeciesKnowledgePrompt } from "@/features/personas/services/speciesKnowledgeFormatter";
 import { validatePersonaVoices } from "@/features/personas/utils/personaVoiceValidation";
+import { resolveSelectedPersonaRoles } from "@/features/personas/services/casePersonaPersistence";
 
 describe("Case Field Meta - Signalment & Breed", () => {
   it("includes patient_breed in caseFieldMeta with appropriate clinical label and help", () => {
@@ -66,5 +67,38 @@ describe("Case Personas Voice Conflict Rules", () => {
     expect(validation.valid).toBe(true);
     expect(validation.conflicts).toHaveLength(0);
     expect(validation.error).toBeUndefined();
+  });
+
+  it("supports flexible persona selection including veterinarian-only cases without owner or nurse", () => {
+    const vetOnly = resolveSelectedPersonaRoles({}, ["veterinarian"]);
+    expect(vetOnly.has("veterinarian")).toBe(true);
+    expect(vetOnly.has("owner")).toBe(false);
+    expect(vetOnly.has("veterinary-nurse")).toBe(false);
+
+    const fromSettings = resolveSelectedPersonaRoles({
+      settings: { selected_persona_roles: ["owner", "veterinarian"] },
+    });
+    expect(fromSettings.has("owner")).toBe(true);
+    expect(fromSettings.has("veterinarian")).toBe(true);
+    expect(fromSettings.has("veterinary-nurse")).toBe(false);
+
+    // Backward-compatible default when omitted
+    const defaultRoles = resolveSelectedPersonaRoles({});
+    expect(defaultRoles.has("owner")).toBe(true);
+    expect(defaultRoles.has("veterinary-nurse")).toBe(true);
+
+    // Voice validation passes for a single-persona vet case and catches vet+owner voice clashes
+    expect(
+      validatePersonaVoices([
+        { role: "Veterinarian / Tutor", displayName: "Aaron Smith", voiceId: "george" },
+      ]).valid
+    ).toBe(true);
+
+    expect(
+      validatePersonaVoices([
+        { role: "Animal Owner", displayName: "John", voiceId: "george" },
+        { role: "Veterinarian / Tutor", displayName: "Aaron Smith", voiceId: "george" },
+      ]).valid
+    ).toBe(false);
   });
 });

@@ -49,9 +49,20 @@ export async function GET(request: NextRequest) {
       try {
         const { data: caseRow } = await supabase
           .from("cases")
-          .select("id, species, category, title, description")
+          .select("id, species, category, title, description, settings")
           .eq("id", caseId)
           .maybeSingle();
+
+        const caseSettings =
+          caseRow?.settings && typeof caseRow.settings === "object" && !Array.isArray(caseRow.settings)
+            ? (caseRow.settings as Record<string, unknown>)
+            : null;
+        const configuredRoles = Array.isArray(caseSettings?.selected_persona_roles)
+          ? (caseSettings.selected_persona_roles as string[])
+          : null;
+        const nurseExcludedByCase = Boolean(
+          configuredRoles && configuredRoles.length > 0 && !configuredRoles.includes("veterinary-nurse")
+        );
 
         const candidateSpecies =
           (caseRow?.species as string | null) ||
@@ -59,7 +70,7 @@ export async function GET(request: NextRequest) {
           caseRow?.title ||
           caseRow?.description;
 
-        if (candidateSpecies) {
+        if (!nurseExcludedByCase && candidateSpecies) {
           const { applySpecializedNurse } = await import(
             "@/features/personas/services/nurseSpecializationService"
           );
