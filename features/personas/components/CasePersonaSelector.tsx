@@ -116,6 +116,7 @@ interface CasePersonaSelectorProps {
   techConfig: CustomCasePersonaConfig;
   onTechChange: (config: CustomCasePersonaConfig) => void;
   voiceValidationError?: string;
+  readOnly?: boolean;
 }
 
 export function CasePersonaSelector({
@@ -133,6 +134,7 @@ export function CasePersonaSelector({
   techConfig,
   onTechChange,
   voiceValidationError,
+  readOnly = false,
 }: CasePersonaSelectorProps) {
   const [libraryPersonas, setLibraryPersonas] = useState<LibraryPersonaRow[]>([]);
 
@@ -250,12 +252,15 @@ export function CasePersonaSelector({
               type="button"
               role="checkbox"
               aria-checked={active}
-              onClick={() => onToggleRole(item.role)}
+              disabled={readOnly}
+              onClick={() => {
+                if (!readOnly) onToggleRole(item.role);
+              }}
               className={`flex items-start gap-3 rounded-lg border p-3 text-left transition-colors ${
                 active
                   ? "border-primary bg-primary/8 text-foreground"
                   : "border-border bg-background/50 text-muted-foreground hover:bg-muted/40"
-              }`}
+              } ${readOnly ? "opacity-80 cursor-default hover:bg-transparent" : ""}`}
             >
               <span
                 className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
@@ -311,6 +316,7 @@ export function CasePersonaSelector({
                 caseId={caseId}
                 value={ownerConfig}
                 onChange={onOwnerChange}
+                readOnly={readOnly}
                 takenVoiceIds={getTakenVoicesExcluding("owner")}
                 otherPersonaRoleName="another selected persona"
               />
@@ -348,6 +354,7 @@ export function CasePersonaSelector({
               onPickLibrary={(id) => applyLibrarySelection(id, vetLibraryOptions, vetConfig, onVetChange)}
               takenVoiceIds={getTakenVoicesExcluding("veterinarian")}
               placeholderName="e.g. Aaron Smith"
+              readOnly={readOnly}
             />
           )}
 
@@ -361,6 +368,7 @@ export function CasePersonaSelector({
               onPickLibrary={(id) => applyLibrarySelection(id, techLibraryOptions, techConfig, onTechChange)}
               takenVoiceIds={getTakenVoicesExcluding("lab-technician")}
               placeholderName="e.g. Alex Taylor"
+              readOnly={readOnly}
             />
           )}
         </div>
@@ -378,6 +386,7 @@ function CustomPersonaCard({
   onPickLibrary,
   takenVoiceIds,
   placeholderName,
+  readOnly = false,
 }: {
   title: string;
   badgeLabel: string;
@@ -387,6 +396,7 @@ function CustomPersonaCard({
   onPickLibrary: (libraryId: string) => void;
   takenVoiceIds: string[];
   placeholderName: string;
+  readOnly?: boolean;
 }) {
   const availableVoices = VOICE_PRESETS.filter((v) => {
     if (config.sex === "neutral") return true;
@@ -396,6 +406,37 @@ function CustomPersonaCard({
   const hasVoiceConflict =
     Boolean(config.voiceId) &&
     takenVoiceIds.some((t) => normalizeVoiceId(t) === normalizeVoiceId(config.voiceId));
+
+  if (readOnly) {
+    const voiceLabel =
+      VOICE_PRESETS.find((v) => v.id === config.voiceId)?.label ?? config.voiceId ?? "Not set";
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <h3 className="font-medium text-lg">{title}</h3>
+          <span className="text-xs bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 px-2 py-0.5 rounded-full font-medium">
+            {badgeLabel}
+          </span>
+        </div>
+        <div className="p-4 border rounded-lg bg-muted/30 space-y-2 text-sm">
+          <div className="font-semibold text-base">
+            {config.displayName || title}
+          </div>
+          <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+            <span className="capitalize">Gender: {config.sex || "neutral"}</span>
+            <span>Voice: {voiceLabel}</span>
+          </div>
+          {config.behaviorPrompt ? (
+            <p className="text-xs text-muted-foreground whitespace-pre-wrap pt-1 border-t border-border/50">
+              {config.behaviorPrompt}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground italic">No custom description set.</p>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">

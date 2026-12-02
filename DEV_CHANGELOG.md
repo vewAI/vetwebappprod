@@ -49,6 +49,14 @@ Every completed change must be logged chronologically using this structure. Use 
 
 ## 🪵 Changelog History
 
+### [2026-12-02 17:59 Europe/London] Selectable Personas Editing in Review and Edit Cases (`/case-viewer`) — (Requested by: Marco; Tool: Antigravity)
+- **Context / Problem:** Marco could see his existing case in Preview (`/case-viewer`) and wanted to change its participating personas (e.g. removing Owner and Nurse and assigning Veterinarian Aaron Smith) directly while editing an existing case, not only when creating a new case in `/case-entry`.
+- **Action Taken:**
+  1. *Read-Only & Editable Mode in `CasePersonaSelector` (`features/personas/components/CasePersonaSelector.tsx`):* Added `readOnly` prop so locked view mode displays active persona cards cleanly without accidental toggling, while Edit mode unlocks all four persona role checkboxes (**Client / Owner**, **Veterinary Nurse**, **Veterinarian / Tutor**, **Lab Tech / Assistant**), saved library selection, and inline configuration.
+  2. *Case Viewer Persona Editing (`app/case-viewer/CaseViewerClient.tsx`):* Replaced the fixed Owner + Nurse cards with `CasePersonaSelector`, hydrated `selectedPersonaRoles` from `cases.settings.selected_persona_roles` (or existing `case_personas` rows), loaded saved Veterinarian / Lab Tech configs, scoped voice validation to selected personas, and submitted `_selectedPersonaRoles` and `_customPersonas` in `PUT /api/cases`.
+  3. *Backend Sync & Cleanup on Update (`app/api/cases/route.ts`):* Updated `PUT /api/cases` to validate voices across all selected personas, persist `selected_persona_roles` into `cases.settings`, delete unchecked selectable roles (`owner`, `veterinary-nurse`, `veterinarian`, `lab-technician`) from `case_personas` so removed personas never linger, upsert selected custom personas via `ensureCasePersonas`, and seed a starter stage if a case is converted to Vet/Tech-only with no stages yet.
+- **Verification:** Verified with `npx tsc --noEmit` (0 errors), `npm test -- features/cases features/personas` (7/7 test files, 41/41 tests green), and `git diff --check`. Committed and pushed to `preview/educators`.
+
 ### [2026-12-02 17:34 Europe/London] Selectable Personas in Case Creation (Owner, Nurse, Vet/Tutor, Lab Tech) — (Requested by: Marco; Tool: Antigravity)
 - **Context / Problem:** Case creation (`/case-entry`) and backend seeding (`ensureCasePersonas`, `GET /api/personas`) previously hardcoded an Animal Owner and Veterinary Nurse on every new case. Marco wanted to create cases where only a Veterinarian (e.g. Aaron Smith) — or any custom subset of personas — participates, without being forced to include an Owner or Nurse.
 - **Action Taken:**

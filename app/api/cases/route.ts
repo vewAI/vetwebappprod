@@ -469,23 +469,41 @@ export async function PUT(req: Request) {
       return NextResponse.json({ success: true, data: updatedCase });
     }
 
-    // Validate persona voices if supplied in payload: owner, nurse, and all personas must not share a voice
+    // Extract optional selected persona roles and custom personas before normalizeCaseBody strips UI-only keys
+    const rawSelectedRoles = body["_selectedPersonaRoles"] ?? body["selected_persona_roles"];
+    const selectedRoles: string[] | undefined = Array.isArray(rawSelectedRoles)
+      ? rawSelectedRoles.map((r) => String(r).trim()).filter(Boolean)
+      : undefined;
+    const rawCustomPersonas = body["_customPersonas"] ?? body["custom_personas"];
+    const customPersonas: CustomCasePersonaInput[] = Array.isArray(rawCustomPersonas)
+      ? (rawCustomPersonas.filter((p) => p && typeof p === "object") as CustomCasePersonaInput[])
+      : [];
+
+    // Validate persona voices if supplied in payload: all selected personas must not share a voice
     const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;
     const rawNurse = (body["_nursePersonaConfig"] ?? body["nurse_persona_config"]) as Record<string, unknown> | undefined;
-    if (rawOwner || rawNurse) {
+    if (rawOwner || rawNurse || customPersonas.length > 0) {
       const personasToValidate: PersonaVoiceEntry[] = [];
-      if (rawOwner && typeof rawOwner === "object") {
+      if (rawOwner && typeof rawOwner === "object" && (!selectedRoles || selectedRoles.includes("owner"))) {
         personasToValidate.push({
           role: "Owner",
           displayName: typeof rawOwner.displayName === "string" ? rawOwner.displayName : undefined,
           voiceId: typeof (rawOwner.voiceId ?? rawOwner.voice_id) === "string" ? String(rawOwner.voiceId ?? rawOwner.voice_id) : undefined,
         });
       }
-      if (rawNurse && typeof rawNurse === "object") {
+      if (rawNurse && typeof rawNurse === "object" && (!selectedRoles || selectedRoles.includes("veterinary-nurse"))) {
         personasToValidate.push({
           role: "Veterinary Nurse",
           displayName: typeof rawNurse.displayName === "string" ? rawNurse.displayName : undefined,
           voiceId: typeof (rawNurse.voiceId ?? rawNurse.voice_id) === "string" ? String(rawNurse.voiceId ?? rawNurse.voice_id) : undefined,
+        });
+      }
+      for (const cp of customPersonas) {
+        if (selectedRoles && !selectedRoles.includes(cp.roleKey)) continue;
+        personasToValidate.push({
+          role: cp.personaClass || cp.roleKey,
+          displayName: cp.displayName,
+          voiceId: cp.voiceId ?? undefined,
         });
       }
       if (personasToValidate.length > 1) {
@@ -498,6 +516,17 @@ export async function PUT(req: Request) {
 
     body = normalizeCaseBody(body);
     delete body.created_at;
+
+    // Mirror selected_persona_roles into settings when updated during edit
+    if (selectedRoles && selectedRoles.length > 0) {
+      const currentSettings =
+        typeof body["settings"] === "object" && body["settings"] !== null && !Array.isArray(body["settings"])
+          ? { ...(body["settings"] as Record<string, unknown>) }
+          : {};
+      currentSettings.selected_persona_roles = selectedRoles;
+      body["settings"] = currentSettings;
+    }
+
     if (Object.prototype.hasOwnProperty.call(body, "settings")) {
       const { data: existingCase, error: existingCaseError } = await supabase
         .from("cases")
@@ -547,19 +576,80 @@ export async function PUT(req: Request) {
     console.log(`[cases PUT] Supabase update SUCCESS for case id="${updatedCase?.id}"`);
 
     if (updatedCase?.id) {
-      // Re-apply species-specialized nurse when species changes during edit
-      const newSpecies = String(body["species"] ?? "").trim();
-      if (newSpecies) {
+      const personaDb = auth.adminSupabase ?? supabase;
+
+      // Sync selected personas when edited from Review and Edit Cases
+      if (selectedRoles && selectedRoles.length > 0) {
         try {
-          await applySpecializedNurse(supabase, updatedCase.id, newSpecies);
-        } catch (e) {
-          console.warn("[cases PUT] Failed to re-apply specialized nurse", e);
+          // Remove case_personas rows for selectable roles that were unchecked by the educator
+          const allSelectableRoles = ["owner", "veterinary-nurse", "veterinarian", "lab-technician"];
+          const unselectedRoles = allSelectableRoles.filter((role) => !selectedRoles.includes(role));
+          if (unselectedRoles.length > 0) {
+            await personaDb
+              .from("case_personas")
+              .delete()
+              .eq("case_id", updatedCase.id)
+              .in("role_key", unselectedRoles);
+          }
+
+          await ensureCasePersonas(personaDb, updatedCase.id, body, {
+            selectedRoles,
+            customPersonas,
+          });
+
+          // If this case now omits Owner & Nurse (e.g. converted to Vet-only) and has no stages yet,
+          // seed a starter stage assigned to the selected persona.
+          if (!selectedRoles.includes("owner") && !selectedRoles.includes("veterinary-nurse")) {
+            const { data: existingStages } = await personaDb
+              .from("case_stages")
+              .select("id")
+              .eq("case_id", updatedCase.id)
+              .limit(1);
+
+            if (!existingStages || existingStages.length === 0) {
+              const primaryRole = selectedRoles[0];
+              const primaryCustom = customPersonas.find((cp) => cp.roleKey === primaryRole);
+              const roleLabel =
+                primaryCustom?.displayName ||
+                (primaryRole === "veterinarian" ? "Veterinarian" : "Laboratory Technician");
+
+              await personaDb.from("case_stages").insert([
+                {
+                  case_id: updatedCase.id,
+                  sort_order: 0,
+                  title: "Clinical Consultation",
+                  description: `Conduct the clinical discussion with ${roleLabel}.`,
+                  persona_role_key: primaryRole,
+                  role_label: roleLabel,
+                  role_info_key: null,
+                  feedback_prompt_key: null,
+                  stage_prompt: null,
+                  is_active: true,
+                  min_user_turns: 0,
+                  min_assistant_turns: 0,
+                  settings: { stage_type: "custom" },
+                },
+              ]);
+            }
+          }
+        } catch (personaSyncErr) {
+          console.warn("[cases PUT] Failed to sync selected personas", personaSyncErr);
+        }
+      } else {
+        // Legacy update without explicit selectedRoles: re-apply species-specialized nurse when species changes
+        const newSpecies = String(body["species"] ?? "").trim();
+        if (newSpecies) {
+          try {
+            await applySpecializedNurse(personaDb, updatedCase.id, newSpecies);
+          } catch (e) {
+            console.warn("[cases PUT] Failed to re-apply specialized nurse", e);
+          }
         }
       }
 
       try {
-        scheduleCasePersonaPortraitGeneration(supabase, getOpenAI(), updatedCase.id);
-        scheduleCaseImageGeneration(supabase, getOpenAI(), updatedCase as Record<string, unknown>, { force: !updatedCase?.image_url });
+        scheduleCasePersonaPortraitGeneration(personaDb, getOpenAI(), updatedCase.id);
+        scheduleCaseImageGeneration(personaDb, getOpenAI(), updatedCase as Record<string, unknown>, { force: !updatedCase?.image_url });
       } catch (scheduleErr) {
         console.error(`[cases PUT] Image scheduling FAILED:`, scheduleErr);
         // Don't fail the whole request for scheduling issues

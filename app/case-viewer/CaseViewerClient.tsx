@@ -13,7 +13,14 @@ import { isCaseFieldAutomatable } from "@/features/prompts/services/casePromptAu
 import { useAuth } from "@/features/auth/services/authService";
 import { CaseMediaEditor } from "@/features/cases/components/case-media-editor";
 import { AvatarSelector } from "@/features/cases/components/avatar-selector";
-import { PersonaEditor, type PersonaConfig } from "@/features/personas/components/PersonaEditor";
+import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
+import {
+  CasePersonaSelector,
+  createDefaultCustomPersonaConfig,
+  type CustomCasePersonaConfig,
+  type SelectableCasePersonaRole,
+} from "@/features/personas/components/CasePersonaSelector";
+import { extractPersonaClass } from "@/features/personas/models/personaClass";
 import { validatePersonaVoices } from "@/features/personas/utils/personaVoiceValidation";
 import { normalizeCaseMedia, type CaseMediaItem } from "@/features/cases/models/caseMedia";
 import { getActiveStagesForCase, getStagesForCase } from "@/features/stages/services/stageService";
@@ -79,11 +86,64 @@ export default function CaseViewerClient() {
   const [personas, setPersonas] = useState<PersonaRow[]>([]);
   const [personasLoading, setPersonasLoading] = useState(false);
   const [personasError, setPersonasError] = useState<string | null>(null);
-  // Persona configs for owner and nurse
+  // Selectable persona roles & configs for this case
+  const [selectedPersonaRoles, setSelectedPersonaRoles] = useState<SelectableCasePersonaRole[]>([
+    "owner",
+    "veterinary-nurse",
+  ]);
   const [ownerPersonaConfig, setOwnerPersonaConfig] = useState<Partial<PersonaConfig>>({});
   const [nursePersonaConfig, setNursePersonaConfig] = useState<Partial<PersonaConfig>>({});
   const [nurseSpecialization, setNurseSpecialization] = useState<Record<string, unknown> | null>(null);
+  const [vetPersonaConfig, setVetPersonaConfig] = useState<CustomCasePersonaConfig>(() =>
+    createDefaultCustomPersonaConfig("veterinarian"),
+  );
+  const [techPersonaConfig, setTechPersonaConfig] = useState<CustomCasePersonaConfig>(() =>
+    createDefaultCustomPersonaConfig("lab-technician"),
+  );
   const [personaConfigsDirty, setPersonaConfigsDirty] = useState(false);
+
+  const personaVoiceValidation = useMemo(() => {
+    const entries: Array<{ role: string; displayName?: string; voiceId?: string }> = [];
+    if (selectedPersonaRoles.includes("owner")) {
+      entries.push({
+        role: "Pet Owner",
+        displayName: ownerPersonaConfig.displayName,
+        voiceId: ownerPersonaConfig.voiceId,
+      });
+    }
+    if (selectedPersonaRoles.includes("veterinary-nurse")) {
+      entries.push({
+        role: "Veterinary Nurse",
+        displayName: nursePersonaConfig.displayName,
+        voiceId: nursePersonaConfig.voiceId,
+      });
+    }
+    if (selectedPersonaRoles.includes("veterinarian")) {
+      entries.push({
+        role: "Veterinarian / Tutor",
+        displayName: vetPersonaConfig.displayName || "Veterinarian",
+        voiceId: vetPersonaConfig.voiceId,
+      });
+    }
+    if (selectedPersonaRoles.includes("lab-technician")) {
+      entries.push({
+        role: "Lab Technician",
+        displayName: techPersonaConfig.displayName || "Lab Technician",
+        voiceId: techPersonaConfig.voiceId,
+      });
+    }
+    return validatePersonaVoices(entries);
+  }, [
+    selectedPersonaRoles,
+    ownerPersonaConfig.displayName,
+    ownerPersonaConfig.voiceId,
+    nursePersonaConfig.displayName,
+    nursePersonaConfig.voiceId,
+    vetPersonaConfig.displayName,
+    vetPersonaConfig.voiceId,
+    techPersonaConfig.displayName,
+    techPersonaConfig.voiceId,
+  ]);
   const [automationState, setAutomationState] = useState<
     Record<
       string,
@@ -143,7 +203,7 @@ export default function CaseViewerClient() {
   }, []);
 
   const loadPersonas = useCallback(
-    async (caseId: string) => {
+    async (caseId: string, caseSettingsRaw?: unknown) => {
       if (!authHeaders) {
         setPersonas([]);
         setPersonasError("You must be signed in to load personas.");
@@ -160,9 +220,47 @@ export default function CaseViewerClient() {
         const data = resp.data as { personas?: PersonaRow[] };
         const list = Array.isArray(data?.personas) ? (data.personas ?? []) : [];
 
-        // Extract owner and nurse configs from case personas
-        const ownerRow = list.find((row) => row.role_key === "owner");
-        const nurseRow = list.find((row) => row.role_key === "veterinary-nurse");
+        // Only consider case-owned rows (ignore merged global library rows when extracting active case personas)
+        const caseOwnedList = list.filter((row) => !row.case_id || row.case_id === caseId);
+        const ownerRow = caseOwnedList.find((row) => row.role_key === "owner");
+        const nurseRow = caseOwnedList.find((row) => row.role_key === "veterinary-nurse");
+        const vetRow = caseOwnedList.find(
+          (row) =>
+            row.role_key === "veterinarian" ||
+            (typeof row.role_key === "string" &&
+              row.role_key.startsWith("veterinarian-") &&
+              row.generated_by === "manual" &&
+              !(row.metadata as Record<string, unknown> | null)?.isCustomPersona),
+        );
+        const techRow = caseOwnedList.find((row) => row.role_key === "lab-technician");
+
+        // Determine active selected persona roles from case.settings.selected_persona_roles or existing case rows
+        const settingsObj =
+          caseSettingsRaw && typeof caseSettingsRaw === "object" && !Array.isArray(caseSettingsRaw)
+            ? (caseSettingsRaw as Record<string, unknown>)
+            : null;
+        const validSelectable = new Set<SelectableCasePersonaRole>([
+          "owner",
+          "veterinary-nurse",
+          "veterinarian",
+          "lab-technician",
+        ]);
+        const fromSettings = Array.isArray(settingsObj?.selected_persona_roles)
+          ? (settingsObj.selected_persona_roles as string[]).filter((r): r is SelectableCasePersonaRole =>
+              validSelectable.has(r as SelectableCasePersonaRole),
+            )
+          : null;
+
+        if (fromSettings && fromSettings.length > 0) {
+          setSelectedPersonaRoles(fromSettings);
+        } else {
+          const inferred: SelectableCasePersonaRole[] = [];
+          if (ownerRow) inferred.push("owner");
+          if (nurseRow) inferred.push("veterinary-nurse");
+          if (vetRow) inferred.push("veterinarian");
+          if (techRow) inferred.push("lab-technician");
+          setSelectedPersonaRoles(inferred.length > 0 ? inferred : ["owner", "veterinary-nurse"]);
+        }
 
         // Extract nurse specialization data for read-only display
         const nurseMetadata = nurseRow?.metadata && typeof nurseRow.metadata === "object" ? (nurseRow.metadata as Record<string, unknown>) : null;
@@ -182,6 +280,32 @@ export default function CaseViewerClient() {
 
         setOwnerPersonaConfig(extractPersonaConfig(ownerRow));
         setNursePersonaConfig(extractedNurseConfig);
+
+        const toCustomConfig = (
+          row: PersonaRow | undefined,
+          role: "veterinarian" | "lab-technician",
+        ): CustomCasePersonaConfig => {
+          const fallback = createDefaultCustomPersonaConfig(role);
+          if (!row) return fallback;
+          const meta = (row.metadata ?? {}) as Record<string, unknown>;
+          const identity = (meta.identity ?? {}) as Record<string, unknown>;
+          const rawSex = String(identity.sex ?? meta.sex ?? fallback.sex).toLowerCase();
+          const sex: "male" | "female" | "neutral" =
+            rawSex === "male" || rawSex === "female" ? rawSex : "neutral";
+          return {
+            roleKey: role,
+            personaClass: extractPersonaClass(row.role_key, meta),
+            displayName: row.display_name ?? fallback.displayName,
+            sex,
+            voiceId: String(identity.voiceId ?? meta.voiceId ?? fallback.voiceId),
+            imageUrl: row.image_url ?? "",
+            behaviorPrompt: row.behavior_prompt ?? "",
+            sourcePersonaId: typeof meta.sourcePersonaId === "string" ? meta.sourcePersonaId : undefined,
+          };
+        };
+
+        setVetPersonaConfig(toCustomConfig(vetRow, "veterinarian"));
+        setTechPersonaConfig(toCustomConfig(techRow, "lab-technician"));
         setPersonaConfigsDirty(false);
 
         // Get all case personas for display
@@ -288,7 +412,7 @@ export default function CaseViewerClient() {
         loadCaseIntoForm(record);
         const recordId = String(record["id"] ?? "").trim();
         if (recordId) {
-          void loadPersonas(recordId);
+          void loadPersonas(recordId, record["settings"]);
         } else {
           setPersonas([]);
         }
@@ -352,51 +476,73 @@ export default function CaseViewerClient() {
     }
   };
 
-  // Save persona configurations to case_personas table
+  // Save owner persona config to case_personas table (only when owner is selected)
   const savePersonaConfigs = useCallback(
     async (caseId: string) => {
       if (!authHeaders) return;
-
-      const voiceValidation = validatePersonaVoices([
-        { role: "Pet Owner", displayName: ownerPersonaConfig.displayName, voiceId: ownerPersonaConfig.voiceId },
-        { role: "Veterinary Nurse", displayName: nursePersonaConfig.displayName, voiceId: nursePersonaConfig.voiceId },
-      ]);
-      if (!voiceValidation.valid) {
-        console.warn("Skipping persona persistence due to voice conflict:", voiceValidation.error);
+      if (!personaVoiceValidation.valid) {
+        console.warn("Skipping persona persistence due to voice conflict:", personaVoiceValidation.error);
         return;
       }
 
-      const configs = [
-        { roleKey: "owner", config: ownerPersonaConfig },
-        // Nurse is auto-assigned from nurse_specializations; do not save manually
-      ];
+      if (!selectedPersonaRoles.includes("owner")) {
+        return;
+      }
 
-      for (const { roleKey, config } of configs) {
-        if (!config.imageUrl && !config.displayName && !config.sex && !config.voiceId && !config.behaviorPrompt) {
-          continue; // Skip if no config set
-        }
+      const config = ownerPersonaConfig;
+      if (!config.imageUrl && !config.displayName && !config.sex && !config.voiceId && !config.behaviorPrompt) {
+        return;
+      }
 
-        try {
-          await axios.put(
-            "/api/personas",
-            {
-              caseId,
-              roleKey,
-              displayName: config.displayName,
-              imageUrl: config.imageUrl,
-              sex: config.sex,
-              voiceId: config.voiceId,
-              sourcePersonaId: config.sourcePersonaId,
-              behaviorPrompt: config.behaviorPrompt ?? null,
-            },
-            { headers: authHeaders },
-          );
-        } catch (err) {
-          console.error(`Failed to save ${roleKey} persona config`, err);
-        }
+      try {
+        await axios.put(
+          "/api/personas",
+          {
+            caseId,
+            roleKey: "owner",
+            displayName: config.displayName,
+            imageUrl: config.imageUrl,
+            sex: config.sex,
+            voiceId: config.voiceId,
+            sourcePersonaId: config.sourcePersonaId,
+            behaviorPrompt: config.behaviorPrompt ?? null,
+          },
+          { headers: authHeaders },
+        );
+      } catch (err) {
+        console.error("Failed to save owner persona config", err);
       }
     },
-    [authHeaders, ownerPersonaConfig, nursePersonaConfig],
+    [authHeaders, ownerPersonaConfig, selectedPersonaRoles, personaVoiceValidation],
+  );
+
+  const handleTogglePersonaRole = useCallback(
+    (role: SelectableCasePersonaRole) => {
+      setPersonaConfigsDirty(true);
+      setSelectedPersonaRoles((prev) => {
+        const adding = !prev.includes(role);
+        if (adding && role === "veterinary-nurse" && !nurseSpecialization && authHeaders) {
+          const sp = String(formState?.["species"] ?? "Equine").trim() || "Equine";
+          void axios
+            .get("/api/personas/nurse", { headers: authHeaders, params: { species: sp } })
+            .then((res) => {
+              const nurse = res.data?.nurse;
+              if (!nurse) return;
+              setNurseSpecialization(nurse);
+              setNursePersonaConfig({
+                displayName: nurse.displayName || "Veterinary Nurse",
+                imageUrl: nurse.imageUrl || "",
+                sex: nurse.sex || "female",
+                voiceId: nurse.voiceId || "nova",
+                behaviorPrompt: nurse.behaviorPrompt || undefined,
+              });
+            })
+            .catch(() => {});
+        }
+        return adding ? [...prev, role] : prev.filter((r) => r !== role);
+      });
+    },
+    [authHeaders, formState, nurseSpecialization],
   );
 
   // Handle persona config changes
@@ -846,7 +992,7 @@ export default function CaseViewerClient() {
                   loadCaseIntoForm(caseRecord);
                   const caseId = formatValue(caseRecord["id"]).trim();
                   if (caseId) {
-                    void loadPersonas(caseId);
+                    void loadPersonas(caseId, caseRecord["settings"]);
                   }
                 }
                 return !prev;
@@ -864,37 +1010,57 @@ export default function CaseViewerClient() {
                 return;
               }
 
-              const voiceValidation = validatePersonaVoices([
-                { role: "Pet Owner", displayName: ownerPersonaConfig.displayName, voiceId: ownerPersonaConfig.voiceId },
-                { role: "Veterinary Nurse", displayName: nursePersonaConfig.displayName, voiceId: nursePersonaConfig.voiceId },
-              ]);
-              if (!voiceValidation.valid) {
-                alert(voiceValidation.error ?? "The owner and nurse cannot share the same voice. Please select a different voice before saving.");
+              if (selectedPersonaRoles.length === 0) {
+                alert("Please select at least one persona (e.g. Owner, Veterinary Nurse, or Veterinarian / Tutor) before saving.");
+                return;
+              }
+
+              if (!personaVoiceValidation.valid) {
+                alert(personaVoiceValidation.error ?? "Selected personas cannot share the same voice. Please select a different voice before saving.");
                 return;
               }
 
               try {
-                // Build payload with persona config data for persistence
+                const customPersonas: CustomCasePersonaConfig[] = [];
+                if (selectedPersonaRoles.includes("veterinarian")) {
+                  customPersonas.push({
+                    ...vetPersonaConfig,
+                    displayName: vetPersonaConfig.displayName.trim() || "Veterinarian",
+                  });
+                }
+                if (selectedPersonaRoles.includes("lab-technician")) {
+                  customPersonas.push({
+                    ...techPersonaConfig,
+                    displayName: techPersonaConfig.displayName.trim() || "Lab Technician",
+                  });
+                }
+
+                // Build payload with selected persona roles and config data for persistence
                 const payload: Record<string, unknown> = {
                   ...formState,
                   media: mediaDraft,
-                  // Include persona configs in payload for the API to process
-                  _ownerPersonaConfig: ownerPersonaConfig,
-                  _nursePersonaConfig: nursePersonaConfig,
+                  _selectedPersonaRoles: selectedPersonaRoles,
+                  ...(customPersonas.length > 0 ? { _customPersonas: customPersonas } : {}),
+                  ...(selectedPersonaRoles.includes("owner") ? { _ownerPersonaConfig: ownerPersonaConfig } : {}),
+                  ...(selectedPersonaRoles.includes("veterinary-nurse") ? { _nursePersonaConfig: nursePersonaConfig } : {}),
                 };
 
                 // Also update the avatar URL fields for backwards compatibility
-                if (ownerPersonaConfig.imageUrl) {
-                  payload["owner_avatar_url"] = ownerPersonaConfig.imageUrl;
+                if (selectedPersonaRoles.includes("owner")) {
+                  if (ownerPersonaConfig.imageUrl) {
+                    payload["owner_avatar_url"] = ownerPersonaConfig.imageUrl;
+                  }
+                  if (ownerPersonaConfig.sourcePersonaId) {
+                    payload["owner_persona_id"] = ownerPersonaConfig.sourcePersonaId;
+                  }
                 }
-                if (nursePersonaConfig.imageUrl) {
-                  payload["nurse_avatar_url"] = nursePersonaConfig.imageUrl;
-                }
-                if (ownerPersonaConfig.sourcePersonaId) {
-                  payload["owner_persona_id"] = ownerPersonaConfig.sourcePersonaId;
-                }
-                if (nursePersonaConfig.sourcePersonaId) {
-                  payload["nurse_persona_id"] = nursePersonaConfig.sourcePersonaId;
+                if (selectedPersonaRoles.includes("veterinary-nurse")) {
+                  if (nursePersonaConfig.imageUrl) {
+                    payload["nurse_avatar_url"] = nursePersonaConfig.imageUrl;
+                  }
+                  if (nursePersonaConfig.sourcePersonaId) {
+                    payload["nurse_persona_id"] = nursePersonaConfig.sourcePersonaId;
+                  }
                 }
 
                 const resp = await axios.put("/api/cases", payload, {
@@ -912,9 +1078,9 @@ export default function CaseViewerClient() {
                   loadCaseIntoForm(normalizedUpdated);
                   const updatedId = formatValue(updated["id"]).trim();
                   if (updatedId) {
-                    // Save persona configs to case_personas table
+                    // Save owner persona config to case_personas table if selected
                     await savePersonaConfigs(updatedId);
-                    void loadPersonas(updatedId);
+                    void loadPersonas(updatedId, updated["settings"]);
                   }
                   setEditable(false);
                   setExpandedField(null);
@@ -993,54 +1159,33 @@ export default function CaseViewerClient() {
           </Button>
         </div>
       </div>
-      {/* Unified Personas Section - All persona config in one place */}
+      {/* Unified Flexible Personas Section */}
       {formState && caseIdValue && (
-        <div className="mb-8 p-6 border rounded-lg bg-card">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-xl font-semibold">Personas</h2>
-              <p className="text-sm text-muted-foreground mt-1">
-                Configure the AI characters for this case. These settings override any previous configuration.
-              </p>
-            </div>
-          </div>
-          {personasError && <p className="mb-4 text-sm text-red-600">{personasError}</p>}
-
-          <div className="grid gap-6 lg:grid-cols-2">
-            {/* Owner Persona */}
-            <div>
-              <h3 className="font-medium mb-3 text-lg">Pet Owner</h3>
-              <PersonaEditor
-                role="owner"
-                caseId={caseIdValue}
-                value={ownerPersonaConfig}
-                onChange={handleOwnerPersonaChange}
-                readOnly={!editable}
-                takenVoiceIds={[nursePersonaConfig.voiceId].filter(Boolean) as string[]}
-                otherPersonaRoleName="Veterinary Nurse"
-              />
-            </div>
-
-            {/* Nurse Persona — Auto-assigned based on species */}
-            <div>
-              <div className="flex items-center gap-2 mb-3">
-                <h3 className="font-medium text-lg">Veterinary Nurse</h3>
-                <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
-                  {"Auto-assigned (" + (formState?.species ?? "Unknown species") + ")"}
-                </span>
-              </div>
-              <PersonaEditor
-                role="nurse"
-                caseId={caseIdValue}
-                value={nursePersonaConfig}
-                onChange={handleNursePersonaChange}
-                readOnly={true}
-                specializationData={nurseSpecialization as any}
-                takenVoiceIds={[ownerPersonaConfig.voiceId].filter(Boolean) as string[]}
-                otherPersonaRoleName="Pet Owner"
-              />
-            </div>
-          </div>
+        <div className="mb-8 space-y-2">
+          {personasError && <p className="text-sm text-red-600">{personasError}</p>}
+          <CasePersonaSelector
+            caseId={caseIdValue}
+            species={String(formState?.["species"] ?? "Equine")}
+            selectedRoles={selectedPersonaRoles}
+            onToggleRole={handleTogglePersonaRole}
+            ownerConfig={ownerPersonaConfig}
+            onOwnerChange={handleOwnerPersonaChange}
+            nurseConfig={nursePersonaConfig}
+            onNurseChange={handleNursePersonaChange}
+            nurseSpecialization={nurseSpecialization}
+            vetConfig={vetPersonaConfig}
+            onVetChange={(cfg) => {
+              setVetPersonaConfig(cfg);
+              setPersonaConfigsDirty(true);
+            }}
+            techConfig={techPersonaConfig}
+            onTechChange={(cfg) => {
+              setTechPersonaConfig(cfg);
+              setPersonaConfigsDirty(true);
+            }}
+            voiceValidationError={!personaVoiceValidation.valid ? personaVoiceValidation.error : undefined}
+            readOnly={!editable}
+          />
         </div>
       )}
       {formState && (
