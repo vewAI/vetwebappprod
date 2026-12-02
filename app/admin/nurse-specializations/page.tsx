@@ -237,7 +237,7 @@ export default function NurseSpecializationsPage() {
     }
   };
 
-  const equineSpec = specs.find((s) => s.species_key === "equine");
+  const equineSpec = specs.find((s) => s.species_key.trim().toLowerCase() === "equine");
   const equineNeedsRecovery =
     !loading &&
     (!equineSpec ||

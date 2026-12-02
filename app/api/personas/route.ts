@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
       const { data: globalCustom } = await supabase
         .from("global_personas")
         .select(
-          "id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
+          "id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at"
         )
         .eq("generated_by", "manual");
 
@@ -99,8 +99,17 @@ export async function GET(request: NextRequest) {
         for (const gp of globalCustom) {
           if (!gp.role_key || existingKeys.has(gp.role_key)) continue;
           if (gp.role_key === "owner" || gp.role_key === "veterinary-nurse") continue;
+          const gpMeta = (gp.metadata ?? {}) as Record<string, unknown>;
+          const gpIdentity = (gpMeta.identity ?? {}) as Record<string, unknown>;
+          const resolvedSex =
+            typeof gpMeta.sex === "string"
+              ? gpMeta.sex
+              : typeof gpIdentity.sex === "string"
+                ? gpIdentity.sex
+                : null;
           combinedPersonas.push({
             ...gp,
+            sex: resolvedSex,
             case_id: caseId,
           });
         }

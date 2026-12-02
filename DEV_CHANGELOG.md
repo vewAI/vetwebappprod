@@ -49,6 +49,11 @@ Every completed change must be logged chronologically using this structure. Use 
 
 ## 🪵 Changelog History
 
+### [2026-12-02 14:56 Europe/London] Harden Global Personas Schema Compatibility for Equine Nurse Restore — (Requested by: Marco; Tool: Antigravity)
+- **Context / Problem:** After pushing the Persona Classes & Equine Nurse recovery flow, Marco still only saw Aaron Smith. In addition to requiring a refresh and clicking the amber recovery button on the preview page, the new `global_personas` insert/select queries referenced an optional `sex` column that may not exist on all Supabase instances (existing `globalPersonaPersistence.ts` stores `sex` inside `metadata` only).
+- **Action Taken:** Removed top-level `sex` column references from `global_personas` queries in `app/api/admin/nurse-specializations/restore/route.ts`, `app/api/global-personas/route.ts`, and `app/api/personas/route.ts` (preserving `sex` inside `metadata.sex` and `metadata.identity.sex`), and made the `equine` species lookup in `app/admin/nurse-specializations/page.tsx` case-insensitive.
+- **Verification:** Verified with `npx tsc --noEmit` (0 errors) and `npm test -- features/personas` (5/5 test files, 28/28 tests green). Committed and pushed to `preview/educators`.
+
 ### [2026-12-02 14:51 Europe/London] Persona Classes Library (Veterinarian & More), Overwrite Guard & 1-Click Equine Nurse Recovery — (Requested by: Marco; Tool: Antigravity)
 - **Context / Problem:** When adding a new veterinarian persona (**Aaron Smith**) via `/admin/nurse-specializations`, selecting `Equine` and clicking Create triggered `POST /api/admin/nurse-specializations` which used `.upsert(..., { onConflict: "species_key" })` without distinguishing create vs. update, silently overwriting the existing Equine Nurse (**Sarah Mitchell**) along with her skills, lab reference ranges, vital ranges, and pathologies. Marco asked to restore the previous Equine Nurse while keeping Aaron Smith available as a **Veterinarian** (not a nurse) under a separate class of personas.
 - **Action Taken:**

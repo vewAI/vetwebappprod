@@ -111,7 +111,6 @@ export async function POST(request: NextRequest) {
         behavior_prompt: currentRow.behavior_prompt ?? "",
         prompt: `Photorealistic portrait of ${previousDisplayName}, a ${migrateToClass.replace(/-/g, " ")} working in ${speciesKey} veterinary medicine.`,
         image_url: currentRow.image_url ?? null,
-        sex: currentSex,
         status: currentRow.image_url ? "ready" : "pending",
         metadata: migratedMetadata,
         generated_by: "manual",

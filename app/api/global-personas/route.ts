@@ -285,7 +285,6 @@ export async function POST(request: NextRequest) {
         behavior_prompt: behaviorPrompt,
         prompt: promptText,
         image_url: imageUrl,
-        sex,
         status: imageUrl ? "ready" : "pending",
         metadata,
         generated_by: "manual",
