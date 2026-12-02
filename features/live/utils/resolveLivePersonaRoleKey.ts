@@ -22,6 +22,16 @@ export function resolveLivePersonaRoleKey(stage: Stage | undefined | null): stri
 
   const settings = stage.settings as Record<string, unknown> | undefined;
   const stageType = typeof settings?.stage_type === "string" ? settings.stage_type : "";
+
+  // Explicit veterinarian / custom library persona assignment on the stage takes precedence on custom/unspecified stages
+  if (
+    stage.personaRoleKey &&
+    (stage.personaRoleKey === "veterinarian" || stage.personaRoleKey.startsWith("veterinarian-")) &&
+    (!stageType || stageType === "custom")
+  ) {
+    return stage.personaRoleKey;
+  }
+
   if (stageType) {
     const mapped = STAGE_TYPE_TO_PERSONA[stageType];
     if (mapped) return mapped;
@@ -30,6 +40,7 @@ export function resolveLivePersonaRoleKey(stage: Stage | undefined | null): stri
   const text = `${stage.title ?? ""} ${stage.role ?? ""}`.toLowerCase();
   if (OWNER_HINTS.some((hint) => text.includes(hint))) return "owner";
   if (NURSE_HINTS.some((hint) => text.includes(hint))) return "veterinary-nurse";
+  if (text.includes("veterinarian")) return stage.personaRoleKey || "veterinarian";
 
   if (stage.personaRoleKey) return stage.personaRoleKey;
 

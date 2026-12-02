@@ -82,7 +82,34 @@ export async function GET(request: NextRequest) {
       }
     }
     
-    return NextResponse.json({ personas: data ?? [] });
+    const basePersonas = data ?? [];
+    // Include custom reusable personas from global_personas (e.g. Veterinarians like Aaron Smith)
+    // so stages assigned to custom persona classes resolve cleanly without affecting case owner/nurse.
+    let combinedPersonas = [...basePersonas];
+    try {
+      const { data: globalCustom } = await supabase
+        .from("global_personas")
+        .select(
+          "id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
+        )
+        .eq("generated_by", "manual");
+
+      if (globalCustom && globalCustom.length > 0) {
+        const existingKeys = new Set(basePersonas.map((p) => p.role_key));
+        for (const gp of globalCustom) {
+          if (!gp.role_key || existingKeys.has(gp.role_key)) continue;
+          if (gp.role_key === "owner" || gp.role_key === "veterinary-nurse") continue;
+          combinedPersonas.push({
+            ...gp,
+            case_id: caseId,
+          });
+        }
+      }
+    } catch (globalErr) {
+      console.warn("[personas GET] Non-blocking global custom persona merge failed", globalErr);
+    }
+
+    return NextResponse.json({ personas: combinedPersonas });
   } catch (error) {
     console.error("Unhandled personas API error", error);
     const message = error instanceof Error ? error.message : String(error);

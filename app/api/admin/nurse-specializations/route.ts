@@ -34,10 +34,45 @@ export async function POST(request: NextRequest) {
   }
 
   const body = await request.json();
-  const { species_key, display_name, behavior_prompt, skills, lab_reference_ranges, vital_reference_ranges, common_pathologies, sex, voice_id, image_url, metadata } = body;
+  const {
+    species_key,
+    display_name,
+    behavior_prompt,
+    skills,
+    lab_reference_ranges,
+    vital_reference_ranges,
+    common_pathologies,
+    sex,
+    voice_id,
+    image_url,
+    metadata,
+    mode,
+  } = body;
 
   if (!species_key || !display_name) {
     return NextResponse.json({ error: "species_key and display_name are required" }, { status: 400 });
+  }
+
+  // Prevent accidentally overwriting an existing species nurse when creating a new entry
+  if (mode === "create") {
+    const { data: existing, error: checkError } = await supabase
+      .from("nurse_specializations")
+      .select("id, display_name")
+      .eq("species_key", species_key)
+      .maybeSingle();
+
+    if (checkError) {
+      return NextResponse.json({ error: checkError.message }, { status: 500 });
+    }
+
+    if (existing) {
+      return NextResponse.json(
+        {
+          error: `A nurse specialization for "${species_key}" already exists (${existing.display_name}). Edit the existing nurse card instead, or create this persona under another Persona Class (e.g. Veterinarian).`,
+        },
+        { status: 409 }
+      );
+    }
   }
 
   const row = {

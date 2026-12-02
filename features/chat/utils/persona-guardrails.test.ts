@@ -9,9 +9,13 @@ describe("persona guardrails", () => {
     assert.equal(classifyChatPersonaLabel("Producer"), "owner");
   });
 
-  it("classifies nurse and lab style labels", () => {
+  it("classifies nurse, lab, and veterinarian style labels distinctly", () => {
     assert.equal(classifyChatPersonaLabel("Laboratory Technician"), "lab-technician");
     assert.equal(classifyChatPersonaLabel("Assistant"), "veterinary-nurse");
+    assert.equal(classifyChatPersonaLabel("Veterinary Nurse"), "veterinary-nurse");
+    assert.equal(classifyChatPersonaLabel("Veterinarian"), "veterinarian");
+    assert.equal(classifyChatPersonaLabel("veterinarian-aaron-smith"), "veterinarian");
+    assert.equal(classifyChatPersonaLabel("Referring Vet"), "veterinarian");
   });
 
   it("normalizes directly provided keys", () => {

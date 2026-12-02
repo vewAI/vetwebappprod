@@ -183,7 +183,7 @@ export function usePersonaDirectory(caseId: string): UsePersonaDirectoryResult {
 
           // Merge with existing entry - prefer values that exist
           const existing = next[normalizedKey];
-          next[normalizedKey] = {
+          const mergedEntry: PersonaEntry = {
             displayName: candidateDisplayName ?? existing?.displayName,
             portraitUrl: candidatePortraitUrl ?? existing?.portraitUrl,
             voiceId: candidateVoiceId ?? existing?.voiceId,
@@ -191,6 +191,18 @@ export function usePersonaDirectory(caseId: string): UsePersonaDirectoryResult {
             behaviorPrompt: (typeof row?.behavior_prompt === "string" ? row.behavior_prompt : undefined) ?? existing?.behaviorPrompt,
             metadata: metadata ?? existing?.metadata,
           };
+          next[normalizedKey] = mergedEntry;
+          // Also index by exact custom role_key (e.g. "veterinarian-aaron-smith") when distinct
+          if (rawKey && rawKey !== normalizedKey) {
+            next[rawKey] = {
+              displayName: candidateDisplayName,
+              portraitUrl: candidatePortraitUrl,
+              voiceId: candidateVoiceId,
+              sex: candidateSex,
+              behaviorPrompt: typeof row?.behavior_prompt === "string" ? row.behavior_prompt : undefined,
+              metadata,
+            };
+          }
 
           console.debug("personaDirectory load", {
             key: normalizedKey,
@@ -228,6 +240,7 @@ export function usePersonaDirectory(caseId: string): UsePersonaDirectoryResult {
   // Stable getter that uses ref (doesn't cause re-renders on read)
   const getPersonaMetadata = useCallback((roleKey: string | null | undefined): PersonaEntry | undefined => {
     if (!roleKey) return undefined;
+    if (directoryRef.current[roleKey]) return directoryRef.current[roleKey];
     const normalized = resolveDirectoryPersonaKey(roleKey);
     if (!normalized) return undefined;
     return directoryRef.current[normalized];

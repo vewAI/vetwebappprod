@@ -99,8 +99,8 @@ export default function AdminPage() {
       onClick: () => setLlmOpen(true),
     },
     {
-      title: "Nurse Specializations",
-      description: "Manage species-specific nurse personas and clinical knowledge bases.",
+      title: "Personas & Nurse Specializations",
+      description: "Manage species-specific nurses, veterinarians, and reusable persona classes.",
       icon: Stethoscope,
       href: "/admin/nurse-specializations",
     },

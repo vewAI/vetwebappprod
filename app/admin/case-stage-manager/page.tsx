@@ -11,6 +11,11 @@ import { newRecheckOutcome, validateRecheckOutcomes } from "@/features/stages/re
 import { Check, Loader2, AlertCircle, Plus, ArrowUp, ArrowDown, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
+import {
+  extractPersonaClass,
+  isLibraryPersonaRow,
+  PERSONA_CLASS_BY_ID,
+} from "@/features/personas/models/personaClass";
 
 type EditableStage = {
   id?: string;
@@ -161,10 +166,11 @@ const STAGE_TYPE_BY_ID: Record<StageTypeId, StageTypeDefinition> = STAGE_TYPES.r
   {} as Record<StageTypeId, StageTypeDefinition>,
 );
 
-const PERSONA_OPTIONS = [
+const BASE_PERSONA_OPTIONS = [
   { value: "owner", label: "Client / Owner" },
   { value: "veterinary-nurse", label: "Veterinary Nurse" },
   { value: "lab-technician", label: "Laboratory Technician" },
+  { value: "veterinarian", label: "Veterinarian (Colleague / Specialist)" },
 ];
 
 const ROLE_INFO_OPTIONS = [
@@ -316,6 +322,41 @@ export default function CaseStageManagerPage() {
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [invalidStageIndex, setInvalidStageIndex] = useState<number | null>(null);
   const [error, setError] = useState<string>("");
+  const [customPersonaOptions, setCustomPersonaOptions] = useState<Array<{ value: string; label: string }>>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers = await buildAuthHeaders();
+        const res = await fetch("/api/global-personas", { headers });
+        if (!res.ok) return;
+        const payload = await res.json().catch(() => ({ personas: [] }));
+        const rows = Array.isArray(payload?.personas) ? payload.personas : [];
+        const baseValues = new Set(BASE_PERSONA_OPTIONS.map((o) => o.value));
+        const customOpts: Array<{ value: string; label: string }> = [];
+        for (const row of rows) {
+          if (!row?.role_key || baseValues.has(row.role_key)) continue;
+          if (!isLibraryPersonaRow(row)) continue;
+          const cls = extractPersonaClass(row.role_key, row.metadata ?? null);
+          const clsLabel = PERSONA_CLASS_BY_ID[cls]?.label ?? cls;
+          const name = row.display_name || row.role_key;
+          customOpts.push({ value: row.role_key, label: `${name} (${clsLabel})` });
+        }
+        if (!cancelled) setCustomPersonaOptions(customOpts);
+      } catch {
+        // non-blocking
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const personaOptions = useMemo(
+    () => [...BASE_PERSONA_OPTIONS, ...customPersonaOptions],
+    [customPersonaOptions]
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -808,7 +849,7 @@ export default function CaseStageManagerPage() {
                     value={stage.persona_role_key}
                     onChange={(e) => updateStage(index, { persona_role_key: e.target.value })}
                   >
-                    {PERSONA_OPTIONS.map((option) => (
+                    {personaOptions.map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
                       </option>

@@ -18,12 +18,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Loader2, Plus, Trash2, Edit, Save, X, ClipboardList, Search, Layers } from "lucide-react";
+import { Loader2, Plus, Trash2, Edit, Save, X, ClipboardList, Search, Layers, RotateCcw, AlertTriangle, Stethoscope, Users } from "lucide-react";
 import { getAccessToken } from "@/lib/auth-headers";
 import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { BulkReferenceRangesDialog } from "@/features/personas/components/BulkReferenceRangesDialog";
 import { BundledTestsEditor } from "@/features/personas/components/BundledTestsEditor";
 import { LabReferenceRangesTable } from "@/features/personas/components/LabReferenceRangesTable";
+import { PersonaLibrarySection, type LibraryPersonaRow } from "@/features/personas/components/PersonaLibrarySection";
+import { DEFAULT_EQUINE_NURSE } from "@/features/personas/data/defaultNurseSpecializations";
+import { isLibraryPersonaRow } from "@/features/personas/models/personaClass";
 import {
   getDefaultBundledTests,
   renameTestInBundles,
@@ -78,8 +81,12 @@ const emptySpec = (): Specialization => ({
 });
 
 export default function NurseSpecializationsPage() {
+  const [activeTab, setActiveTab] = useState<"nurses" | "library">("nurses");
   const [specs, setSpecs] = useState<Specialization[]>([]);
   const [loading, setLoading] = useState(true);
+  const [libraryPersonas, setLibraryPersonas] = useState<LibraryPersonaRow[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(true);
+  const [restoringEquine, setRestoringEquine] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<Specialization>(emptySpec());
   const [newLabKey, setNewLabKey] = useState("");
@@ -121,11 +128,30 @@ export default function NurseSpecializationsPage() {
     }
   }, []);
 
+  const fetchLibraryPersonas = useCallback(async () => {
+    setLibraryLoading(true);
+    try {
+      const token = await getAccessToken().catch(() => null);
+      const res = await fetch("/api/global-personas", {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setLibraryPersonas(Array.isArray(data.personas) ? data.personas : []);
+      }
+    } catch (e) {
+      console.error("Failed to fetch library personas", e);
+    } finally {
+      setLibraryLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchSpecs();
-  }, [fetchSpecs]);
+    fetchLibraryPersonas();
+  }, [fetchSpecs, fetchLibraryPersonas]);
 
-  const handleSave = async (spec: Specialization) => {
+  const handleSave = async (spec: Specialization, mode: "create" | "update" = "update") => {
     setSaving(true);
     try {
       const activeBundles =
@@ -135,6 +161,7 @@ export default function NurseSpecializationsPage() {
 
       const specToSave = {
         ...spec,
+        mode,
         bundled_tests: activeBundles,
         metadata: {
           ...(spec.metadata ?? {}),
@@ -168,6 +195,62 @@ export default function NurseSpecializationsPage() {
       setSaving(false);
     }
   };
+
+  const handleRestoreEquine = async (migrateCurrentToVet: boolean) => {
+    setRestoringEquine(true);
+    setSaveNotice("");
+    try {
+      const token = await getAccessToken().catch(() => null);
+      const res = await fetch("/api/admin/nurse-specializations/restore", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          species_key: "equine",
+          ...(migrateCurrentToVet ? { migrate_current_to_class: "veterinarian" } : {}),
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(payload.error ?? "Restore failed");
+        return;
+      }
+      await Promise.all([fetchSpecs(), fetchLibraryPersonas()]);
+      const migratedName = payload.migratedPersona?.display_name;
+      if (migratedName) {
+        setSaveNotice(
+          `Restored Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with full reference ranges, and saved "${migratedName}" under the Veterinarian persona class (see Other Persona Classes tab).`
+        );
+      } else {
+        setSaveNotice(
+          payload.warning ??
+            `Restored default Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with all equine reference ranges and skills.`
+        );
+      }
+    } catch (e) {
+      console.error("Restore equine nurse failed", e);
+      alert("Restore failed");
+    } finally {
+      setRestoringEquine(false);
+    }
+  };
+
+  const equineSpec = specs.find((s) => s.species_key === "equine");
+  const equineNeedsRecovery =
+    !loading &&
+    (!equineSpec ||
+      equineSpec.display_name.trim().toLowerCase() !== DEFAULT_EQUINE_NURSE.display_name.toLowerCase() ||
+      Object.keys(equineSpec.lab_reference_ranges ?? {}).length < 5 ||
+      Object.keys(equineSpec.vital_reference_ranges ?? {}).length < 5);
+  const equineDisplacedName =
+    equineSpec &&
+    equineSpec.display_name.trim().toLowerCase() !== DEFAULT_EQUINE_NURSE.display_name.toLowerCase()
+      ? equineSpec.display_name.trim()
+      : null;
+  const libraryCount = libraryPersonas.filter((p) => isLibraryPersonaRow(p)).length;
+  const existingSpeciesKeys = specs.map((s) => s.species_key);
 
   const handleDelete = async (speciesKey: string) => {
     if (!confirm(`Delete the ${speciesKey} specialization?`)) return;
@@ -212,24 +295,122 @@ export default function NurseSpecializationsPage() {
           items={[
             { label: "Home", href: "/dashboard" },
             { label: "Admin", href: "/admin" },
-            { label: "Nurse Specializations" },
+            { label: "Personas & Nurse Specializations" },
           ]}
         />
-        <Button onClick={() => { setSaveNotice(""); setEditForm(emptySpec()); setCreateDialogOpen(true); }}>
-          <Plus className="h-4 w-4 mr-2" /> Add Species
-        </Button>
+        {activeTab === "nurses" && (
+          <Button onClick={() => { setSaveNotice(""); setEditForm(emptySpec()); setCreateDialogOpen(true); }}>
+            <Plus className="h-4 w-4 mr-2" /> Add Species Nurse
+          </Button>
+        )}
       </div>
 
-      <header className="mb-8 text-center">
-        <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">Nurse Specializations</h1>
-        <p className="mt-4 text-xl text-muted-foreground">
-          Manage species-specific veterinary nurse personas with clinical knowledge bases.
+      <header className="mb-6 text-center">
+        <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">
+          Personas &amp; Nurse Specializations
+        </h1>
+        <p className="mt-3 text-lg text-muted-foreground">
+          Manage species-specific veterinary nurses and reusable persona classes (Veterinarians, Specialists, Lab Techs &amp; more).
         </p>
       </header>
 
-      {saveNotice && <p role="status" className="mb-4 rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">{saveNotice}</p>}
+      {/* Primary Section Tabs */}
+      <div className="mb-6 flex flex-wrap items-center justify-center gap-2 border-b pb-3">
+        <Button
+          type="button"
+          variant={activeTab === "nurses" ? "default" : "outline"}
+          onClick={() => setActiveTab("nurses")}
+          className="gap-2"
+        >
+          <Stethoscope className="h-4 w-4" />
+          Species Nurses ({specs.length})
+        </Button>
+        <Button
+          type="button"
+          variant={activeTab === "library" ? "default" : "outline"}
+          onClick={() => setActiveTab("library")}
+          className="gap-2"
+        >
+          <Users className="h-4 w-4" />
+          Other Persona Classes ({libraryCount})
+        </Button>
+      </div>
 
-      {loading ? (
+      {saveNotice && (
+        <p role="status" className="mb-4 rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">
+          {saveNotice}
+        </p>
+      )}
+
+      {/* Smart Recovery Banner if Equine Nurse was overwritten or lost reference ranges */}
+      {equineNeedsRecovery && (
+        <div
+          role="alert"
+          className="mb-6 rounded-lg border border-amber-400/70 bg-amber-50 p-4 dark:border-amber-700/70 dark:bg-amber-950/30"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold text-amber-950 dark:text-amber-100">
+                  {equineDisplacedName
+                    ? `Equine Nurse slot currently holds "${equineDisplacedName}"`
+                    : "Default Equine Nurse (Sarah Mitchell) is missing or incomplete"}
+                </p>
+                <p className="text-sm text-amber-900/90 dark:text-amber-200/90">
+                  {equineDisplacedName ? (
+                    <>
+                      Restore the original Equine Nurse (<strong>{DEFAULT_EQUINE_NURSE.display_name}</strong>, with all 37 equine lab ranges, 16 vital ranges, and 10 skills) while safely moving <strong>{equineDisplacedName}</strong> and their full description into the <strong>Veterinarian</strong> persona class.
+                    </>
+                  ) : (
+                    <>
+                      Restore the canonical Equine Nurse (<strong>{DEFAULT_EQUINE_NURSE.display_name}</strong>) with all equine skills, vital ranges, and lab reference ranges.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 flex-shrink-0">
+              {equineDisplacedName ? (
+                <Button
+                  size="sm"
+                  onClick={() => handleRestoreEquine(true)}
+                  disabled={restoringEquine}
+                >
+                  {restoringEquine ? (
+                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  ) : (
+                    <RotateCcw className="h-4 w-4 mr-2" />
+                  )}
+                  Move {equineDisplacedName} to Veterinarian &amp; Restore Sarah Mitchell
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => handleRestoreEquine(false)}
+                  disabled={restoringEquine}
+                >
+                  {restoringEquine ? (
+                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  ) : (
+                    <RotateCcw className="h-4 w-4 mr-2" />
+                  )}
+                  Restore Default Equine Nurse
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === "library" ? (
+        <PersonaLibrarySection
+          personas={libraryPersonas}
+          loading={libraryLoading}
+          onRefresh={fetchLibraryPersonas}
+          onNotice={setSaveNotice}
+        />
+      ) : loading ? (
         <div className="flex items-center justify-center min-h-[50vh]">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
@@ -248,7 +429,7 @@ export default function NurseSpecializationsPage() {
               setEditForm={setEditForm}
               onStartEdit={() => startEdit(spec)}
               onCancel={cancelEdit}
-              onSave={() => handleSave(editForm)}
+              onSave={() => handleSave(editForm, "update")}
               onDelete={() => handleDelete(spec.species_key)}
               saving={saving}
               newLabKey={newLabKey}
@@ -276,12 +457,16 @@ export default function NurseSpecializationsPage() {
       <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Add Nurse Specialization</DialogTitle>
+            <DialogTitle>Add Species Nurse Specialization</DialogTitle>
           </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            Each species has one authoritative Veterinary Nurse specialization. To add a Veterinarian, Specialist, or additional role persona without replacing an existing nurse, switch to the <strong>Other Persona Classes</strong> tab.
+          </p>
           <SpecEditForm
             form={editForm}
             setForm={setEditForm}
             isNew
+            existingSpeciesKeys={existingSpeciesKeys}
             newLabKey={newLabKey}
             setNewLabKey={setNewLabKey}
             newLabValue={newLabValue}
@@ -301,7 +486,7 @@ export default function NurseSpecializationsPage() {
           />
           <div className="flex justify-end gap-2 pt-4">
             <Button variant="outline" onClick={() => setCreateDialogOpen(false)}>Cancel</Button>
-            <Button onClick={() => handleSave(editForm)} disabled={saving || !editForm.species_key || !editForm.display_name}>
+            <Button onClick={() => handleSave(editForm, "create")} disabled={saving || !editForm.species_key || !editForm.display_name}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
               Create
             </Button>
@@ -483,10 +668,11 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
   );
 }
 
-function SpecEditForm({ form, setForm, isNew, newLabKey, setNewLabKey, newLabValue, setNewLabValue, newVitalKey, setNewVitalKey, newVitalValue, setNewVitalValue, newPathology, setNewPathology, newSkillName, setNewSkillName, newSkillCategory, setNewSkillCategory, newSkillDesc, setNewSkillDesc }: {
+function SpecEditForm({ form, setForm, isNew, existingSpeciesKeys = [], newLabKey, setNewLabKey, newLabValue, setNewLabValue, newVitalKey, setNewVitalKey, newVitalValue, setNewVitalValue, newPathology, setNewPathology, newSkillName, setNewSkillName, newSkillCategory, setNewSkillCategory, newSkillDesc, setNewSkillDesc }: {
   form: Specialization;
   setForm: (f: Specialization) => void;
   isNew: boolean;
+  existingSpeciesKeys?: string[];
   newLabKey: string;
   setNewLabKey: (v: string) => void;
   newLabValue: string;
@@ -566,9 +752,14 @@ function SpecEditForm({ form, setForm, isNew, newLabKey, setNewLabKey, newLabVal
             <Select value={form.species_key} onValueChange={(v) => setForm({ ...form, species_key: v })}>
               <SelectTrigger className="mt-1"><SelectValue placeholder="Select species" /></SelectTrigger>
               <SelectContent>
-                {SPECIES_OPTIONS.map((s) => (
-                  <SelectItem key={s.key} value={s.key}>{s.label}</SelectItem>
-                ))}
+                {SPECIES_OPTIONS.map((s) => {
+                  const alreadyExists = existingSpeciesKeys.includes(s.key);
+                  return (
+                    <SelectItem key={s.key} value={s.key} disabled={alreadyExists}>
+                      {alreadyExists ? `${s.label} (Already configured — edit card below)` : s.label}
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
           ) : (

@@ -179,5 +179,24 @@ describe("buildPersonaSystemInstruction", () => {
       expect(ownerResult.systemInstruction).not.toContain("CLINICAL REASONING GUIDANCE");
       expect(ownerResult.systemInstruction).not.toContain("SOCRATIC QUESTIONS");
     });
+
+    it("supports custom veterinarian colleague personas (e.g. Aaron Smith) while preserving DISCLAIMER_SUPPRESSION", () => {
+      const vetResult = buildPersonaSystemInstruction({
+        caseItem,
+        stage: { ...stage, title: "Referral Discussion", settings: { stage_type: "custom" } },
+        personaRoleKey: "veterinarian-aaron-smith",
+        persona: {
+          displayName: "Aaron Smith",
+          sex: "male",
+          behaviorPrompt: "You are Aaron Smith, an equine referring veterinarian.",
+        },
+      });
+
+      expect(vetResult.displayName).toBe("Aaron Smith");
+      expect(vetResult.systemInstruction).toContain("You are Aaron Smith, a veterinarian in a veterinary clinical simulation.");
+      expect(vetResult.systemInstruction).toContain("VETERINARIAN COLLEAGUE PERSONA RULES:");
+      expect(vetResult.systemInstruction).toContain("You are Aaron Smith, an equine referring veterinarian.");
+      expect(vetResult.systemInstruction).toContain("DISCLAIMER SUPPRESSION");
+    });
   });
 });

@@ -85,4 +85,5 @@ export const PERSONA_DISPLAY_NAMES: Record<string, string> = {
   owner: "Pet Owner",
   "veterinary-nurse": "Veterinary Nurse",
   "lab-technician": "Lab Technician",
+  veterinarian: "Veterinarian",
 };

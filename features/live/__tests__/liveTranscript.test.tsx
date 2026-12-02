@@ -8,6 +8,8 @@ describe("LiveTranscript Persona Filtering", () => {
     {
       id: "stage-0",
       title: "History Taking",
+      description: "",
+      completed: false,
       role: "Client (Horse Owner)",
       settings: { stage_type: "history" },
       personaRoleKey: "owner",
@@ -15,6 +17,8 @@ describe("LiveTranscript Persona Filtering", () => {
     {
       id: "stage-1",
       title: "Physical Examination",
+      description: "",
+      completed: false,
       role: "Veterinary Nurse",
       settings: { stage_type: "physical" },
       personaRoleKey: "veterinary-nurse",

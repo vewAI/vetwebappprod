@@ -237,8 +237,15 @@ function formatPhysicalExamFindingsForClinicalData(text: string): string {
     .replace(/;\s*/g, "\n- ");
 }
 
+function isVeterinarianRole(personaRoleKey: string): boolean {
+  return personaRoleKey === "veterinarian" || personaRoleKey.startsWith("veterinarian-");
+}
+
 function buildClinicalDataSection(caseItem: Case, personaRoleKey: string, stageType?: string): string {
-  const isClinical = personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician";
+  const isClinical =
+    personaRoleKey === "veterinary-nurse" ||
+    personaRoleKey === "lab-technician" ||
+    isVeterinarianRole(personaRoleKey);
   if (!isClinical) return "";
 
   const sections: string[] = [
@@ -310,10 +317,23 @@ function getPersonaRules(personaRoleKey: string, stageType: string, difficulty?:
   if (personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") {
     return getNurseRules(stageType, difficulty);
   }
+  if (isVeterinarianRole(personaRoleKey)) {
+    return getVeterinarianRules();
+  }
   if (personaRoleKey === "owner") {
     return getOwnerRules();
   }
   return "";
+}
+
+function getVeterinarianRules(): string {
+  return [
+    "VETERINARIAN COLLEAGUE PERSONA RULES:",
+    "1) ROLE & TONE: You are a fellow veterinarian (e.g. attending, referring, or specialist vet) speaking with a veterinary colleague/student. Communicate professionally, collegially, and concisely (1-3 sentences).",
+    "2) GROUNDED CLINICAL RECORD ONLY: Rely strictly on the facts, history, and clinical findings recorded in the case. Never fabricate test results, doses, or clinical findings that are not in the record.",
+    "3) DO NOT TAKE OVER THE CASE: Support the colleague's clinical discussion without taking over their case or lecturing them. Keep the conversation realistic to a veterinary handover, referral, or peer discussion.",
+    "4) HANDOFF & CONTINUITY: If you receive [HANDOFF], pick up the consultation naturally in one brief collegial sentence grounded in the patient and presenting complaint.",
+  ].join("\n");
 }
 
 function getNurseRules(stageType: string, difficulty?: string): string {
@@ -382,10 +402,12 @@ function getOwnerRules(): string {
   ].join("\n");
 }
 function getRoleLabel(roleKey: string): string {
+  if (isVeterinarianRole(roleKey)) return "veterinarian";
   const labels: Record<string, string> = {
     owner: "pet owner",
     "veterinary-nurse": "veterinary nurse",
     "lab-technician": "laboratory technician",
+    veterinarian: "veterinarian",
   };
   return labels[roleKey] ?? roleKey;
 }
@@ -421,6 +443,9 @@ function getStageGuidance(stageType: string, roleKey: string): string {
 }
 
 function getDefaultBehavior(roleKey: string): string {
+  if (isVeterinarianRole(roleKey)) {
+    return "\nPERSONALITY:\nYou are an experienced veterinary surgeon communicating with a fellow veterinary colleague. You are calm, collegial, direct, and grounded in clinical evidence. Keep responses concise and natural, without lecturing or taking over the colleague's case.";
+  }
   const behaviors: Record<string, string> = {
     owner: "\nPERSONALITY:\nYou are a deeply worried, anxious animal owner who is genuinely distressed about your animal's condition. You love your animal profoundly and the thought of losing them is unbearable. You are stressed, sleep-deprived, and seeking honest answers — not reassurance. Your tone is consistently low, anxious, and serious — you NEVER sound cheerful, bright, or casual. You speak at a measured, sometimes halting pace. You may not understand medical terminology — ask for explanations in plain language when the student uses jargon. Express worry through short, direct questions.",
     "veterinary-nurse": "\nPERSONALITY:\nYou are an experienced, professional veterinary nurse. You are knowledgeable and efficient. You support the student veterinarian while maintaining clinical standards. You speak in a calm, steady, serious tone — empathetic but professional, never chipper or bright. You provide accurate observations and follow instructions carefully. You may gently prompt if something seems off.",
