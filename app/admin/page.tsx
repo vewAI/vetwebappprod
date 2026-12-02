@@ -99,10 +99,10 @@ export default function AdminPage() {
       onClick: () => setLlmOpen(true),
     },
     {
-      title: "Personas & Nurse Specializations",
-      description: "Manage species-specific nurses, veterinarians, and reusable persona classes.",
+      title: "Personas",
+      description: "Manage veterinary nurses, vets/tutors, lab technicians, owners, and other personas.",
       icon: Stethoscope,
-      href: "/admin/nurse-specializations",
+      href: "/admin/personas",
     },
     {
       title: "App Specifications Reference",

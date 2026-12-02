@@ -28,11 +28,16 @@ type NavItem = {
   href: string;
   icon: React.ReactNode;
   exact?: boolean;
+  matchPaths?: string[];
 };
 
 function isItemActive(pathname: string, item: NavItem) {
   if (item.exact) return pathname === item.href;
-  return pathname === item.href || pathname.startsWith(`${item.href}/`);
+  if (pathname === item.href || pathname.startsWith(`${item.href}/`)) return true;
+  if (item.matchPaths) {
+    return item.matchPaths.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  }
+  return false;
 }
 
 function NavList({
@@ -96,7 +101,12 @@ export function AppSidebar() {
         { name: "Add New Case", href: "/case-entry", icon: <PlusIcon fontSize={24} /> },
         { name: "Review and Edit Cases", href: "/case-viewer", icon: <ListIcon fontSize={24} /> },
         { name: "Modify Case Stages", href: "/admin/case-stage-manager", icon: <ListIcon fontSize={24} /> },
-        { name: "Nurse Specializations", href: "/admin/nurse-specializations", icon: <UserCircleIcon fontSize={24} /> },
+        {
+          name: "Personas",
+          href: "/admin/personas",
+          matchPaths: ["/admin/nurse-specializations"],
+          icon: <UserCircleIcon fontSize={24} />,
+        },
         { name: "Manage Users", href: "/admin/user-management", icon: <UserCircleIcon fontSize={24} /> },
         { name: "Manage Institutions", href: "/admin/institution-management", icon: <ListIcon fontSize={24} /> },
       ]

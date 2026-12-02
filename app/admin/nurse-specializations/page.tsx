@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Loader2, Plus, Trash2, Edit, Save, X, ClipboardList, Search, Layers, RotateCcw, AlertTriangle, Stethoscope, Users } from "lucide-react";
+import { Loader2, Plus, Trash2, Edit, Save, X, ClipboardList, Search, Layers, RotateCcw, AlertTriangle, Stethoscope, Users, GraduationCap, FlaskConical } from "lucide-react";
 import { getAccessToken } from "@/lib/auth-headers";
 import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { BulkReferenceRangesDialog } from "@/features/personas/components/BulkReferenceRangesDialog";
@@ -26,7 +26,12 @@ import { BundledTestsEditor } from "@/features/personas/components/BundledTestsE
 import { LabReferenceRangesTable } from "@/features/personas/components/LabReferenceRangesTable";
 import { PersonaLibrarySection, type LibraryPersonaRow } from "@/features/personas/components/PersonaLibrarySection";
 import { DEFAULT_EQUINE_NURSE } from "@/features/personas/data/defaultNurseSpecializations";
-import { isLibraryPersonaRow } from "@/features/personas/models/personaClass";
+import {
+  PERSONA_ADMIN_TABS,
+  extractPersonaClass,
+  isLibraryPersonaRow,
+  type PersonaAdminTabId,
+} from "@/features/personas/models/personaClass";
 import {
   getDefaultBundledTests,
   renameTestInBundles,
@@ -81,7 +86,7 @@ const emptySpec = (): Specialization => ({
 });
 
 export default function NurseSpecializationsPage() {
-  const [activeTab, setActiveTab] = useState<"nurses" | "library">("nurses");
+  const [activeTab, setActiveTab] = useState<PersonaAdminTabId>("nurses");
   const [specs, setSpecs] = useState<Specialization[]>([]);
   const [loading, setLoading] = useState(true);
   const [libraryPersonas, setLibraryPersonas] = useState<LibraryPersonaRow[]>([]);
@@ -221,7 +226,7 @@ export default function NurseSpecializationsPage() {
       const migratedName = payload.migratedPersona?.display_name;
       if (migratedName) {
         setSaveNotice(
-          `Restored Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with full reference ranges, and saved "${migratedName}" under the Veterinarian persona class (see Other Persona Classes tab).`
+          `Restored Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with full reference ranges, and saved "${migratedName}" under the Vets / Tutors tab.`
         );
       } else {
         setSaveNotice(
@@ -249,7 +254,24 @@ export default function NurseSpecializationsPage() {
     equineSpec.display_name.trim().toLowerCase() !== DEFAULT_EQUINE_NURSE.display_name.toLowerCase()
       ? equineSpec.display_name.trim()
       : null;
-  const libraryCount = libraryPersonas.filter((p) => isLibraryPersonaRow(p)).length;
+  const activeLibraryRows = libraryPersonas.filter((p) => isLibraryPersonaRow(p));
+  const tabCounts: Record<PersonaAdminTabId, number> = {
+    nurses: specs.length,
+    "vets-tutors": activeLibraryRows.filter((p) => {
+      const cls = extractPersonaClass(p.role_key, p.metadata);
+      return cls === "veterinarian" || cls === "professor";
+    }).length,
+    techs: activeLibraryRows.filter((p) => {
+      const cls = extractPersonaClass(p.role_key, p.metadata);
+      return cls === "lab-technician" || cls === "veterinary-assistant";
+    }).length,
+    owners: activeLibraryRows.filter((p) => {
+      const cls = extractPersonaClass(p.role_key, p.metadata);
+      return cls === "owner" || cls === "producer";
+    }).length,
+  };
+  const currentTabDef =
+    PERSONA_ADMIN_TABS.find((t) => t.id === activeTab) ?? PERSONA_ADMIN_TABS[0];
   const existingSpeciesKeys = specs.map((s) => s.species_key);
 
   const handleDelete = async (speciesKey: string) => {
@@ -287,6 +309,19 @@ export default function NurseSpecializationsPage() {
     setEditForm(emptySpec());
   };
 
+  const renderTabIcon = (tabId: PersonaAdminTabId) => {
+    switch (tabId) {
+      case "nurses":
+        return <Stethoscope className="h-4 w-4" />;
+      case "vets-tutors":
+        return <GraduationCap className="h-4 w-4" />;
+      case "techs":
+        return <FlaskConical className="h-4 w-4" />;
+      case "owners":
+        return <Users className="h-4 w-4" />;
+    }
+  };
+
   return (
     <div className="container mx-auto px-4 pb-8">
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -295,7 +330,7 @@ export default function NurseSpecializationsPage() {
           items={[
             { label: "Home", href: "/dashboard" },
             { label: "Admin", href: "/admin" },
-            { label: "Personas & Nurse Specializations" },
+            { label: "Personas" },
           ]}
         />
         {activeTab === "nurses" && (
@@ -307,33 +342,45 @@ export default function NurseSpecializationsPage() {
 
       <header className="mb-6 text-center">
         <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">
-          Personas &amp; Nurse Specializations
+          Personas
         </h1>
         <p className="mt-3 text-lg text-muted-foreground">
-          Manage species-specific veterinary nurses and reusable persona classes (Veterinarians, Specialists, Lab Techs &amp; more).
+          Manage veterinary nurses, vets/tutors, technicians, owners, and other simulation personas.
         </p>
       </header>
 
-      {/* Primary Section Tabs */}
-      <div className="mb-6 flex flex-wrap items-center justify-center gap-2 border-b pb-3">
-        <Button
-          type="button"
-          variant={activeTab === "nurses" ? "default" : "outline"}
-          onClick={() => setActiveTab("nurses")}
-          className="gap-2"
-        >
-          <Stethoscope className="h-4 w-4" />
-          Species Nurses ({specs.length})
-        </Button>
-        <Button
-          type="button"
-          variant={activeTab === "library" ? "default" : "outline"}
-          onClick={() => setActiveTab("library")}
-          className="gap-2"
-        >
-          <Users className="h-4 w-4" />
-          Other Persona Classes ({libraryCount})
-        </Button>
+      {/* Top Persona Role Tabs */}
+      <div
+        role="tablist"
+        aria-label="Persona categories"
+        className="mb-6 flex flex-wrap items-center justify-center gap-2 border-b pb-3"
+      >
+        {PERSONA_ADMIN_TABS.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <Button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              variant={isActive ? "default" : "outline"}
+              onClick={() => setActiveTab(tab.id)}
+              className="gap-2"
+            >
+              {renderTabIcon(tab.id)}
+              <span>{tab.label}</span>
+              <span
+                className={`ml-0.5 rounded-full px-2 py-0.5 text-xs ${
+                  isActive
+                    ? "bg-primary-foreground/20 text-primary-foreground"
+                    : "bg-muted text-muted-foreground"
+                }`}
+              >
+                {tabCounts[tab.id]}
+              </span>
+            </Button>
+          );
+        })}
       </div>
 
       {saveNotice && (
@@ -403,12 +450,17 @@ export default function NurseSpecializationsPage() {
         </div>
       )}
 
-      {activeTab === "library" ? (
+      {activeTab !== "nurses" ? (
         <PersonaLibrarySection
           personas={libraryPersonas}
           loading={libraryLoading}
           onRefresh={fetchLibraryPersonas}
           onNotice={setSaveNotice}
+          allowedClasses={currentTabDef.classes}
+          defaultCreateClass={currentTabDef.defaultCreateClass}
+          heading={currentTabDef.heading}
+          subheading={currentTabDef.subheading}
+          addButtonLabel={currentTabDef.addButtonLabel}
         />
       ) : loading ? (
         <div className="flex items-center justify-center min-h-[50vh]">
@@ -460,7 +512,7 @@ export default function NurseSpecializationsPage() {
             <DialogTitle>Add Species Nurse Specialization</DialogTitle>
           </DialogHeader>
           <p className="text-xs text-muted-foreground">
-            Each species has one authoritative Veterinary Nurse specialization. To add a Veterinarian, Specialist, or additional role persona without replacing an existing nurse, switch to the <strong>Other Persona Classes</strong> tab.
+            Each species has one authoritative Veterinary Nurse specialization. To add a Veterinarian/Tutor, Lab Tech, or Owner without replacing an existing nurse, switch to the <strong>Vets / Tutors</strong>, <strong>Techs</strong>, or <strong>Owners &amp; Producers</strong> tab.
           </p>
           <SpecEditForm
             form={editForm}

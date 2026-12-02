@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -81,6 +81,13 @@ interface PersonaLibrarySectionProps {
   loading: boolean;
   onRefresh: () => Promise<void>;
   onNotice: (message: string) => void;
+  /** Optional list of PersonaClassIds shown in this tab (defaults to all classes). */
+  allowedClasses?: PersonaClassId[];
+  /** Default class selected when clicking the Add button in this tab. */
+  defaultCreateClass?: PersonaClassId;
+  heading?: string;
+  subheading?: string;
+  addButtonLabel?: string;
 }
 
 export function PersonaLibrarySection({
@@ -88,18 +95,36 @@ export function PersonaLibrarySection({
   loading,
   onRefresh,
   onNotice,
+  allowedClasses,
+  defaultCreateClass = "veterinarian",
+  heading = "Reusable Personas",
+  subheading = "Create and manage veterinarians, clinical tutors, lab technicians, owners, and other role personas.",
+  addButtonLabel = "Add Persona",
 }: PersonaLibrarySectionProps) {
   const [classFilter, setClassFilter] = useState<string>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingRow, setEditingRow] = useState<LibraryPersonaRow | null>(null);
-  const [form, setForm] = useState<PersonaFormState>(emptyPersonaForm("veterinarian"));
+  const [form, setForm] = useState<PersonaFormState>(emptyPersonaForm(defaultCreateClass));
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
 
-  const libraryPersonas = useMemo(
-    () => personas.filter((row) => isLibraryPersonaRow(row)),
-    [personas]
-  );
+  const allowedClassKey = allowedClasses ? allowedClasses.join(",") : "all";
+  useEffect(() => {
+    setClassFilter("all");
+  }, [allowedClassKey]);
+
+  const visibleClassDefs = useMemo(() => {
+    if (!allowedClasses || allowedClasses.length === 0) return PERSONA_CLASSES;
+    const set = new Set<PersonaClassId>(allowedClasses);
+    return PERSONA_CLASSES.filter((c) => set.has(c.id));
+  }, [allowedClasses]);
+
+  const libraryPersonas = useMemo(() => {
+    const base = personas.filter((row) => isLibraryPersonaRow(row));
+    if (!allowedClasses || allowedClasses.length === 0) return base;
+    const set = new Set<PersonaClassId>(allowedClasses);
+    return base.filter((row) => set.has(extractPersonaClass(row.role_key, row.metadata)));
+  }, [personas, allowedClasses]);
 
   const filteredPersonas = useMemo(() => {
     if (classFilter === "all") return libraryPersonas;
@@ -117,7 +142,7 @@ export function PersonaLibrarySection({
     return counts;
   }, [libraryPersonas]);
 
-  const openCreateDialog = (defaultClass: PersonaClassId = "veterinarian") => {
+  const openCreateDialog = (defaultClass: PersonaClassId = defaultCreateClass) => {
     setEditingRow(null);
     setForm(emptyPersonaForm(defaultClass));
     setFormError("");
@@ -266,44 +291,50 @@ export function PersonaLibrarySection({
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-xl font-semibold">Reusable Persona Classes</h2>
-          <p className="text-sm text-muted-foreground">
-            Create and manage veterinarians, specialists, lab technicians, professors, and other role personas without affecting species nurses.
-          </p>
+          <h2 className="text-xl font-semibold">{heading}</h2>
+          <p className="text-sm text-muted-foreground">{subheading}</p>
         </div>
-        <Button onClick={() => openCreateDialog(classFilter !== "all" ? (classFilter as PersonaClassId) : "veterinarian")}>
-          <Plus className="h-4 w-4 mr-2" /> Add Persona
+        <Button
+          onClick={() =>
+            openCreateDialog(
+              classFilter !== "all" ? (classFilter as PersonaClassId) : defaultCreateClass
+            )
+          }
+        >
+          <Plus className="h-4 w-4 mr-2" /> {addButtonLabel}
         </Button>
       </div>
 
-      {/* Filter pills by Persona Class */}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setClassFilter("all")}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
-            classFilter === "all"
-              ? "bg-primary text-primary-foreground border-primary"
-              : "bg-muted/40 text-muted-foreground border-border hover:bg-muted"
-          }`}
-        >
-          All Classes ({classCounts.all ?? 0})
-        </button>
-        {PERSONA_CLASSES.map((cls) => (
+      {/* Sub-filter pills when a tab contains multiple persona classes */}
+      {visibleClassDefs.length > 1 && (
+        <div className="flex flex-wrap gap-2">
           <button
-            key={cls.id}
             type="button"
-            onClick={() => setClassFilter(cls.id)}
+            onClick={() => setClassFilter("all")}
             className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
-              classFilter === cls.id
+              classFilter === "all"
                 ? "bg-primary text-primary-foreground border-primary"
                 : "bg-muted/40 text-muted-foreground border-border hover:bg-muted"
             }`}
           >
-            {cls.label} ({classCounts[cls.id] ?? 0})
+            All ({classCounts.all ?? 0})
           </button>
-        ))}
-      </div>
+          {visibleClassDefs.map((cls) => (
+            <button
+              key={cls.id}
+              type="button"
+              onClick={() => setClassFilter(cls.id)}
+              className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                classFilter === cls.id
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "bg-muted/40 text-muted-foreground border-border hover:bg-muted"
+              }`}
+            >
+              {cls.label} ({classCounts[cls.id] ?? 0})
+            </button>
+          ))}
+        </div>
+      )}
 
       {loading ? (
         <div className="flex items-center justify-center py-12">
@@ -312,9 +343,9 @@ export function PersonaLibrarySection({
       ) : filteredPersonas.length === 0 ? (
         <div className="rounded-lg border border-dashed p-10 text-center text-muted-foreground">
           <Users className="h-8 w-8 mx-auto mb-2 opacity-50" />
-          <p className="text-sm font-medium">No personas in this class yet.</p>
+          <p className="text-sm font-medium">No personas in this tab yet.</p>
           <p className="text-xs mt-1">
-            Click <strong>Add Persona</strong> to create a Veterinarian or other clinical role persona.
+            Click <strong>{addButtonLabel}</strong> to create one.
           </p>
         </div>
       ) : (

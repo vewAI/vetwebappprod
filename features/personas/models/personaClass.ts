@@ -56,12 +56,12 @@ export const PERSONA_CLASSES: PersonaClassDefinition[] = [
   },
   {
     id: "professor",
-    label: "Clinical Professor",
-    shortLabel: "Professor",
-    description: "Senior educator or examiner for rounds, debriefing, or teaching stages.",
+    label: "Clinical Professor / Tutor",
+    shortLabel: "Tutor",
+    description: "Senior educator, clinical tutor, or examiner for rounds, debriefing, or teaching stages.",
     badgeClassName: "bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-200",
     defaultBehaviorTemplate: (name) =>
-      `You are ${name}, a veterinary clinical professor conducting clinical rounds. Ask focused coaching questions aligned to the case learning objectives without taking over the case.`,
+      `You are ${name}, a veterinary clinical tutor/professor conducting clinical rounds. Ask focused coaching questions aligned to the case learning objectives without taking over the case.`,
   },
   {
     id: "producer",
@@ -155,3 +155,58 @@ export function isLibraryPersonaRow(row: {
   if (/^(owner-pool-|veterinary-nurse-\d+$)/.test(roleKey)) return false;
   return true;
 }
+
+export type PersonaAdminTabId = "nurses" | "vets-tutors" | "techs" | "owners";
+
+export interface PersonaAdminTabDefinition {
+  id: PersonaAdminTabId;
+  label: string;
+  heading: string;
+  subheading: string;
+  addButtonLabel: string;
+  classes: PersonaClassId[];
+  defaultCreateClass: PersonaClassId;
+}
+
+export const PERSONA_ADMIN_TABS: PersonaAdminTabDefinition[] = [
+  {
+    id: "nurses",
+    label: "Nurses",
+    heading: "Species Nurses",
+    subheading:
+      "Species-specific veterinary nurses with clinical skills, vital and laboratory reference ranges, bundled test panels, and common pathologies.",
+    addButtonLabel: "Add Species Nurse",
+    classes: ["veterinary-nurse"],
+    defaultCreateClass: "veterinary-nurse",
+  },
+  {
+    id: "vets-tutors",
+    label: "Vets / Tutors",
+    heading: "Veterinarians & Clinical Tutors",
+    subheading:
+      "Attending, referring, or specialist veterinarians (e.g. Aaron Smith) and clinical tutors/professors.",
+    addButtonLabel: "Add Vet / Tutor",
+    classes: ["veterinarian", "professor"],
+    defaultCreateClass: "veterinarian",
+  },
+  {
+    id: "techs",
+    label: "Techs",
+    heading: "Lab Technicians & Assistants",
+    subheading:
+      "Diagnostic laboratory technicians and veterinary assistants supporting sampling, imaging, and procedures.",
+    addButtonLabel: "Add Tech",
+    classes: ["lab-technician", "veterinary-assistant"],
+    defaultCreateClass: "lab-technician",
+  },
+  {
+    id: "owners",
+    label: "Owners & Producers",
+    heading: "Clients, Owners & Yard Managers",
+    subheading:
+      "Reusable client/owner and agricultural producer or yard manager personas for case scenarios.",
+    addButtonLabel: "Add Owner / Producer",
+    classes: ["owner", "producer"],
+    defaultCreateClass: "owner",
+  },
+];

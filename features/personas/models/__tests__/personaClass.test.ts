@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  PERSONA_ADMIN_TABS,
   PERSONA_CLASSES,
   PERSONA_CLASS_BY_ID,
   buildCustomPersonaRoleKey,
@@ -73,5 +74,18 @@ describe("personaClass helpers & defaults", () => {
     expect(Object.keys(equine?.vital_reference_ranges ?? {}).length).toBeGreaterThanOrEqual(15);
     expect(equine?.vital_reference_ranges["Digital Pulses"]).toBeDefined();
     expect(equine?.common_pathologies.length).toBe(DEFAULT_EQUINE_NURSE.common_pathologies.length);
+  });
+
+  it("organizes all persona classes cleanly across the top admin tabs (Nurses, Vets / Tutors, Techs, Owners & Producers)", () => {
+    expect(PERSONA_ADMIN_TABS.map((t) => t.id)).toEqual([
+      "nurses",
+      "vets-tutors",
+      "techs",
+      "owners",
+    ]);
+    const coveredClasses = new Set(PERSONA_ADMIN_TABS.flatMap((t) => t.classes));
+    for (const cls of PERSONA_CLASSES) {
+      expect(coveredClasses.has(cls.id)).toBe(true);
+    }
   });
 });
