@@ -21,6 +21,7 @@ import { Case } from "@/features/case-selection/models/case";
 import { mapDbCaseToCase } from "@/features/case-selection/services/caseService";
 import { AttemptConversationTab } from "@/features/attempts/components/attempt-conversation-tab";
 import { AttemptFeedbackTab } from "@/features/attempts/components/attempt-feedback-tab";
+import { GroupAttemptBadge, GroupAttemptButton } from "@/features/attempts/components/group-attempt";
 import { CaseCard } from "@/features/case-selection/components/case-card";
 import { caseAttemptHref, caseHref } from "@/features/case-selection/caseViewHref";
 import { buildAuthHeaders, getAccessToken } from "@/lib/auth-headers";
@@ -341,6 +342,8 @@ export default function ViewAttemptPage() {
   const canDeleteAttempt = isStaff;
   const sessionEndedInProgress = attempt.completionStatus === "in_progress" && sessionStatus === "completed";
   const canContinueAttempt = attempt.completionStatus === "in_progress" && user?.id === attempt.userId && !sessionEndedInProgress;
+  const isGroupMember = user?.id === attempt.userId || attempt.isCollaborator === true;
+  const canFollowLive = attempt.isCollaborator === true && attempt.completionStatus === "in_progress";
   const studentEmail = studentProfile?.email?.trim() || null;
   const studentLabel = isStaff ? studentEmail || studentProfile?.fullName?.trim() || "—" : studentProfile?.fullName?.trim() || studentEmail || "—";
   const professorLabel = professorProfile?.fullName?.trim() || professorProfile?.email || session?.createdByName || "—";
@@ -364,7 +367,22 @@ export default function ViewAttemptPage() {
         <p className="mt-4 text-xl text-muted-foreground">
           Id: <span className="font-mono text-base">{attempt.id}</span>
         </p>
+        {(attempt.isGroupAttempt || isGroupMember) && (
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            {attempt.isGroupAttempt && <GroupAttemptBadge />}
+            {attempt.isCollaborator && studentProfile?.fullName && (
+              <span className="text-sm text-muted-foreground">Shared by {studentProfile.fullName}</span>
+            )}
+            {isGroupMember && <GroupAttemptButton attemptId={attempt.id} label="Group code" variant="outline" />}
+          </div>
+        )}
       </header>
+
+      {canFollowLive && (
+        <Button asChild size="lg" className="mb-6 h-14 w-full text-base font-semibold">
+          <Link href={caseAttemptHref(attempt.caseId, { attempt: attempt.id })}>Follow live session</Link>
+        </Button>
+      )}
 
       {canContinueAttempt && (
         <Button
@@ -405,7 +423,7 @@ export default function ViewAttemptPage() {
           }
         >
           <ul className="divide-y divide-gray-100 dark:divide-gray-800">
-            <InfoRow label="Student">
+            <InfoRow label={attempt.isCollaborator ? "Host" : "Student"}>
               {isStaff && attempt.userId ? (
                 <Link href={`/professor/students/${attempt.userId}`} className="text-primary hover:underline">
                   {studentLabel}

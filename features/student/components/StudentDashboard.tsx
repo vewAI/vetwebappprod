@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Play, User } from "lucide-react";
+import { Play, User, Users } from "lucide-react";
+import { GroupAttemptBadge } from "@/features/attempts/components/group-attempt";
 import { useAuth } from "@/features/auth/services/authService";
 import { getUserAttempts } from "@/features/attempts/services/attemptService";
 import type { AttemptSummary } from "@/features/attempts/models/attempt";
@@ -138,16 +139,24 @@ export function StudentDashboard() {
           </CardContent>
         </Card>
 
-        <Button
-          asChild
-          size="lg"
-          className="h-full min-h-[5.5rem] w-full bg-brand-500 text-base font-semibold text-white hover:bg-brand-600"
-        >
-          <Link href="/start">
-            <Play className="size-5" aria-hidden="true" />
-            Start
-          </Link>
-        </Button>
+        <div className="flex flex-col gap-2">
+          <Button
+            asChild
+            size="lg"
+            className="min-h-[5.5rem] w-full flex-1 bg-brand-500 text-base font-semibold text-white hover:bg-brand-600"
+          >
+            <Link href="/start">
+              <Play className="size-5" aria-hidden="true" />
+              Start
+            </Link>
+          </Button>
+          <Button asChild variant="outline" className="w-full">
+            <Link href="/join-attempt">
+              <Users className="size-4" aria-hidden="true" />
+              Join Group Attempt
+            </Link>
+          </Button>
+        </div>
       </div>
 
       <Card className="mb-8">
@@ -213,6 +222,7 @@ export function StudentDashboard() {
                           <TableCell className="px-5 py-4 text-start sm:px-6">
                             <p className="text-theme-sm font-medium text-gray-800 dark:text-white/90">{attempt.caseTitle}</p>
                             <p className="line-clamp-1 text-theme-xs text-gray-500 dark:text-gray-400">{attempt.title}</p>
+                            {attempt.isGroupAttempt && <GroupAttemptBadge className="mt-1" />}
                           </TableCell>
                           <TableCell className="px-4 py-3 text-start">
                             <Badge variant="warning">{statusLabel(attempt.completionStatus)}</Badge>

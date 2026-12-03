@@ -6,7 +6,10 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/features/auth/services/authService";
 import { getUserAttempts } from "@/features/attempts/services/attemptService";
+import { Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { GroupAttemptBadge } from "@/features/attempts/components/group-attempt";
 import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
@@ -163,6 +166,12 @@ function AttemptsPageContent() {
       <header className="mb-8 text-center">
         <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">My Attempts</h1>
         <p className="mt-4 text-xl text-muted-foreground">View and manage your past case attempts</p>
+        <Button asChild variant="outline" className="mt-4">
+          <Link href="/join-attempt">
+            <Users className="h-4 w-4" aria-hidden="true" />
+            Join Group Attempt
+          </Link>
+        </Button>
 
         <div className="mx-auto mt-6 grid w-full max-w-5xl grid-cols-1 gap-3 text-start sm:grid-cols-2 lg:grid-cols-4">
           <Select value={yearFilter} onChange={setYearFilter} options={yearOptions} />
@@ -247,6 +256,7 @@ function AttemptsPageContent() {
                               <span className="line-clamp-2 max-w-md text-theme-xs text-gray-500 dark:text-gray-400">
                                 {attempt.title}
                               </span>
+                              {attempt.isGroupAttempt && <GroupAttemptBadge className="mt-1" />}
                             </div>
                           </div>
                         </TableCell>

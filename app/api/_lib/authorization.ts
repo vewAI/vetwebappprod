@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isAttemptCollaborator } from "./attemptGroup";
 
 type AttemptOwnerRow = {
   id: string;
@@ -11,6 +12,8 @@ type AccessResult = {
   notFound?: boolean;
   error?: string;
   attempt?: AttemptOwnerRow;
+  /** True when access comes only from having joined the attempt's group. */
+  isCollaborator?: boolean;
 };
 
 /**
@@ -23,7 +26,7 @@ export async function authorizeAttemptAccess(
   attemptId: string,
   userId: string,
   role: string | null,
-  options: { allowProfessorRead?: boolean } = {},
+  options: { allowProfessorRead?: boolean; allowCollaboratorRead?: boolean } = {},
 ): Promise<AccessResult> {
   const { data: attempt, error: attemptError } = await supabase
     .from("attempts")
@@ -42,6 +45,11 @@ export async function authorizeAttemptAccess(
   // Professors can review any student's attempt from case/session dashboards.
   if (role === "professor" && options.allowProfessorRead) {
     return { allowed: true, attempt: owner };
+  }
+
+  // Group attempts: teammates who joined with the code may read, never write.
+  if (options.allowCollaboratorRead && (await isAttemptCollaborator(supabase, attemptId, userId))) {
+    return { allowed: true, attempt: owner, isCollaborator: true };
   }
 
   return { allowed: false };

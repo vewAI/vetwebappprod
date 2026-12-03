@@ -4,6 +4,10 @@ import { useAuth } from "@/features/auth/services/authService";
 import { useRouter, usePathname } from "next/navigation";
 import { useEffect, ReactNode } from "react";
 import { LoadingScreen } from "@/components/ui/loading-screen";
+import { consumePendingRedirect, isResumablePath, rememberPendingRedirect } from "@/features/auth/utils/pendingRedirect";
+
+// Pages that finish signing in; a pending join link resumes after them.
+const POST_LOGIN_HOLD_PATHS = new Set(["/login", "/auth/callback", "/setup-passkey", "/change-password"]);
 
 function isAdminOnlyPath(pathname: string) {
   return pathname.startsWith("/admin") || pathname === "/case-viewer";
@@ -18,6 +22,23 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
   const { user, loading, isAdmin, profileLoading, role, yearGroupId, forcePasswordChange } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
+
+  // A join link (QR scan) opened while signed out: keep ?code= for after login.
+  useEffect(() => {
+    if (!user && pathname && isResumablePath(pathname)) {
+      rememberPendingRedirect(`${pathname}${window.location.search}`);
+    }
+  }, [user, pathname]);
+
+  // After sign-in, whichever page the login flow lands on, resume that link.
+  useEffect(() => {
+    if (loading || profileLoading || !user || forcePasswordChange) return;
+    if (POST_LOGIN_HOLD_PATHS.has(pathname)) return;
+    const pending = consumePendingRedirect();
+    if (pending && pending !== `${pathname}${window.location.search}`) {
+      router.replace(pending);
+    }
+  }, [user, loading, profileLoading, forcePasswordChange, pathname, router]);
 
   useEffect(() => {
     // Skip protection for public home, login and auth callback (callback needs to establish session)

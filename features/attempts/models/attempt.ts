@@ -14,6 +14,26 @@ export interface Attempt {
   feedbackReadAt?: string;
   lastStageIndex: number;
   timeSpentSeconds: number;
+  /** Group attempts: set by API routes, absent before the sharing migration. */
+  joinCode?: string | null;
+  isGroupAttempt?: boolean;
+  /** The viewer joined this attempt with its code rather than owning it. */
+  isCollaborator?: boolean;
+  collaboratorCount?: number;
+}
+
+/** Group membership details returned by GET /api/attempts/[attemptId]/group. */
+export interface AttemptGroupInfo {
+  attemptId: string;
+  caseId: string;
+  status: Attempt["completionStatus"];
+  joinCode: string | null;
+  isOwner: boolean;
+  isCollaborator: boolean;
+  isGroupAttempt: boolean;
+  hostName: string | null;
+  collaboratorCount: number;
+  collaborators: { userId: string; name: string; joinedAt: string }[];
 }
 
 export interface AttemptSummary {
@@ -38,6 +58,10 @@ export interface AttemptSummary {
   caseTitle: string;
   caseCategory: string;
   caseDifficulty: string;
+  /** Group attempts: owned attempts with teammates, or attempts the user joined. */
+  isGroupAttempt?: boolean;
+  isCollaborator?: boolean;
+  collaboratorCount?: number;
   caseImageUrl: string | null;
 }
 

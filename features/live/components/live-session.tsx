@@ -13,6 +13,7 @@ import { useAudioPlayer } from "../hooks/useAudioPlayer";
 import { useLiveProgress } from "../hooks/useLiveProgress";
 import { isRecheckTransitionStage } from "@/features/stages/types";
 import { useSaveAttempt } from "@/features/attempts/hooks/useSaveAttempt";
+import { GroupAttemptButton } from "@/features/attempts/components/group-attempt";
 import { PersonaHeader } from "./persona-header";
 import { PersonaTabs, type PersonaTabDef } from "@/features/chat/components/PersonaTabs";
 import type { AllowedChatPersonaKey } from "@/features/chat/utils/persona-guardrails";
@@ -1289,6 +1290,9 @@ export function LiveSession({
         <div className="relative flex-shrink-0">
           {/* Top-right action buttons */}
           <div className="relative z-10 flex flex-wrap justify-end gap-1 px-4 py-1">
+            {/* Group attempt: code + QR so teammates can follow this attempt */}
+            <GroupAttemptButton attemptId={attemptId} />
+
             {/* P3.6: Export button */}
             <div className="relative">
               <Button

@@ -3,10 +3,7 @@ import { buildAuthHeaders, getAccessToken } from "@/lib/auth-headers";
 import { Attempt, AttemptMessage, AttemptFeedback, AttemptSummary } from "../models/attempt";
 import { transformAttempt, transformAttemptSummary, transformFeedback, transformMessage } from "../mappers/attempt-mappers";
 
-const ATTEMPT_SUMMARY_SELECT =
-  "id, user_id, case_id, session_id, title, created_at, completed_at, completion_status, last_stage_index, time_spent_seconds, cases (title, category, difficulty, image_url), case_sessions (id, friendly_name, year_group_id, year_groups(id, name))";
-const ATTEMPT_SUMMARY_SELECT_FALLBACK =
-  "id, user_id, case_id, session_id, title, created_at, completed_at, completion_status, last_stage_index, time_spent_seconds, cases (title, category, difficulty, image_url), case_sessions (id, friendly_name, year_group_id)";
+import { ATTEMPT_SUMMARY_SELECT, ATTEMPT_SUMMARY_SELECT_FALLBACK } from "./attemptSummarySelect";
 
 async function selectAttemptSummaries(userId: string, caseId?: string) {
   let query = supabase.from("attempts").select(ATTEMPT_SUMMARY_SELECT).eq("user_id", userId);
@@ -22,13 +19,31 @@ async function selectAttemptSummaries(userId: string, caseId?: string) {
   return { data, error };
 }
 
-// Get all attempts for the current user
+/** Own attempts plus group attempts the user joined; null when the API is unavailable. */
+async function fetchUserAttemptsFromApi(): Promise<AttemptSummary[] | null> {
+  try {
+    const token = await getAccessToken();
+    if (!token) return null;
+    const headers = await buildAuthHeaders({ Accept: "application/json" }, token);
+    const res = await fetch("/api/attempts", { headers });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { attempts?: AttemptSummary[] };
+    return Array.isArray(json.attempts) ? json.attempts : null;
+  } catch {
+    return null;
+  }
+}
+
+// Get all attempts for the current user, including group attempts they joined
 export async function getUserAttempts(): Promise<AttemptSummary[]> {
   try {
     const {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return [];
+
+    const viaApi = await fetchUserAttemptsFromApi();
+    if (viaApi) return viaApi;
 
     const { data, error } = await selectAttemptSummaries(user.id);
 

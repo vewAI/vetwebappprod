@@ -1,6 +1,31 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/app/api/_lib/auth";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
+import { isAttemptCollaborator } from "@/app/api/_lib/attemptGroup";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+async function collaboratorFollowSession(
+  admin: SupabaseClient | undefined,
+  attemptId: string,
+  caseId: string,
+  userId: string,
+) {
+  if (!admin || !(await isAttemptCollaborator(admin, attemptId, userId))) return null;
+  const { data: attempt } = await admin
+    .from("attempts")
+    .select("id, case_id, last_stage_index, completion_status")
+    .eq("id", attemptId)
+    .maybeSingle();
+  if (!attempt || attempt.case_id !== caseId) return null;
+  return {
+    attemptId: attempt.id as string,
+    currentStageIndex: attempt.last_stage_index ?? 0,
+    resumed: false,
+    messages: [],
+    follow: true,
+    status: attempt.completion_status ?? "in_progress",
+  };
+}
 
 export async function POST(req: Request) {
   const auth = await requireUser(req);
@@ -85,6 +110,12 @@ export async function POST(req: Request) {
             status: "sent",
           })),
         });
+      }
+      // Group attempts: a teammate who joined with the code follows the
+      // host's session read-only; only the owner can drive it.
+      const follow = await collaboratorFollowSession(auth.adminSupabase, specificAttemptId, caseId, user.id);
+      if (follow) {
+        return NextResponse.json(follow);
       }
       return NextResponse.json({ error: "This attempt is no longer available to continue" }, { status: 404 });
     }

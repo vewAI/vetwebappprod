@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { requireUser } from "@/app/api/_lib/auth";
 import { getSupabaseAdminClient } from "@/lib/supabase-admin";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
+import { countCollaboratorsByAttempt } from "@/app/api/_lib/attemptGroup";
 import {
   transformAttempt,
   transformFeedback,
@@ -33,6 +34,7 @@ export async function GET(
 
     const access = await authorizeAttemptAccess(adminClient, attemptId, user.id, role, {
       allowProfessorRead: true,
+      allowCollaboratorRead: true,
     });
     if (access.error) {
       return NextResponse.json({ error: "Failed to verify permissions" }, { status: 500 });
@@ -78,11 +80,25 @@ export async function GET(
           avatarUrl: studentRow.avatar_url ?? null,
           role: studentRow.role ?? null,
         };
+        // Teammates see the host's name, not their email address.
+        if (access.isCollaborator) {
+          const emailName = typeof studentRow.email === "string" ? studentRow.email.split("@")[0] : null;
+          studentProfile = { ...studentProfile, email: null, fullName: studentRow.full_name || emailName || null };
+        }
       }
     }
 
+    const collaboratorCount =
+      (await countCollaboratorsByAttempt(adminClient, [attemptId])).get(attemptId) ?? 0;
+
     return NextResponse.json({
-      attempt: transformAttempt(attemptRow),
+      attempt: {
+        ...transformAttempt(attemptRow),
+        joinCode: typeof attemptRow.join_code === "string" ? attemptRow.join_code : null,
+        isGroupAttempt: collaboratorCount > 0,
+        isCollaborator: access.isCollaborator === true,
+        collaboratorCount,
+      },
       messages: attemptRow?.attempt_messages?.map(transformMessage) ?? [],
       feedback: attemptRow?.attempt_feedback?.map(transformFeedback) ?? [],
       case: caseRow ?? null,

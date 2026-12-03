@@ -12,6 +12,7 @@ import { caseStageRowToStage, type CaseStageRow } from "@/features/stages/types"
 import type { Case } from "@/features/case-selection/models/case";
 import type { Stage } from "@/features/stages/types";
 import { LiveSession } from "@/features/live/components/live-session";
+import { LiveFollowView } from "@/features/live/components/live-follow-view";
 import type { Message } from "@/features/chat/models/chat";
 import { CompletionDialog } from "@/features/feedback/components/completion-dialog";
 import { completeAttempt } from "@/features/attempts/services/attemptMutationService";
@@ -23,6 +24,8 @@ type SessionData = {
   resumed: boolean;
   messages: Message[];
   timeSpentSeconds?: number;
+  /** Group attempt teammate: follow the host's session read-only. */
+  follow?: boolean;
 };
 
 function formatMinutes(seconds?: number): string {
@@ -143,8 +146,9 @@ export default function LiveSessionPage() {
           resumed: data.resumed ?? false,
           messages,
           timeSpentSeconds: typeof data.timeSpentSeconds === "number" ? data.timeSpentSeconds : 0,
+          follow: data.follow === true,
         });
-        setResumeChoice(data.resumed && !urlAttemptId ? "pending" : "decided");
+        setResumeChoice(data.resumed && !urlAttemptId && data.follow !== true ? "pending" : "decided");
       } catch (err) {
         console.error("Session init failed:", err);
         setError(err instanceof Error ? err.message : "Failed to initialize session");
@@ -354,6 +358,17 @@ export default function LiveSessionPage() {
           </Button>
         </Link>
       </div>
+    );
+  }
+
+  if (session.follow) {
+    return (
+      <LiveFollowView
+        caseItem={caseData}
+        stages={stages}
+        attemptId={session.attemptId}
+        initialStageIndex={session.currentStageIndex}
+      />
     );
   }
 
