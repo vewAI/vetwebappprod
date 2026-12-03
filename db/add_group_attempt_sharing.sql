@@ -67,7 +67,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.set_attempt_join_code() FROM PUBLIC;
+-- Supabase's default privileges grant EXECUTE to anon/authenticated explicitly,
+-- so revoking from PUBLIC alone is not enough. Triggers don't need EXECUTE.
+REVOKE ALL ON FUNCTION public.set_attempt_join_code() FROM PUBLIC, anon, authenticated;
 
 DROP TRIGGER IF EXISTS set_attempt_join_code ON public.attempts;
 CREATE TRIGGER set_attempt_join_code
@@ -118,8 +120,8 @@ AS $$
   );
 $$;
 
-REVOKE ALL ON FUNCTION public.is_attempt_collaborator(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.is_attempt_owner(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.is_attempt_collaborator(uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.is_attempt_owner(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_attempt_collaborator(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_attempt_owner(uuid) TO authenticated;
 
