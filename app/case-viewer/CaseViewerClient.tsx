@@ -540,33 +540,58 @@ export default function CaseViewerClient() {
     [authHeaders, ownerPersonaConfig, selectedPersonaRoles, personaVoiceValidation],
   );
 
+  const watchedSpecies = String(formState?.["species"] ?? "").trim();
+
+  // Keep the displayed Nurse specialization strictly synchronized with the case's Species
+  useEffect(() => {
+    if (!authHeaders || !selectedPersonaRoles.includes("veterinary-nurse")) return;
+    if (!watchedSpecies) {
+      setNurseSpecialization(null);
+      setNursePersonaConfig({});
+      return;
+    }
+
+    let cancelled = false;
+    void axios
+      .get("/api/personas/nurse", { headers: authHeaders, params: { species: watchedSpecies } })
+      .then((res) => {
+        if (cancelled) return;
+        const nurse = res.data?.nurse ?? null;
+        if (!nurse) {
+          setNurseSpecialization(null);
+          setNursePersonaConfig({});
+          return;
+        }
+        setNurseSpecialization(nurse);
+        setNursePersonaConfig({
+          displayName: nurse.displayName || "Veterinary Nurse",
+          imageUrl: nurse.imageUrl || "",
+          sex: nurse.sex || "female",
+          voiceId: nurse.voiceId || "nova",
+          behaviorPrompt: nurse.behaviorPrompt || undefined,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNurseSpecialization(null);
+          setNursePersonaConfig({});
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authHeaders, selectedPersonaRoles, watchedSpecies]);
+
   const handleTogglePersonaRole = useCallback(
     (role: SelectableCasePersonaRole) => {
       setPersonaConfigsDirty(true);
       setSelectedPersonaRoles((prev) => {
         const adding = !prev.includes(role);
-        if (adding && role === "veterinary-nurse" && !nurseSpecialization && authHeaders) {
-          const sp = String(formState?.["species"] ?? "Equine").trim() || "Equine";
-          void axios
-            .get("/api/personas/nurse", { headers: authHeaders, params: { species: sp } })
-            .then((res) => {
-              const nurse = res.data?.nurse;
-              if (!nurse) return;
-              setNurseSpecialization(nurse);
-              setNursePersonaConfig({
-                displayName: nurse.displayName || "Veterinary Nurse",
-                imageUrl: nurse.imageUrl || "",
-                sex: nurse.sex || "female",
-                voiceId: nurse.voiceId || "nova",
-                behaviorPrompt: nurse.behaviorPrompt || undefined,
-              });
-            })
-            .catch(() => {});
-        }
         return adding ? [...prev, role] : prev.filter((r) => r !== role);
       });
     },
-    [authHeaders, formState, nurseSpecialization],
+    [],
   );
 
   // Handle persona config changes
@@ -1041,6 +1066,13 @@ export default function CaseViewerClient() {
 
               if (selectedPersonaRoles.length === 0) {
                 alert("Please select at least one persona (e.g. Owner, Veterinary Nurse, or Veterinarian / Tutor) before saving.");
+                return;
+              }
+
+              if (selectedPersonaRoles.includes("veterinary-nurse") && !nurseSpecialization) {
+                alert(
+                  `No species-specialized nurse is configured for "${formatValue(formState["species"]).trim() || "unspecified species"}". A nurse without a matching species specialization cannot be used — select a supported species, add one in Admin → Personas → Nurses, or uncheck Veterinary Nurse.`,
+                );
                 return;
               }
 

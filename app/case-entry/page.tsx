@@ -279,7 +279,12 @@ export default function CaseEntryForm() {
         const res = await fetch(`/api/personas/nurse?species=${encodeURIComponent(species)}`, { headers });
         if (!res.ok) return;
         const data = await res.json();
-        if (isCancelled || !data?.nurse) return;
+        if (isCancelled) return;
+        if (!data?.nurse) {
+          setNurseSpecialization(null);
+          setNursePersonaConfig({});
+          return;
+        }
         const nurseVoice = data.nurse.voiceId || "nova";
         setNurseSpecialization(data.nurse);
         setNursePersonaConfig({
@@ -727,6 +732,16 @@ export default function CaseEntryForm() {
 
     if (selectedPersonaRoles.length === 0) {
       setError("Please select at least one persona (e.g. Owner, Veterinary Nurse, or Veterinarian / Tutor) for this case.");
+      const section = document.getElementById("case-personas-section");
+      section?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+
+    // Rule: A nurse without a matching species specialization & reference ranges must never be used
+    if (selectedPersonaRoles.includes("veterinary-nurse") && !nurseSpecialization) {
+      setError(
+        `No species-specialized nurse is configured for "${form.species || "unspecified species"}". Select a supported species, add a nurse under Admin → Personas → Nurses, or uncheck Veterinary Nurse before saving.`,
+      );
       const section = document.getElementById("case-personas-section");
       section?.scrollIntoView({ behavior: "smooth" });
       return;

@@ -81,34 +81,49 @@ export async function GET(request: NextRequest) {
           "@/features/personas/services/nurseSpecializationService"
         );
         const expectedNurse = await getNurseForSpecies(adminDb, expectedSpeciesKey);
-        const nameMismatchesCanonical = Boolean(
-          expectedNurse?.displayName &&
-            nursePersona?.display_name &&
-            nursePersona.display_name !== expectedNurse.displayName,
-        );
 
-        const needsSpecializedNurse =
-          !nursePersona ||
-          nursePersona.display_name === "Martin Lambert" ||
-          !currentSpec ||
-          currentSpecKey !== expectedSpeciesKey ||
-          nameMismatchesCanonical;
+        if (!expectedNurse) {
+          // Never return an unspecialized or wrong-species nurse if no specialization exists
+          basePersonas = basePersonas.filter((p) => p.role_key !== "veterinary-nurse");
+        } else {
+          const nameMismatchesCanonical = Boolean(
+            expectedNurse.displayName &&
+              nursePersona?.display_name &&
+              nursePersona.display_name !== expectedNurse.displayName,
+          );
 
-        if (needsSpecializedNurse) {
-          await applySpecializedNurse(adminDb, caseId, expectedSpeciesKey, { force: true });
+          const needsSpecializedNurse =
+            !nursePersona ||
+            nursePersona.display_name === "Martin Lambert" ||
+            !currentSpec ||
+            currentSpecKey !== expectedSpeciesKey ||
+            nameMismatchesCanonical;
 
-          const { data: refetched } = await adminDb
-            .from("case_personas")
-            .select(
-              "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
-            )
-            .eq("case_id", caseId)
-            .order("role_key", { ascending: true });
+          if (needsSpecializedNurse) {
+            await applySpecializedNurse(adminDb, caseId, expectedSpeciesKey, { force: true });
 
-          if (refetched && refetched.length > 0) {
-            basePersonas = refetched;
+            const { data: refetched } = await adminDb
+              .from("case_personas")
+              .select(
+                "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
+              )
+              .eq("case_id", caseId)
+              .order("role_key", { ascending: true });
+
+            if (refetched && refetched.length > 0) {
+              basePersonas = refetched;
+            }
           }
         }
+      } else if (!nurseExcludedByCase && !expectedSpeciesKey) {
+        // Never allow an unspecialized nurse when case species is unspecified
+        basePersonas = basePersonas.filter((p) => {
+          if (p.role_key !== "veterinary-nurse") return true;
+          const spec = (p.metadata as Record<string, unknown> | null)?.nurseSpecialization as
+            | Record<string, unknown>
+            | undefined;
+          return Boolean(spec && typeof spec.speciesKey === "string" && spec.speciesKey.trim());
+        });
       }
     } catch (autoAssignErr) {
       console.warn("[personas GET] Auto-assigning specialized nurse failed non-blocking", autoAssignErr);

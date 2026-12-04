@@ -1,8 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PersonaSeed } from "@/features/personas/models/persona";
 import { buildPersonaSeeds } from "@/features/personas/services/personaSeedService";
-import { applySpecializedNurse } from "@/features/personas/services/nurseSpecializationService";
-import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
+import {
+  applySpecializedNurse,
+  resolveCaseSpeciesKey,
+} from "@/features/personas/services/nurseSpecializationService";
 import { findDistinctAlternativeVoice, normalizeVoiceId } from "@/features/personas/utils/personaVoiceValidation";
 
 type DbPersonaRow = {
@@ -68,7 +70,11 @@ export async function ensureCasePersonas(
   options?: EnsureCasePersonasOptions
 ): Promise<void> {
   const allowedRoles = resolveSelectedPersonaRoles(caseBody, options?.selectedRoles);
-  const seeds = buildPersonaSeeds(caseId, caseBody).filter((seed) => allowedRoles.has(seed.roleKey));
+  // NEVER seed a generic unspecialized `veterinary-nurse` from templates — nurses must
+  // ALWAYS come strictly from a species-matched row in `nurse_specializations`.
+  const seeds = buildPersonaSeeds(caseId, caseBody).filter(
+    (seed) => allowedRoles.has(seed.roleKey) && seed.roleKey !== "veterinary-nurse",
+  );
 
   const { data: existingRows, error: fetchError } = await supabase
     .from("case_personas")
@@ -183,16 +189,23 @@ export async function ensureCasePersonas(
     }
   }
 
-  // Attempt to apply a species-specialized nurse ONLY when veterinary-nurse is selected for this case.
+  // Apply a species-specialized nurse ONLY when veterinary-nurse is selected for this case.
+  // Never leave a generic/unspecialized nurse behind if no species nurse exists.
   if (allowedRoles.has("veterinary-nurse")) {
     try {
-      const resolvedSpeciesKey =
-        normalizeSpeciesKey(typeof caseBody?.["species"] === "string" ? caseBody["species"] : null) ??
-        normalizeSpeciesKey(typeof caseBody?.["category"] === "string" ? caseBody["category"] : null) ??
-        normalizeSpeciesKey(typeof caseBody?.["title"] === "string" ? caseBody["title"] : null) ??
-        normalizeSpeciesKey(typeof caseBody?.["description"] === "string" ? caseBody["description"] : null);
-      if (resolvedSpeciesKey) {
-        await applySpecializedNurse(supabase, caseId, resolvedSpeciesKey, { force: true });
+      const resolvedSpeciesKey = resolveCaseSpeciesKey(caseBody);
+      const applied = resolvedSpeciesKey
+        ? await applySpecializedNurse(supabase, caseId, resolvedSpeciesKey, { force: true })
+        : false;
+      if (!applied) {
+        console.warn(
+          `[ensureCasePersonas] No species-specialized nurse available for case "${caseId}" (species="${resolvedSpeciesKey ?? "unspecified"}") — removing any unspecialized nurse row.`,
+        );
+        await supabase
+          .from("case_personas")
+          .delete()
+          .eq("case_id", caseId)
+          .eq("role_key", "veterinary-nurse");
       }
     } catch (e) {
       console.warn("Failed to apply specialized nurse", e);

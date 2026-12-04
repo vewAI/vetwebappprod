@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { refreshSpecializedNurseCases } from "../nurseSpecializationService";
+import {
+  refreshSpecializedNurseCases,
+  validateSpeciesNurseForCase,
+} from "../nurseSpecializationService";
 
 describe("refreshSpecializedNurseCases", () => {
   it("copies saved ranges and bundles to system-assigned case nurses", async () => {
@@ -51,5 +54,75 @@ describe("refreshSpecializedNurseCases", () => {
     expect(updated.customNote).toBe("keep");
     expect(updated.nurseSpecialization.labReferenceRanges).toEqual({ PCV: "saved PCV range" });
     expect(updated.nurseSpecialization.bundledTests).toEqual({ haematology: ["PCV"] });
+  });
+});
+
+describe("validateSpeciesNurseForCase", () => {
+  it("rejects cases with no resolvable species", async () => {
+    const mockSb = { from: vi.fn() } as unknown as SupabaseClient;
+    const res = await validateSpeciesNurseForCase(mockSb, {
+      title: "Mystery clinical case",
+      category: "Internal Medicine",
+    });
+    expect(res.valid).toBe(false);
+    if (!res.valid) {
+      expect(res.error).toContain("A case species is required");
+    }
+  });
+
+  it("rejects species that have no configured specialized nurse", async () => {
+    const mockSb = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            limit: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as SupabaseClient;
+
+    const res = await validateSpeciesNurseForCase(mockSb, { species: "Camelid" });
+    expect(res.valid).toBe(false);
+    if (!res.valid) {
+      expect(res.error).toContain('No species-specialized nurse is configured for "Camelid"');
+    }
+  });
+
+  it("accepts a case whose species has a configured specialized nurse", async () => {
+    const mockSb = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            limit: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: "eq-1",
+                  species_key: "equine",
+                  display_name: "Sarah Mitchell",
+                  behavior_prompt: "Equine nurse",
+                  skills: [],
+                  lab_reference_ranges: { PCV: "32-53%" },
+                  vital_reference_ranges: { HR: "28-44 bpm" },
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as SupabaseClient;
+
+    const res = await validateSpeciesNurseForCase(mockSb, {
+      species: "",
+      category: "Internal Medicine",
+      title: "Coughing Warmblood Horse",
+    });
+    expect(res.valid).toBe(true);
+    if (res.valid) {
+      expect(res.speciesKey).toBe("equine");
+      expect(res.nurse.displayName).toBe("Sarah Mitchell");
+    }
   });
 });

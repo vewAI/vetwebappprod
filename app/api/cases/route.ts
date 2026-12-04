@@ -5,7 +5,10 @@ import {
   ensureCasePersonas,
   type CustomCasePersonaInput,
 } from "@/features/personas/services/casePersonaPersistence";
-import { applySpecializedNurse } from "@/features/personas/services/nurseSpecializationService";
+import {
+  applySpecializedNurse,
+  validateSpeciesNurseForCase,
+} from "@/features/personas/services/nurseSpecializationService";
 import { scheduleCasePersonaPortraitGeneration } from "@/features/personas/services/personaImageService";
 import { scheduleCaseImageGeneration } from "@/features/cases/services/caseImageService";
 import { normalizeCaseMedia, type CaseMediaItem } from "@/features/cases/models/caseMedia";
@@ -303,6 +306,16 @@ export async function POST(req: Request) {
       body["settings"] = currentSettings;
     }
 
+    // Enforce species-specialized nurse invariant: a nurse without a matching species specialization
+    // and reference ranges must never be assigned to a case.
+    const postIncludesNurse = !selectedRoles || selectedRoles.includes("veterinary-nurse");
+    if (postIncludesNurse) {
+      const nurseCheck = await validateSpeciesNurseForCase(supabase, body);
+      if (!nurseCheck.valid) {
+        return NextResponse.json({ error: nurseCheck.error }, { status: 400 });
+      }
+    }
+
     // Validate required fields (customize as needed)
     // If no id provided, generate one from title or uuid so the UI doesn't have to supply it.
     if (!body["title"] || String(body["title"]).trim() === "") {
@@ -583,6 +596,15 @@ export async function PUT(req: Request) {
 
     body = normalizeCaseBody(body);
     delete body.created_at;
+
+    // Enforce species-specialized nurse invariant when updating a case with Veterinary Nurse selected
+    const putIncludesNurse = Boolean(selectedRoles && selectedRoles.includes("veterinary-nurse"));
+    if (putIncludesNurse) {
+      const nurseCheck = await validateSpeciesNurseForCase(auth.adminSupabase ?? supabase, body);
+      if (!nurseCheck.valid) {
+        return NextResponse.json({ error: nurseCheck.error }, { status: 400 });
+      }
+    }
 
     // Mirror selected_persona_roles into settings when updated during edit
     if (selectedRoles && selectedRoles.length > 0) {

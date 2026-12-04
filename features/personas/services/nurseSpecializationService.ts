@@ -39,20 +39,60 @@ export async function getNurseForSpecies(supabase: SupabaseClient, species?: str
   return mapped;
 }
 
+export function resolveCaseSpeciesKey(caseBody: Record<string, unknown> | null | undefined): string | null {
+  if (!caseBody) return null;
+  return (
+    normalizeSpeciesKey(typeof caseBody["species"] === "string" ? caseBody["species"] : null) ??
+    normalizeSpeciesKey(typeof caseBody["category"] === "string" ? caseBody["category"] : null) ??
+    normalizeSpeciesKey(typeof caseBody["title"] === "string" ? caseBody["title"] : null) ??
+    normalizeSpeciesKey(typeof caseBody["description"] === "string" ? caseBody["description"] : null)
+  );
+}
+
+/**
+ * Validates that a case selecting `veterinary-nurse` has a resolvable species
+ * AND a configured species-specialized nurse with reference ranges.
+ * A nurse without a matching species specialization must never be used.
+ */
+export async function validateSpeciesNurseForCase(
+  supabase: SupabaseClient,
+  caseBody: Record<string, unknown>,
+): Promise<{ valid: true; speciesKey: string; nurse: NurseSpecialization } | { valid: false; error: string }> {
+  const speciesKey = resolveCaseSpeciesKey(caseBody);
+  if (!speciesKey) {
+    return {
+      valid: false,
+      error:
+        "A case species is required when a Veterinary Nurse is selected, so the correct species-specialized nurse and reference ranges are used.",
+    };
+  }
+
+  const nurse = await getNurseForSpecies(supabase, speciesKey);
+  if (!nurse) {
+    const label = speciesKey.charAt(0).toUpperCase() + speciesKey.slice(1);
+    return {
+      valid: false,
+      error: `No species-specialized nurse is configured for "${label}". A nurse without a specified species cannot be used — add one under Admin → Personas → Nurses or uncheck Veterinary Nurse.`,
+    };
+  }
+
+  return { valid: true, speciesKey, nurse };
+}
+
 /**
  * Applies a specialized nurse to a case by upserting a `case_personas` row
- * for role_key = 'veterinary-nurse'. Respects manually edited personas
- * (does not overwrite rows where generated_by === 'manual').
+ * for role_key = 'veterinary-nurse'. Returns true if applied/matched, false if
+ * no matching species-specialized nurse exists.
  */
 export async function applySpecializedNurse(
   supabase: SupabaseClient,
   caseId: string,
   species?: string | null,
   options?: { force?: boolean },
-): Promise<void> {
-  if (!caseId) return;
+): Promise<boolean> {
+  if (!caseId) return false;
   const nurse = await getNurseForSpecies(supabase, species ?? null);
-  if (!nurse) return;
+  if (!nurse) return false;
 
   // Check existing persona for the case
   const { data: existing, error: fetchError } = await supabase
@@ -91,7 +131,7 @@ export async function applySpecializedNurse(
     existing.display_name !== "Martin Lambert" &&
     matchesTargetSpecies
   ) {
-    return;
+    return true;
   }
 
   // Check if owner persona exists on this case and avoid duplicate voices
@@ -152,7 +192,9 @@ export async function applySpecializedNurse(
 
   if (upsertError) {
     console.error("Failed to upsert specialized nurse persona", upsertError);
+    return false;
   }
+  return true;
 }
 
 /** Refresh clinical knowledge in automatically assigned case nurses after an admin save. */

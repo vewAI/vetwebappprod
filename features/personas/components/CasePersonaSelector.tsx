@@ -327,20 +327,44 @@ export function CasePersonaSelector({
             <div>
               <div className="flex items-center gap-2 mb-3">
                 <h3 className="font-medium text-lg">Veterinary Nurse</h3>
-                <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
-                  {`Auto-assigned (${species || "Equine"})`}
+                <span
+                  className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                    nurseSpecialization
+                      ? "bg-blue-100 text-blue-700"
+                      : "bg-destructive/15 text-destructive"
+                  }`}
+                >
+                  {nurseSpecialization
+                    ? `Species Specialist (${species || String(nurseSpecialization.speciesKey ?? "Equine")})`
+                    : `No nurse configured for ${species || "unspecified species"}`}
                 </span>
               </div>
-              <PersonaEditor
-                role="nurse"
-                caseId={caseId}
-                value={nurseConfig}
-                onChange={onNurseChange}
-                readOnly={true}
-                specializationData={nurseSpecialization}
-                takenVoiceIds={getTakenVoicesExcluding("veterinary-nurse")}
-                otherPersonaRoleName="another selected persona"
-              />
+              {nurseSpecialization ? (
+                <PersonaEditor
+                  role="nurse"
+                  caseId={caseId}
+                  value={nurseConfig}
+                  onChange={onNurseChange}
+                  readOnly={true}
+                  specializationData={nurseSpecialization}
+                  takenVoiceIds={getTakenVoicesExcluding("veterinary-nurse")}
+                  otherPersonaRoleName="another selected persona"
+                />
+              ) : (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive space-y-1.5">
+                  <div className="font-semibold flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    Species-Specialized Nurse Required
+                  </div>
+                  <p className="text-xs leading-relaxed">
+                    No species-specialized nurse is configured for{" "}
+                    <strong>{species || "this case's species"}</strong>. Because veterinary nurses provide
+                    species-specific vital and laboratory reference ranges, an unspecialized nurse cannot be used.
+                    Select a supported species, configure a nurse under{" "}
+                    <strong>Admin → Personas → Nurses</strong>, or uncheck Veterinary Nurse.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
