@@ -7,6 +7,7 @@ import {
   resolveStageDataPermissions,
   type StageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
+import { isPlaceholderCaseFieldValue } from "@/features/cases/services/caseFieldExtractor";
 
 type PersonaRow = {
   displayName?: string;
@@ -341,11 +342,11 @@ function buildClinicalDataSection(
     sections.push(`\nCase Details (fallback when specific findings are unavailable):\n${caseItem.details}`);
   }
 
-  if (caseItem.physicalExamFindings) {
+  if (caseItem.physicalExamFindings && !isPlaceholderCaseFieldValue(caseItem.physicalExamFindings)) {
     sections.push(`\nPhysical Examination Findings:\n${formatPhysicalExamFindingsForClinicalData(caseItem.physicalExamFindings)}`);
   }
 
-  if (caseItem.diagnosticFindings && allowDiagnostics) {
+  if (caseItem.diagnosticFindings && !isPlaceholderCaseFieldValue(caseItem.diagnosticFindings) && allowDiagnostics) {
     sections.push(`\nDiagnostic/Lab Results:\n${caseItem.diagnosticFindings}`);
   }
 

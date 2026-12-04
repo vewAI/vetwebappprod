@@ -7,9 +7,14 @@ import {
 export type CaseRow = Record<string, unknown>;
 
 export const CASE_AUTOMATION_FIELDS = [
+  "description",
   "details",
   "physical_exam_findings",
   "diagnostic_findings",
+  "learning_objectives",
+  "veterinarian_instructions",
+  "nurse_instructions",
+  "lab_technician_instructions",
   "owner_background",
   "history_feedback",
   "owner_follow_up",

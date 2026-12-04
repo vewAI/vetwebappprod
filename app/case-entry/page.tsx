@@ -882,7 +882,6 @@ Remain collaborative, use everyday language, and avoid offering your own medical
 
       const includesOwner = selectedPersonaRoles.includes("owner");
 
-      ensure("diagnostic_findings", diagnostic_findings_template);
       if (includesOwner) {
         ensure("owner_background", owner_background_template);
         ensure("owner_follow_up", owner_follow_up_template);

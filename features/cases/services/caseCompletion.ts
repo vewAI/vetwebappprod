@@ -173,8 +173,14 @@ export function applyCaseDefaults(
   }
 
   ensureField(body, "difficulty", difficulty_template);
-  ensureField(body, "physical_exam_findings", physical_exam_findings_template);
-  ensureField(body, "diagnostic_findings", diagnostic_findings_template);
+  // Leave physical_exam_findings and diagnostic_findings empty if not provided so
+  // instruction placeholder sentences are never saved as fake clinical data.
+  if (body["physical_exam_findings"] === undefined) {
+    body["physical_exam_findings"] = "";
+  }
+  if (body["diagnostic_findings"] === undefined) {
+    body["diagnostic_findings"] = "";
+  }
   if (!omitOwnerDefaults) {
     ensureField(body, "owner_background", owner_background_template);
     ensureField(body, "owner_follow_up", owner_follow_up_template);

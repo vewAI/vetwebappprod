@@ -774,17 +774,20 @@ export default function CaseViewerClient() {
     }));
 
     try {
+      const currentDetails = formatValue(formState["details"]).trim();
       const response = await axios.post(
         "/api/cases/auto-field",
         {
           caseId,
           field,
+          ...(currentDetails ? { sourceText: currentDetails } : {}),
+          selectedRoles: selectedPersonaRoles,
         },
         {
           headers: authHeaders,
         },
       );
-      const data = response.data as { content?: string };
+      const data = response.data as { content?: string; sourceOrigin?: string };
       const content = typeof data.content === "string" ? data.content : "";
 
       let updatedSnapshot: CaseRecord | null = null;
@@ -802,7 +805,9 @@ export default function CaseViewerClient() {
       }
       updateAutomationStatus(field, () => ({
         loading: false,
-        message: "Auto-generated",
+        message: data.sourceOrigin
+          ? `Extracted from ${data.sourceOrigin} — click Save to keep`
+          : "Auto-generated — click Save to keep",
         error: null,
       }));
       clearAutomationMessageLater(field);
