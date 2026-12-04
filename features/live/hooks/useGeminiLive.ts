@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, useCallback, useEffect } from "react";
-import { GeminiLiveService } from "../services/geminiLiveService";
+import { GeminiLiveService, getSilenceDurationForRole } from "../services/geminiLiveService";
 import type { Message } from "@/features/chat/models/chat";
 import type {
   LiveSessionStatus,
@@ -22,6 +22,8 @@ export type UseGeminiLiveResult = {
   connect: (token: string, persona: PersonaInstruction) => Promise<void>;
   disconnect: () => void;
   sendAudio: (chunk: ArrayBuffer) => void;
+  sendAudioStreamEnd: () => void;
+  setMicInputEnabled: (enabled: boolean) => void;
   sendText: (text: string) => void;
   switchPersona: (persona: PersonaInstruction, conversationContext?: string) => void;
   sendContext: (context: string) => void;
@@ -56,6 +58,7 @@ export function useGeminiLive(
     completionTokens: 0,
     totalTokens: 0,
   });
+  const micInputEnabledRef = useRef(true);
 
   // Synchronous mirror of `messages` so event handlers (which run outside
   // React's render cycle) can build on the latest transcript.
@@ -273,10 +276,11 @@ export function useGeminiLive(
             break;
           }
           case "inputTranscription": {
-            // ECHO GUARD: while the persona is generating or playing audio,
-            // an open mic hears the model's own voice — those transcriptions
-            // are NOT the user speaking. Drop them entirely.
-            if (isSpeakingRef.current || modelAudioActiveRef.current) {
+            // MIC-OFF & ECHO GUARD: drop voice transcriptions completely while
+            // the user has switched the microphone off (typed messages go through
+            // sendText directly, never inputTranscription) OR while the persona's
+            // audio is playing locally so TTS echo is never treated as user speech.
+            if (!micInputEnabledRef.current || isSpeakingRef.current || modelAudioActiveRef.current) {
               pendingInputRef.current = null;
               setPendingInput(null);
               break;
@@ -464,7 +468,9 @@ export function useGeminiLive(
       resetPendingAssistant();
 
       try {
-        await serviceRef.current.connect(token, persona.systemInstruction, persona.voiceName);
+        await serviceRef.current.connect(token, persona.systemInstruction, persona.voiceName, {
+          silenceDurationMs: getSilenceDurationForRole(persona.roleKey),
+        });
       } catch (err) {
         setError(err instanceof Error ? err.message : "Connection failed");
         setStatus("error");
@@ -483,7 +489,22 @@ export function useGeminiLive(
   }, [resetPendingAssistant]);
 
   const sendAudio = useCallback((chunk: ArrayBuffer) => {
+    if (!micInputEnabledRef.current) return;
     serviceRef.current?.sendAudio(chunk);
+  }, []);
+
+  const sendAudioStreamEnd = useCallback(() => {
+    pendingInputRef.current = null;
+    setPendingInput(null);
+    serviceRef.current?.sendAudioStreamEnd();
+  }, []);
+
+  const setMicInputEnabled = useCallback((enabled: boolean) => {
+    micInputEnabledRef.current = enabled;
+    if (!enabled) {
+      pendingInputRef.current = null;
+      setPendingInput(null);
+    }
   }, []);
 
   const sendText = useCallback(
@@ -507,9 +528,11 @@ export function useGeminiLive(
       const prev = personaRef.current;
       personaRef.current = persona;
 
-      // P4.3: If voice changed, need to reconnect; otherwise just update
-      // instruction inline — no disconnect, audio continues uninterrupted.
-      if (prev?.voiceName !== persona.voiceName && tokenRef.current) {
+      // P4.3: Reconnect when voice OR VAD silence window changes (e.g. Tutor uses
+      // a longer thinking-pause window than Nurse/Owner); otherwise update inline.
+      const silenceChanged =
+        getSilenceDurationForRole(prev?.roleKey) !== getSilenceDurationForRole(persona.roleKey);
+      if ((prev?.voiceName !== persona.voiceName || silenceChanged) && tokenRef.current) {
         connect(tokenRef.current, persona)
           .then(() => {
             if (conversationContext) {
@@ -580,6 +603,8 @@ export function useGeminiLive(
     connect,
     disconnect,
     sendAudio,
+    sendAudioStreamEnd,
+    setMicInputEnabled,
     sendText,
     switchPersona,
     sendContext,

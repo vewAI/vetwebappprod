@@ -5,6 +5,29 @@ export type LiveServiceCallbacks = {
   onEvent: (event: LiveEvent) => void;
 };
 
+export type LiveConnectOptions = {
+  /** Required silence (ms) before server VAD ends the student's turn. */
+  silenceDurationMs?: number;
+};
+
+/**
+ * Veterinary students pause mid-sentence while thinking through clinical
+ * reasoning or recalling multi-word exam/diagnostic names. Use low end-of-speech
+ * sensitivity and generous trailing silence windows so personas wait for a
+ * complete thought instead of jumping in on brief hesitations.
+ */
+export const TUTOR_SILENCE_DURATION_MS = 2800;
+export const DEFAULT_LIVE_SILENCE_DURATION_MS = 1800;
+export const LIVE_PREFIX_PADDING_MS = 160;
+
+export function getSilenceDurationForRole(roleKey?: string | null): number {
+  const norm = String(roleKey ?? "").trim().toLowerCase();
+  if (norm === "veterinarian" || norm.startsWith("veterinarian-")) {
+    return TUTOR_SILENCE_DURATION_MS;
+  }
+  return DEFAULT_LIVE_SILENCE_DURATION_MS;
+}
+
 // The input transcriber occasionally emits the student's speech in a foreign
 // script (Hangul, Cyrillic...). Nudge it at the source to stay Latin-only.
 const TRANSCRIPTION_SCRIPT_GUARD = `\n\nTRANSCRIPTION RULE (STRICT): The student speaks English in a veterinary clinical consultation (occasionally using Spanish words only when clearly speaking Spanish). When transcribing the student's speech, ALWAYS write it in English using the Latin alphabet unless the student is unambiguously speaking another language. Prefer accurate English veterinary/medical clinical terms (for example: "sinus percussion", "rebreathing bag test", "tracheal auscultation", "bronchoalveolar lavage") over phonetically similar foreign phrases. NEVER use non-Latin scripts (Hangul, Kana, Kanji, Cyrillic, Arabic, Hebrew, Devanagari, etc.). NEVER translate what the student said into another language.`;
@@ -18,15 +41,26 @@ export class GeminiLiveService {
     this.callbacks = callbacks;
   }
 
-  async connect(token: string, systemInstruction: string, voiceName?: string): Promise<void> {
+  async connect(
+    token: string,
+    systemInstruction: string,
+    voiceName?: string,
+    options?: LiveConnectOptions,
+  ): Promise<void> {
     this.isIntentionalReconnect = true;
     this.disconnect();
     this.isIntentionalReconnect = false;
 
-    console.log("[Live] Connecting via @google/genai SDK...");
+    const silenceDurationMs =
+      typeof options?.silenceDurationMs === "number" && options.silenceDurationMs > 0
+        ? Math.round(options.silenceDurationMs)
+        : DEFAULT_LIVE_SILENCE_DURATION_MS;
+
+    console.log(`[Live] Connecting via @google/genai SDK (silenceDurationMs=${silenceDurationMs})...`);
 
     try {
-      const { GoogleGenAI, Modality } = await import("@google/genai/web");
+      const genaiModule = await import("@google/genai/web");
+      const { GoogleGenAI, Modality, EndSensitivity } = genaiModule;
 
       const ai = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: "v1alpha" } });
 
@@ -39,6 +73,15 @@ export class GeminiLiveService {
               prebuiltVoiceConfig: {
                 voiceName: voiceName ?? "Aoede",
               },
+            },
+          },
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              disabled: false,
+              endOfSpeechSensitivity:
+                EndSensitivity?.END_SENSITIVITY_LOW ?? ("END_SENSITIVITY_LOW" as any),
+              prefixPaddingMs: LIVE_PREFIX_PADDING_MS,
+              silenceDurationMs,
             },
           },
           systemInstruction:
@@ -183,6 +226,21 @@ export class GeminiLiveService {
         mimeType: "audio/pcm;rate=16000",
       },
     });
+  }
+
+  /**
+   * Explicitly signals to Gemini Live that the microphone stream closed
+   * (e.g. user clicked mic off or paused the session).
+   */
+  sendAudioStreamEnd(): void {
+    if (!this.session) return;
+    try {
+      this.session.sendRealtimeInput({
+        audioStreamEnd: true,
+      });
+    } catch {
+      // Ignore if socket is already closing
+    }
   }
 
   sendText(text: string): void {

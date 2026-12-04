@@ -29,10 +29,51 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
 
   const streamRef = useRef<MediaStream | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
-  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const workletNodeRef = useRef<{ disconnect: () => void; port?: { onmessage: ((e: MessageEvent) => void) | null } } | null>(null);
   const handlerRef = useRef<((chunk: ArrayBuffer) => void) | null>(null);
   const workletLoadedRef = useRef(false);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  // Monotonic sequence token invalidates any in-flight async getUserMedia/addModule
+  // call if stop() or a newer start() happens before setup resolves, preventing
+  // orphaned MediaStreams that keep streaming audio after the mic is turned off.
+  const startSeqRef = useRef(0);
+  const isActiveRef = useRef(false);
+
+  const teardownActiveNodes = useCallback(() => {
+    if (workletNodeRef.current) {
+      try {
+        if (workletNodeRef.current.port) {
+          workletNodeRef.current.port.onmessage = null;
+        }
+        workletNodeRef.current.disconnect();
+      } catch {}
+      workletNodeRef.current = null;
+    }
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.disconnect();
+      } catch {}
+      sourceNodeRef.current = null;
+    }
+    if (analyserRef.current) {
+      try {
+        analyserRef.current.disconnect();
+      } catch {}
+      analyserRef.current = null;
+    }
+    if (contextRef.current) {
+      contextRef.current.close().catch(() => {});
+      contextRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => {
+        t.enabled = false;
+        t.stop();
+      });
+      streamRef.current = null;
+    }
+  }, []);
 
   // F5.3: RMS level of the live mic input, for the real-amplitude waveform.
   const getMicLevel = useCallback((): number => {
@@ -49,26 +90,11 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
   }, []);
 
   const stop = useCallback(() => {
-    if (workletNodeRef.current) {
-      workletNodeRef.current.disconnect();
-      workletNodeRef.current = null;
-    }
-    if (analyserRef.current) {
-      try {
-        analyserRef.current.disconnect();
-      } catch {}
-      analyserRef.current = null;
-    }
-    if (contextRef.current) {
-      contextRef.current.close().catch(() => {});
-      contextRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
+    startSeqRef.current += 1;
+    isActiveRef.current = false;
+    teardownActiveNodes();
     setIsRecording(false);
-  }, []);
+  }, [teardownActiveNodes]);
 
   /**
    * Fallback capture path used when AudioWorklet is unavailable.
@@ -76,17 +102,25 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
    * refactor: a 16 kHz AudioContext (or native rate + JS resampling if
    * the browser rejects 16 kHz), converting Float32 to Int16 PCM.
    */
-  const startWithScriptProcessor = useCallback(async () => {
+  const startWithScriptProcessor = useCallback(async (seq: number) => {
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
+      if (seq !== startSeqRef.current) {
+        stream.getTracks().forEach((t) => {
+          t.enabled = false;
+          t.stop();
+        });
+        return;
+      }
       streamRef.current = stream;
       setHasPermission(true);
       setError(null);
 
       // Prefer a 16 kHz context so chunks can be sent to Gemini as-is.
-      let ctx: AudioContext;
       try {
         ctx = new AudioContext({ sampleRate: targetSampleRate });
       } catch {
@@ -99,6 +133,7 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
       }
 
       const source = ctx.createMediaStreamSource(stream);
+      sourceNodeRef.current = source;
       const processor = ctx.createScriptProcessor(4096, 1, 1);
       const resampler =
         Math.abs(ctx.sampleRate - targetSampleRate) > 1
@@ -106,6 +141,7 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
           : null;
 
       processor.onaudioprocess = (e) => {
+        if (!isActiveRef.current || seq !== startSeqRef.current) return;
         const float32 = e.inputBuffer.getChannelData(0);
         const int16 = resampler ? resampler.process(float32) : float32ToS16(float32);
         if (handlerRef.current) {
@@ -122,23 +158,41 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
       source.connect(analyser);
       analyserRef.current = analyser;
 
-      (workletNodeRef as unknown as { current: { disconnect: () => void } | null }).current = {
+      workletNodeRef.current = {
         disconnect: () => {
+          processor.onaudioprocess = null;
           processor.disconnect();
         },
       };
 
+      isActiveRef.current = true;
       setIsRecording(true);
     } catch (err: unknown) {
+      if (seq !== startSeqRef.current) {
+        stream?.getTracks().forEach((t) => t.stop());
+        ctx?.close().catch(() => {});
+        return;
+      }
+      teardownActiveNodes();
+      isActiveRef.current = false;
+      setIsRecording(false);
       const msg = err instanceof Error ? err.message : "Microphone access denied";
       setError(msg);
       setHasPermission(false);
     }
-  }, [targetSampleRate]);
+  }, [targetSampleRate, teardownActiveNodes]);
 
   const start = useCallback(async () => {
+    // Always tear down any existing capture before opening a new one so
+    // back-to-back calls (e.g. connect + reconnect) never orphan a live stream.
+    const seq = ++startSeqRef.current;
+    isActiveRef.current = false;
+    teardownActiveNodes();
+
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -146,11 +200,19 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
         },
       });
 
+      if (seq !== startSeqRef.current) {
+        stream.getTracks().forEach((t) => {
+          t.enabled = false;
+          t.stop();
+        });
+        return;
+      }
+
       streamRef.current = stream;
       setHasPermission(true);
       setError(null);
 
-      const ctx = new AudioContext();
+      ctx = new AudioContext();
       contextRef.current = ctx;
       // Safari starts contexts suspended; make sure the graph actually renders.
       if (ctx.state === "suspended") {
@@ -163,13 +225,26 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
       // flag made every subsequent start fail with InvalidStateError and
       // fall back to the deprecated ScriptProcessor.
       await ctx.audioWorklet.addModule("/mic-processor.js");
+
+      if (seq !== startSeqRef.current) {
+        teardownActiveNodes();
+        stream.getTracks().forEach((t) => {
+          t.enabled = false;
+          t.stop();
+        });
+        ctx.close().catch(() => {});
+        return;
+      }
+
       workletLoadedRef.current = true;
 
       const source = ctx.createMediaStreamSource(stream);
+      sourceNodeRef.current = source;
       const workletNode = new AudioWorkletNode(ctx, "mic-processor");
       workletNodeRef.current = workletNode;
 
       workletNode.port.onmessage = (e: MessageEvent) => {
+        if (!isActiveRef.current || seq !== startSeqRef.current) return;
         if (handlerRef.current && e.data instanceof ArrayBuffer) {
           handlerRef.current(e.data);
         }
@@ -183,10 +258,19 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
       source.connect(analyser);
       analyserRef.current = analyser;
 
+      isActiveRef.current = true;
       setIsRecording(true);
     } catch (err: unknown) {
+      if (seq !== startSeqRef.current) {
+        stream?.getTracks().forEach((t) => t.stop());
+        ctx?.close().catch(() => {});
+        return;
+      }
+
       // getUserMedia failed (permission denied / no device) — surface the error.
       if (!streamRef.current) {
+        isActiveRef.current = false;
+        setIsRecording(false);
         const msg = err instanceof Error ? err.message : "Microphone access denied";
         setError(msg);
         setHasPermission(false);
@@ -195,12 +279,12 @@ export function useMicrophone(targetSampleRate = 16000): UseMicrophoneResult {
 
       // Worklet setup failed for any reason (asset missing, module parse
       // error, unsupported browser, ...). Tear down the failed attempt so
-      // the mic is released, then retry with ScriptProcessor.
+      // the mic is released, then retry with ScriptProcessor under the same token.
       console.warn("[Mic] AudioWorklet unavailable, falling back to ScriptProcessor:", err);
-      stop();
-      await startWithScriptProcessor();
+      teardownActiveNodes();
+      await startWithScriptProcessor(seq);
     }
-  }, [startWithScriptProcessor, stop]);
+  }, [startWithScriptProcessor, teardownActiveNodes]);
 
   const toggle = useCallback(async () => {
     if (isRecording) {

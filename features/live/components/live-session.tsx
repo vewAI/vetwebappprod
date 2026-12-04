@@ -535,10 +535,18 @@ export function LiveSession({
 
   const canAdvanceEval = stageEval?.status === "ready" || progress.canAdvance || stageOriented;
 
-  // Wire mic audio to live session
+  // Synchronous mirror of whether the student explicitly wants the mic open.
+  // Prevents auto-reconnect, initial connect, stage advance, or lingering audio
+  // frames from ever sending voice audio once the microphone is turned off.
+  const micEnabledRef = useRef(true);
+
+  // Wire mic audio to live session (hard-gated against paused / text / mic-off states)
   useEffect(() => {
     let chunkCount = 0;
     mic.onAudioData?.((chunk) => {
+      if (isPausedRef.current || isTextModeRef.current || !micEnabledRef.current) {
+        return;
+      }
       chunkCount++;
       if (chunkCount <= 3) {
         console.log("[Session] Mic chunk sent:", chunk.byteLength, "bytes (#" + chunkCount + ")");
@@ -593,7 +601,10 @@ export function LiveSession({
     retryCountRef.current = 0;
     setInitError(null);
     setShowAdvanceConfirm(false);
+    micEnabledRef.current = false;
+    live.setMicInputEnabled(false);
     mic.stop();
+    live.sendAudioStreamEnd();
     player.stop();
     live.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -640,8 +651,11 @@ export function LiveSession({
         // owner answer the HANDOFF goodbye instead of the first-contact greeting).
         switchedPersonaRoleRef.current = `${persona.roleKey}:${progress.currentStageIndex}`;
 
-        if (!isPausedRef.current) {
+        if (!isPausedRef.current && !isTextModeRef.current && micEnabledRef.current) {
+          live.setMicInputEnabled(true);
           await mic.start();
+        } else {
+          live.setMicInputEnabled(false);
         }
 
         // F2.1: If this is a resumed session, replay the persisted transcript
@@ -728,8 +742,11 @@ export function LiveSession({
         console.log("[Session] Reconnected with persona:", persona.displayName);
         await live.connect(token, persona);
         switchedPersonaRoleRef.current = `${persona.roleKey}:${progress.currentStageIndex}`;
-        if (!isPausedRef.current) {
+        if (!isPausedRef.current && !isTextModeRef.current && micEnabledRef.current) {
+          live.setMicInputEnabled(true);
           await mic.start();
+        } else {
+          live.setMicInputEnabled(false);
         }
         // F2.1: Restore continuity after an unexpected disconnect by replaying
         // the conversation so far; skip the greeting trigger (the session is
@@ -921,26 +938,41 @@ export function LiveSession({
     setIsTextMode(v);
   }, []);
   const startMicIfInteractive = useCallback(async () => {
-    if (isPausedRef.current || isTextModeRef.current) return;
+    if (isPausedRef.current || isTextModeRef.current || !micEnabledRef.current) return;
+    live.setMicInputEnabled(true);
     await mic.start();
-  }, [mic]);
+  }, [live, mic]);
+
+  const stopMicExplicitly = useCallback(() => {
+    micEnabledRef.current = false;
+    live.setMicInputEnabled(false);
+    mic.stop();
+    live.sendAudioStreamEnd();
+  }, [live, mic]);
 
   const handleToggleMic = useCallback(async () => {
     if (isPaused) return; // paused: mic stays off
     if (isTextMode) {
+      micEnabledRef.current = true;
+      live.setMicInputEnabled(true);
       setTextMode(false);
       await mic.start();
       return;
     }
 
-    if (mic.isRecording) {
-      mic.stop();
-      setTextMode(true);
+    // If mic permission was denied / failed to start, allow retrying on tap.
+    if (!mic.isRecording && (mic.hasPermission === false || Boolean(mic.error))) {
+      micEnabledRef.current = true;
+      live.setMicInputEnabled(true);
+      await mic.start();
       return;
     }
 
-    await mic.start();
-  }, [isTextMode, mic, isPaused, setTextMode]);
+    // Otherwise stop immediately (also cancels any in-flight getUserMedia/addModule)
+    // and switch cleanly to text mode so nothing can keep listening.
+    stopMicExplicitly();
+    setTextMode(true);
+  }, [isTextMode, live, mic, isPaused, setTextMode, stopMicExplicitly]);
 
   // Ported from live: send typed messages through the live session.
   const handleSendText = useCallback(() => {
@@ -954,28 +986,38 @@ export function LiveSession({
 
   const handleConfirmAdvance = useCallback(() => {
     setShowAdvanceConfirm(false);
-    // Resume the session if it was paused.
+    // Resume the session if it was paused (preserving text/mic-off mode if active before pause).
     if (isPausedRef.current) {
       isPausedRef.current = false;
       setIsPaused(false);
-      player.setMuted(false);
-      void mic.start();
+      player.setMuted(isMuted);
+      if (wasInTextModeBeforePauseRef.current) {
+        micEnabledRef.current = false;
+        live.setMicInputEnabled(false);
+        setTextMode(true);
+      } else {
+        micEnabledRef.current = true;
+        void startMicIfInteractive();
+      }
     }
     // Advance FIRST — the case must never stall on a save error.
     const nextIndex = progress.currentStageIndex + 1;
     progress.advanceStage();
     void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
-  }, [progress, saveProgress, live.messages, player, mic]);
+  }, [progress, saveProgress, live, player, isMuted, setTextMode, startMicIfInteractive]);
 
   const handleContinueRecheck = useCallback(() => {
     if (!nextStage) return;
     isPausedRef.current = false;
     setIsPaused(false);
+    const shouldResumeMic = !isTextModeRef.current;
+    micEnabledRef.current = shouldResumeMic;
+    live.setMicInputEnabled(shouldResumeMic);
     player.setMuted(isMuted);
     const nextIndex = progress.currentStageIndex + 1;
     progress.advanceStage();
     void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
-  }, [nextStage, progress, saveProgress, live.messages, player, isMuted]);
+  }, [nextStage, progress, saveProgress, live, player, isMuted]);
 
   const handleCancelAdvance = useCallback(() => {
     setShowAdvanceConfirm(false);
@@ -994,11 +1036,18 @@ export function LiveSession({
       if (isPausedRef.current) {
         isPausedRef.current = false;
         setIsPaused(false);
-        void mic.start();
-        player.setMuted(false);
+        player.setMuted(isMuted);
+        if (wasInTextModeBeforePauseRef.current) {
+          micEnabledRef.current = false;
+          live.setMicInputEnabled(false);
+          setTextMode(true);
+        } else {
+          micEnabledRef.current = true;
+          void startMicIfInteractive();
+        }
       }
     }
-  }, [nextStage, progress, saveProgress, live.messages, mic, player]);
+  }, [nextStage, progress, saveProgress, live, player, isMuted, setTextMode, startMicIfInteractive]);
 
   // MANUAL-ONLY STAGE TRANSITIONS: NLP intent detection still runs for
   // orientation hints and logging, but no longer auto-advances.
@@ -1055,13 +1104,13 @@ export function LiveSession({
 
   const handleEndSession = useCallback(async () => {
     userInitiatedDisconnectRef.current = true;
+    stopMicExplicitly();
     const finalMessages = [...live.messages];
 
     if (finalMessages.length > 0) {
       await saveProgress(progress.currentStageIndex, finalMessages, timeSpentRef.current);
     }
 
-    mic.stop();
     live.disconnect();
 
     try {
@@ -1087,7 +1136,7 @@ export function LiveSession({
     }
 
     onSessionEnd?.(finalMessages);
-  }, [mic, live, attemptId, progress.currentStageIndex, saveProgress, onSessionEnd]);
+  }, [stopMicExplicitly, live, attemptId, progress.currentStageIndex, saveProgress, onSessionEnd]);
 
   const handleToggleMute = useCallback(() => {
     const next = !isMuted;
@@ -1110,22 +1159,26 @@ export function LiveSession({
     isPausedRef.current = next;
     setIsPaused(next);
     if (next) {
+      wasInTextModeBeforePauseRef.current = isTextModeRef.current;
       live.interrupt();
       player.stop();
       player.setMuted(true);
-      mic.stop();
-      wasInTextModeBeforePauseRef.current = isTextModeRef.current;
+      stopMicExplicitly();
       setIsTextMode(false);
       isTextModeRef.current = false;
     } else {
       player.setMuted(isMuted);
       if (wasInTextModeBeforePauseRef.current) {
+        micEnabledRef.current = false;
+        live.setMicInputEnabled(false);
         setTextMode(true);
       } else {
+        micEnabledRef.current = true;
+        live.setMicInputEnabled(true);
         void mic.start();
       }
     }
-  }, [isPaused, isMuted, live, mic, player, setTextMode]);
+  }, [isPaused, isMuted, live, mic, player, setTextMode, stopMicExplicitly]);
 
   // P3.4: Stage advance with confirmation. In the LAST stage the button
   // finishes the case and opens the AI feedback instead.
@@ -1141,7 +1194,7 @@ export function LiveSession({
   const handleRestartCase = useCallback(async () => {
     setIsRestarting(true);
     userInitiatedDisconnectRef.current = true;
-    mic.stop();
+    stopMicExplicitly();
     live.disconnect();
     try {
       const accessToken = await getAccessToken().catch(() => null);
@@ -1162,7 +1215,7 @@ export function LiveSession({
       // reload regardless — worst case the same attempt resumes
     }
     window.location.reload();
-  }, [mic, live, attemptId]);
+  }, [stopMicExplicitly, live, attemptId]);
 
   // Timed stations: when the countdown reaches zero, show the confirmation
   // banner AND pause the session. The student must click a button to continue:

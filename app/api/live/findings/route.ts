@@ -223,6 +223,16 @@ import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaF
 import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 import { matchFindingsSemantically } from "@/features/live/services/liveFindingsMatcher";
+import {
+  resolveUnrecordedWithNormalSimulation,
+  type NurseReferenceProfile,
+} from "@/features/live/services/normalRangeSimulator";
+import {
+  getNurseForSpecies,
+  resolveCaseSpeciesKey,
+} from "@/features/personas/services/nurseSpecializationService";
+import { getDefaultNurseSpecialization } from "@/features/personas/data/defaultNurseSpecializations";
+import { extractSpecializationFromMetadata } from "@/features/personas/services/speciesKnowledgeFormatter";
 
 // Diagnostic/lab synonym groups — specific test modalities and panels.
 // Generic "labs" is intentionally excluded so asking "what labs do we have?"
@@ -1323,6 +1333,96 @@ const CANONICAL_DISPLAY_LABELS: Record<string, string> = {
   oral: "Oral examination",
 };
 
+const DIAG_DISPLAY_LABELS: Record<string, string> = {
+  xray: "Radiographs / X-ray",
+  ultrasound: "Ultrasound",
+  ecg: "ECG",
+  endoscopy: "Endoscopy",
+  baermann: "Baermann test",
+  fwec: "Faecal worm egg count (FWEC)",
+  tracheal_wash: "Tracheal wash",
+  bal: "Bronchoalveolar lavage (BAL)",
+  peritoneal_fluid: "Peritoneal fluid analysis",
+  pleural_fluid: "Pleural fluid analysis",
+  synovial_fluid: "Synovial fluid analysis",
+  csf: "Cerebrospinal fluid (CSF)",
+  cytology: "Fluid cytology",
+};
+
+async function loadNurseReferenceProfile(
+  db: unknown,
+  caseId: string,
+  speciesKey: string | null,
+): Promise<NurseReferenceProfile | null> {
+  const client = db as { from?: (table: string) => any } | null;
+
+  // 1. Prefer the case's own assigned veterinary-nurse persona snapshot if present
+  if (client && typeof client.from === "function") {
+    try {
+      const { data: personaRow } = await client
+        .from("case_personas")
+        .select("metadata")
+        .eq("case_id", caseId)
+        .eq("role_key", "veterinary-nurse")
+        .maybeSingle();
+      const spec = extractSpecializationFromMetadata(
+        (personaRow as { metadata?: Record<string, unknown> | null } | null)?.metadata,
+      );
+      const hasRanges = Boolean(
+        (spec?.vitalReferenceRanges && Object.keys(spec.vitalReferenceRanges).length > 0) ||
+          (spec?.labReferenceRanges && Object.keys(spec.labReferenceRanges).length > 0),
+      );
+      if (spec && hasRanges) {
+        return {
+          speciesKey: spec.speciesKey ?? speciesKey,
+          vitalReferenceRanges: spec.vitalReferenceRanges ?? null,
+          labReferenceRanges: spec.labReferenceRanges ?? null,
+          bundledTests: spec.bundledTests ?? null,
+        };
+      }
+    } catch {
+      // Non-blocking fallback when case_personas query isn't supported in minimal mocks
+    }
+
+    // 2. Live species specialization record (`nurse_specializations`, configured by admins)
+    if (speciesKey) {
+      try {
+        const nurse = await getNurseForSpecies(client as any, speciesKey);
+        const hasRanges = Boolean(
+          (nurse?.vitalReferenceRanges && Object.keys(nurse.vitalReferenceRanges).length > 0) ||
+            (nurse?.labReferenceRanges && Object.keys(nurse.labReferenceRanges).length > 0),
+        );
+        if (nurse && hasRanges) {
+          return {
+            speciesKey: nurse.speciesKey ?? speciesKey,
+            vitalReferenceRanges: nurse.vitalReferenceRanges ?? null,
+            labReferenceRanges: nurse.labReferenceRanges ?? null,
+            bundledTests: nurse.bundledTests ?? null,
+          };
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+  }
+
+  // 3. Canonical default species seed (e.g. equine Sarah Mitchell) when species is known
+  if (speciesKey) {
+    const seed = getDefaultNurseSpecialization(speciesKey);
+    if (seed) {
+      return {
+        speciesKey: seed.species_key,
+        vitalReferenceRanges: seed.vital_reference_ranges,
+        labReferenceRanges: seed.lab_reference_ranges,
+        bundledTests:
+          (seed.metadata?.bundled_tests as Record<string, string[]> | undefined) ?? null,
+      };
+    }
+  }
+
+  return null;
+}
+
 function stringifyCaseDetails(raw: unknown): string {
   if (typeof raw === "string") return raw.trim();
   if (raw && typeof raw === "object") {
@@ -1456,6 +1556,9 @@ export async function POST(request: Request) {
     let physText = isPlaceholderPhys ? "" : rawPhysText;
     let diagText = isPlaceholderDiag ? "" : rawDiagText;
 
+    const caseSpeciesKey = resolveCaseSpeciesKey(caseRow as Record<string, unknown>);
+    const nurseProfile = await loadNurseReferenceProfile(adminReadDb, caseId, caseSpeciesKey);
+
     const activeQuery = (userText || latestUserText).trim();
     const semanticQuery = (latestUserText || userText).trim();
 
@@ -1493,6 +1596,27 @@ export async function POST(request: Request) {
           source: it.source,
         }));
 
+        const fullPhysKeys = parseRequestedKeys(activeQuery).canonical;
+        const fullDiagKeys = Array.from(findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS));
+        const { simulatedItems, remainingNotRecorded } = resolveUnrecordedWithNormalSimulation({
+          caseId,
+          speciesKey: caseSpeciesKey,
+          nurse: nurseProfile,
+          userText: activeQuery,
+          existingItems: semanticItems,
+          unrecordedLabels: semantic.notRecorded,
+          requestedPhysKeys: fullPhysKeys,
+          requestedDiagKeys: fullDiagKeys,
+          isGeneralBloodwork: isGeneralBloodworkRequest(activeQuery),
+          physAllowed,
+          diagAllowed,
+        });
+
+        const combinedItems: FindingItem[] = [
+          ...semanticItems,
+          ...simulatedItems.map(({ key, label, value, source }) => ({ key, label, value, source })),
+        ];
+
         console.log(
           "[live/findings]",
           JSON.stringify({
@@ -1504,21 +1628,23 @@ export async function POST(request: Request) {
             isPlaceholderPhys,
             isPlaceholderDiag,
             detailsLength: detailsText.length,
-            revealed: semanticItems.length,
-            notRecorded: semantic.notRecorded,
+            revealed: combinedItems.length,
+            simulatedNormals: simulatedItems.length,
+            notRecorded: remainingNotRecorded,
           }),
         );
 
         return NextResponse.json({
-          items: semanticItems,
-          notRecorded: semantic.notRecorded,
+          items: combinedItems,
+          notRecorded: remainingNotRecorded,
           debug: {
             stageType: normalizeStageType(stageType),
-            physEntries: semanticItems.filter((i) => i.source === "physical").length,
+            physEntries: combinedItems.filter((i) => i.source === "physical").length,
             physAllowed,
             diagAllowed,
             matcher: "semantic",
             isPlaceholderPhys,
+            simulatedNormals: simulatedItems.length,
           },
         });
       }
@@ -1641,12 +1767,12 @@ export async function POST(request: Request) {
     // 2) Diagnostic/lab values: reveal ONLY the entries matching a test the
     //    student explicitly requested. Assistant-text reveal remains disabled.
     const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
+    const userDiagKeys = activeQuery ? findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS) : new Set<string>();
+    const isBloodwork = activeQuery ? isGeneralBloodworkRequest(activeQuery) : false;
 
     if (diagAllowed && diagEntries.length > 0 && activeQuery) {
       const isAll = isAllLabsRequest(activeQuery);
       const isAvail = isAvailabilityInquiry(activeQuery);
-      const isBloodwork = isGeneralBloodworkRequest(activeQuery);
-      const userDiagKeys = findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS);
 
       const shouldEvaluateUserRequest =
         isAll || isBloodwork || userDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
@@ -1673,6 +1799,48 @@ export async function POST(request: Request) {
       }
     }
 
+    // Track explicitly requested specialised diagnostics (e.g. radiographs, endoscopy, Baermann)
+    // that had no authored match so they surface cleanly under "Not recorded in case file".
+    if (diagAllowed && userDiagKeys.size > 0) {
+      for (const dk of userDiagKeys) {
+        const displayLabel = DIAG_DISPLAY_LABELS[dk];
+        if (!displayLabel) continue;
+        const alreadyMatched = items.some((it) => {
+          if (it.source !== "diagnostic") return false;
+          return findMatchingSynonymKeys(it.label, DIAG_SYNONYMS).has(dk);
+        });
+        if (!alreadyMatched) {
+          notRecorded.push(displayLabel);
+        }
+      }
+    }
+
+    // 3) Simulate deterministic normal-range values from the species nurse's reference
+    //    ranges ONLY for explicitly requested parameters absent from the case record.
+    const { simulatedItems, remainingNotRecorded } = resolveUnrecordedWithNormalSimulation({
+      caseId,
+      speciesKey: caseSpeciesKey,
+      nurse: nurseProfile,
+      userText: activeQuery,
+      existingItems: items,
+      unrecordedLabels: notRecorded,
+      requestedPhysKeys: Array.from(requestedCanonical),
+      requestedDiagKeys: Array.from(userDiagKeys),
+      isGeneralBloodwork: isBloodwork,
+      physAllowed,
+      diagAllowed,
+    });
+    for (const sim of simulatedItems) {
+      if (seen.has(sim.key)) continue;
+      seen.add(sim.key);
+      items.push({
+        key: sim.key,
+        label: sim.label,
+        value: sim.value,
+        source: sim.source,
+      });
+    }
+
     console.log("[live/findings]", { stageType: normalizeStageType(stageType), revealed: items.length });
     console.log(
       "[live/findings]",
@@ -1688,12 +1856,13 @@ export async function POST(request: Request) {
         isPlaceholderDiag,
         detailsLength: detailsText.length,
         revealed: items.length,
-        notRecorded,
+        simulatedNormals: simulatedItems.length,
+        notRecorded: remainingNotRecorded,
       })
     );
     return NextResponse.json({
       items,
-      notRecorded,
+      notRecorded: remainingNotRecorded,
       debug: {
         stageType: normalizeStageType(stageType),
         physEntries: physEntries.length,
@@ -1701,6 +1870,7 @@ export async function POST(request: Request) {
         diagAllowed,
         matcher: "deterministic",
         isPlaceholderPhys,
+        simulatedNormals: simulatedItems.length,
       },
     });
   } catch (err: unknown) {

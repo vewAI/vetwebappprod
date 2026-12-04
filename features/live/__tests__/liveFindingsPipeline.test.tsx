@@ -231,23 +231,27 @@ describe("Live Result Panel pipeline regression tests", () => {
       expect(rr?.value).toBe("16 breaths/min");
       expect(rr?.value).not.toContain("8-16");
 
-      expect(items).toHaveLength(4);
+      // 4 authored items (RR=16, resp ausc, tracheal ausc, rebreathing) +
+      // 1 explicitly requested unauthored physical exam (sinus percussion -> normal equine baseline!)
+      expect(items).toHaveLength(5);
       expect(items.some((it) => it.label.toLowerCase().includes("respiratory auscultation"))).toBe(true);
       expect(items.some((it) => it.label.toLowerCase().includes("tracheal auscultation"))).toBe(true);
       expect(items.some((it) => it.label.toLowerCase().includes("rebreathing"))).toBe(true);
+      const sinus = items.find((it) => it.label.toLowerCase().includes("sinus"));
+      expect(sinus).toBeDefined();
+      expect(sinus?.value.toLowerCase()).toContain("resonant");
 
-      // Must NEVER fabricate musculoskeletal baseline or leak unrequested vitals/labs
+      // Must NEVER fabricate unrequested musculoskeletal baseline or leak unrequested vitals/labs
       expect(items.some((it) => it.label.toLowerCase().includes("musculoskeletal"))).toBe(false);
       expect(items.some((it) => it.value.toLowerCase().includes("fasciculations"))).toBe(false);
       expect(items.some((it) => it.label.toLowerCase().includes("total protein"))).toBe(false);
       expect(items.some((it) => it.label.toLowerCase().includes("urea"))).toBe(false);
       expect(items.some((it) => it.label.toLowerCase().includes("heart rate"))).toBe(false);
 
-      // Sinus percussion was asked ("Ensayos percusión") and is genuinely absent from the doc
-      expect(data.notRecorded).toContain("Sinus percussion");
+      expect(data.notRecorded).toEqual([]);
     });
 
-    it("returns empty items and reports unrecorded parameters instead of fabricating baselines when case lacks requested exam entries", async () => {
+    it("generates deterministic normal-range values within the species nurse reference limits for explicitly requested unauthored vitals & exams, while keeping unauthored imaging/endoscopy in notRecorded", async () => {
       const caseRow = {
         id: "case-minimal",
         title: "Minimal Horse",
@@ -270,25 +274,119 @@ describe("Live Result Panel pipeline regression tests", () => {
         adminSupabase: db,
       });
 
-      const req = new Request("http://localhost/api/live/findings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          caseId: "case-minimal",
-          userText: "Please check sinus percussion and muscle palpation.",
-          stageType: "physical",
-          personaRoleKey: "veterinary-nurse",
-        }),
+      const makeReq = () =>
+        new Request("http://localhost/api/live/findings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            caseId: "case-minimal",
+            userText: "Please check respiratory rate, sinus percussion, muscle palpation, SAA, and thoracic radiographs.",
+            stageType: "physical",
+            personaRoleKey: "veterinary-nurse",
+          }),
+        });
+
+      const res1 = await POST(makeReq());
+      expect(res1.status).toBe(200);
+      const data1 = await res1.json();
+
+      const res2 = await POST(makeReq());
+      const data2 = await res2.json();
+
+      // Deterministic across repeated requests for the same caseId
+      expect(data1.items).toEqual(data2.items);
+
+      const items = data1.items as Array<{ label: string; value: string; source: string }>;
+      const rr = items.find((i) => i.label.toLowerCase().includes("respiratory rate"));
+      expect(rr).toBeDefined();
+      const rrNum = Number(rr?.value.match(/^\d+(?:\.\d+)?/)?.[0]);
+      expect(rrNum).toBeGreaterThanOrEqual(10);
+      expect(rrNum).toBeLessThanOrEqual(16);
+      expect(rr?.value).toContain("ref 10–16 breaths/min");
+
+      expect(items.some((i) => i.label.toLowerCase().includes("sinus percussion"))).toBe(true);
+      expect(items.some((i) => i.label.toLowerCase().includes("musculoskeletal"))).toBe(true);
+
+      const saa = items.find((i) => i.label.toLowerCase().includes("serum amyloid a"));
+      expect(saa).toBeDefined();
+      const saaNum = Number(saa?.value.match(/^\d+(?:\.\d+)?/)?.[0]);
+      expect(saaNum).toBeGreaterThan(0);
+      expect(saaNum).toBeLessThan(10);
+
+      // Authored heart rate & temperature were NOT requested, so they must stay hidden
+      expect(items.some((i) => i.label.toLowerCase().includes("heart rate"))).toBe(false);
+      expect(items.some((i) => i.label.toLowerCase().includes("temperature"))).toBe(false);
+
+      // Specialised imaging with no case record is NEVER fabricated
+      expect(data1.notRecorded).toContain("Radiographs / X-ray");
+    });
+
+    it("keeps single-analyte lab requests selective (asking PCV does not simulate Total Protein) and fills unspecified CBC panel analytes from species nurse ranges", async () => {
+      const caseRow = {
+        id: "case-lab-sim",
+        title: "Coughing Horse",
+        species: "equine",
+        physical_exam_findings: "",
+        diagnostic_findings: "Eosinophils: 1.4 x 10^9/L",
+        details: "",
+        description: "",
+        condition: "",
+        settings: {
+          selected_persona_roles: ["veterinarian", "veterinary-nurse"],
+        },
+      };
+
+      const db = buildMockSupabase(caseRow);
+      mockRequireUser.mockResolvedValue({
+        user: { id: "user-1" },
+        role: "student",
+        supabase: db,
+        adminSupabase: db,
       });
 
-      const res = await POST(req);
-      expect(res.status).toBe(200);
-      const data = await res.json();
-
-      expect(data.items).toEqual([]);
-      expect(data.notRecorded).toEqual(
-        expect.arrayContaining(["Sinus percussion", "Musculoskeletal / muscle palpation"]),
+      // 1. Single analyte request: PCV only
+      const pcvRes = await POST(
+        new Request("http://localhost/api/live/findings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            caseId: "case-lab-sim",
+            userText: "What is the PCV?",
+            stageType: "laboratory",
+            personaRoleKey: "veterinary-nurse",
+          }),
+        }),
       );
+      const pcvData = await pcvRes.json();
+      expect(pcvData.items.map((i: { label: string }) => i.label)).toEqual(["PCV"]);
+      const pcvVal = Number(pcvData.items[0].value.match(/^\d+/)?.[0]);
+      expect(pcvVal).toBeGreaterThanOrEqual(32);
+      expect(pcvVal).toBeLessThanOrEqual(53);
+
+      // 2. Full CBC / haematology request: keeps authored Eosinophils + simulates normal equine CBC analytes
+      const cbcRes = await POST(
+        new Request("http://localhost/api/live/findings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            caseId: "case-lab-sim",
+            userText: "Please run a haematology panel.",
+            stageType: "laboratory",
+            personaRoleKey: "veterinary-nurse",
+          }),
+        }),
+      );
+      const cbcData = await cbcRes.json();
+      const cbcItems = cbcData.items as Array<{ label: string; value: string }>;
+      const eos = cbcItems.find((i) => i.label.toLowerCase() === "eosinophils");
+      expect(eos?.value).toBe("1.4 x 10^9/L");
+      expect(cbcItems.some((i) => i.label === "WBC")).toBe(true);
+      expect(cbcItems.some((i) => i.label === "PCV")).toBe(true);
+      expect(cbcItems.some((i) => i.label === "Platelets")).toBe(true);
+      expect(cbcItems.some((i) => i.label === "Neutrophils")).toBe(true);
+      // Should NOT leak biochemistry (e.g. AST, BUN) when only haematology was requested
+      expect(cbcItems.some((i) => i.label === "AST")).toBe(false);
+      expect(cbcItems.some((i) => i.label === "BUN")).toBe(false);
     });
 
     it("returns requested Baermann test and tracheal wash from an 8-stage teaching doc without leaking unrequested biochemistry", async () => {
