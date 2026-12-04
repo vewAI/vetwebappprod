@@ -18,9 +18,21 @@ function normalizeSelectableRole(roleKey: string | null | undefined): LivePerson
 export function resolveEffectiveStagePersonaRole(
   stageRoleKey: string,
   selectedPersonaRoles?: readonly string[],
-  options?: { isFirstStage?: boolean },
+  options?: { isFirstStage?: boolean; personaDirectoryKeys?: readonly string[] },
 ): string {
   if (!selectedPersonaRoles || selectedPersonaRoles.length === 0) {
+    // Legacy fallback: if selected_persona_roles was not yet mirrored into cases.settings,
+    // a case whose persona directory omits Owner but includes Veterinarian / Tutor still
+    // opens Stage 1 on the Tutor rather than starting on the Nurse.
+    if (options?.isFirstStage && options.personaDirectoryKeys && options.personaDirectoryKeys.length > 0) {
+      const hasOwnerInDir = options.personaDirectoryKeys.includes("owner");
+      const hasVetInDir = options.personaDirectoryKeys.some(
+        (k) => k === "veterinarian" || k.startsWith("veterinarian-"),
+      );
+      if (!hasOwnerInDir && hasVetInDir) {
+        return "veterinarian";
+      }
+    }
     return stageRoleKey;
   }
 

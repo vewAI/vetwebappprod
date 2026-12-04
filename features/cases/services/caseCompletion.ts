@@ -9,15 +9,36 @@ type MergeOptions = {
 };
 
 const SPECIES_KEYWORDS: Record<string, string[]> = {
-  equine: ["horse", "equine", "mare", "stallion", "gelding", "foal", "filly", "colt"],
-  bovine: ["cow", "bovine", "cattle", "heifer", "bull", "calf", "dairy"],
-  canine: ["dog", "canine", "puppy", "bitch"],
-  feline: ["cat", "feline", "kitten", "queen", "tom"],
-  ovine: ["sheep", "ovine", "ewe", "ram", "lamb"],
-  caprine: ["goat", "caprine", "doe", "buck", "kid"],
-  porcine: ["pig", "porcine", "swine", "hog", "boar", "sow", "gilt"],
-  camelid: ["alpaca", "llama", "camel", "camelid"],
-  avian: ["bird", "avian", "chicken", "hen", "rooster", "duck", "goose"],
+  equine: [
+    "horse",
+    "horses",
+    "equine",
+    "equid",
+    "equids",
+    "mare",
+    "stallion",
+    "gelding",
+    "foal",
+    "filly",
+    "colt",
+    "pony",
+    "ponies",
+    "cob",
+    "warmblood",
+    "thoroughbred",
+    "arabian",
+    "quarter horse",
+    "donkey",
+    "mule",
+  ],
+  bovine: ["cow", "cows", "bovine", "cattle", "heifer", "bull", "calf", "calves", "dairy"],
+  canine: ["dog", "dogs", "canine", "puppy", "puppies", "bitch"],
+  feline: ["cat", "cats", "feline", "kitten", "kittens", "queen", "tom", "tomcat"],
+  ovine: ["sheep", "ovine", "ewe", "ewes", "ram", "rams", "lamb", "lambs"],
+  caprine: ["goat", "goats", "caprine", "doe", "buck", "kid", "kids"],
+  porcine: ["pig", "pigs", "porcine", "swine", "hog", "boar", "sow", "gilt"],
+  camelid: ["alpaca", "alpacas", "llama", "llamas", "camel", "camels", "camelid", "camelids"],
+  avian: ["bird", "birds", "avian", "chicken", "chickens", "hen", "rooster", "duck", "goose"],
 };
 
 const SPECIES_CANONICAL: Record<string, string> = {
@@ -36,11 +57,18 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const SPECIES_KEYWORD_REGEXES: Array<[string, RegExp[]]> = Object.entries(SPECIES_KEYWORDS).map(
+  ([key, synonyms]) => [
+    key,
+    synonyms.map((word) => new RegExp(`\\b${escapeRegExp(word)}\\b`, "i")),
+  ],
+);
+
 export function normalizeSpeciesKey(species: string | null | undefined): string | null {
-  const lower = species ? species.toLowerCase() : "";
-  if (!lower) return null;
-  for (const [key, synonyms] of Object.entries(SPECIES_KEYWORDS)) {
-    if (synonyms.some((word) => lower.includes(word))) {
+  const text = species ? species.trim() : "";
+  if (!text) return null;
+  for (const [key, patterns] of SPECIES_KEYWORD_REGEXES) {
+    if (patterns.some((pattern) => pattern.test(text))) {
       return key;
     }
   }
@@ -48,9 +76,9 @@ export function normalizeSpeciesKey(species: string | null | undefined): string 
 }
 
 function detectSpeciesKeyFromText(text: string): string | null {
-  const lower = text.toLowerCase();
-  for (const [key, synonyms] of Object.entries(SPECIES_KEYWORDS)) {
-    if (synonyms.some((word) => lower.includes(word))) {
+  if (!text) return null;
+  for (const [key, patterns] of SPECIES_KEYWORD_REGEXES) {
+    if (patterns.some((pattern) => pattern.test(text))) {
       return key;
     }
   }

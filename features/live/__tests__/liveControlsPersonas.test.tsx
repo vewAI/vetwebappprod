@@ -2,6 +2,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { LiveControls } from "@/features/live/components/live-controls";
+import { PersonaHeader } from "@/features/live/components/persona-header";
+import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
 import { resolveLivePersonaRoleKey } from "@/features/live/utils/resolveLivePersonaRoleKey";
 import { resolveEffectiveStagePersonaRole } from "@/features/live/utils/resolveLivePersonas";
 import { applySpecializedNurse } from "@/features/personas/services/nurseSpecializationService";
@@ -148,5 +150,46 @@ describe("Tutor-first opening on Tutor + Nurse cases", () => {
       { isFirstStage: true },
     );
     expect(effective).toBe("veterinarian");
+  });
+
+  it("opens Stage 1 on veterinarian when selectedPersonaRoles is not yet mirrored but directory omits owner", () => {
+    const effective = resolveEffectiveStagePersonaRole("veterinary-nurse", undefined, {
+      isFirstStage: true,
+      personaDirectoryKeys: ["veterinarian", "veterinary-nurse"],
+    });
+    expect(effective).toBe("veterinarian");
+  });
+
+  it("renders Veterinary Tutor role label in PersonaHeader for veterinarian personas", () => {
+    const html = renderToStaticMarkup(
+      <PersonaHeader
+        persona={{
+          roleKey: "veterinarian",
+          displayName: "Dr. Aaron Smith",
+          voiceName: "Puck",
+          systemInstruction: "Tutor prompt",
+        }}
+        stageTitle="Clinical Discussion"
+        isSpeaking={false}
+      />,
+    );
+    expect(html).toContain("Dr. Aaron Smith");
+    expect(html).toContain("Veterinary Tutor");
+  });
+});
+
+describe("normalizeSpeciesKey word-boundary matching", () => {
+  it("does not misclassify clinical words like symptom, medication, or catarrhal as feline", () => {
+    expect(
+      normalizeSpeciesKey("Chronic cough symptoms with mucopurulent catarrhal discharge and medication history"),
+    ).toBeNull();
+    expect(normalizeSpeciesKey("Indication for bronchoalveolar lavage and auscultation")).toBeNull();
+  });
+
+  it("recognizes equine breeds and types cleanly as equine", () => {
+    expect(normalizeSpeciesKey("Warmblood")).toBe("equine");
+    expect(normalizeSpeciesKey("Coughing Irish Cob")).toBe("equine");
+    expect(normalizeSpeciesKey("Thoroughbred")).toBe("equine");
+    expect(normalizeSpeciesKey("Welsh Pony")).toBe("equine");
   });
 });

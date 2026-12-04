@@ -154,11 +154,15 @@ export async function applySpecializedNurse(
     }
   }
 
+  const rawSex = typeof nurse.sex === "string" ? nurse.sex.trim().toLowerCase() : "";
+  const normalizedSex =
+    rawSex === "male" || rawSex === "female" || rawSex === "neutral" ? rawSex : null;
+
   const metadata: Record<string, unknown> = {
-    sex: nurse.sex ?? undefined,
+    sex: normalizedSex ?? undefined,
     voiceId: effectiveNurseVoice,
     identity: {
-      sex: nurse.sex ?? undefined,
+      sex: normalizedSex ?? undefined,
       voiceId: effectiveNurseVoice,
     },
     nurseSpecialization: {
@@ -166,7 +170,7 @@ export async function applySpecializedNurse(
       speciesKey: nurse.speciesKey,
       displayName: nurse.displayName,
       imageUrl: nurse.imageUrl,
-      sex: nurse.sex,
+      sex: normalizedSex ?? nurse.sex,
       voiceId: effectiveNurseVoice,
       skills: nurse.skills,
       labReferenceRanges: nurse.labReferenceRanges,
@@ -183,7 +187,7 @@ export async function applySpecializedNurse(
     behavior_prompt: nurse.behaviorPrompt,
     metadata,
     image_url: nurse.imageUrl ?? null,
-    sex: nurse.sex ?? null,
+    sex: normalizedSex,
     status: "ready",
     generated_by: "system",
   };

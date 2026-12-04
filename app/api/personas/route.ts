@@ -76,7 +76,10 @@ export async function GET(request: NextRequest) {
       const currentSpecKey =
         typeof currentSpec?.speciesKey === "string" ? currentSpec.speciesKey.trim().toLowerCase() : "";
 
-      if (!nurseExcludedByCase && expectedSpeciesKey) {
+      if (nurseExcludedByCase) {
+        // Never leak a nurse row when the case explicitly excludes Veterinary Nurse
+        basePersonas = basePersonas.filter((p) => p.role_key !== "veterinary-nurse");
+      } else if (expectedSpeciesKey) {
         const { applySpecializedNurse, getNurseForSpecies } = await import(
           "@/features/personas/services/nurseSpecializationService"
         );
@@ -100,30 +103,82 @@ export async function GET(request: NextRequest) {
             nameMismatchesCanonical;
 
           if (needsSpecializedNurse) {
-            await applySpecializedNurse(adminDb, caseId, expectedSpeciesKey, { force: true });
+            const applied = await applySpecializedNurse(adminDb, caseId, expectedSpeciesKey, { force: true });
 
-            const { data: refetched } = await adminDb
-              .from("case_personas")
-              .select(
-                "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
-              )
-              .eq("case_id", caseId)
-              .order("role_key", { ascending: true });
+            if (applied) {
+              const { data: refetched } = await adminDb
+                .from("case_personas")
+                .select(
+                  "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
+                )
+                .eq("case_id", caseId)
+                .order("role_key", { ascending: true });
 
-            if (refetched && refetched.length > 0) {
-              basePersonas = refetched;
+              if (refetched && refetched.length > 0) {
+                basePersonas = refetched;
+              }
+            }
+
+            // Guarantee the response NEVER serves a stale or wrong-species nurse even if the DB upsert failed
+            const updatedNurse = basePersonas.find((p) => p.role_key === "veterinary-nurse");
+            const updatedSpec = (updatedNurse?.metadata as Record<string, unknown> | null)
+              ?.nurseSpecialization as Record<string, unknown> | undefined;
+            const updatedSpecKey =
+              typeof updatedSpec?.speciesKey === "string" ? updatedSpec.speciesKey.trim().toLowerCase() : "";
+            const stillMismatched =
+              !updatedNurse ||
+              updatedSpecKey !== expectedSpeciesKey ||
+              (expectedNurse.displayName && updatedNurse.display_name !== expectedNurse.displayName);
+
+            if (stillMismatched) {
+              const rawSex = typeof expectedNurse.sex === "string" ? expectedNurse.sex.trim().toLowerCase() : "";
+              const normalizedSex =
+                rawSex === "male" || rawSex === "female" || rawSex === "neutral" ? rawSex : null;
+              const synthesizedNurse = {
+                id: updatedNurse?.id ?? `specialized-nurse-${expectedNurse.speciesKey}`,
+                case_id: caseId,
+                role_key: "veterinary-nurse",
+                display_name: expectedNurse.displayName,
+                status: "ready",
+                image_url: expectedNurse.imageUrl ?? null,
+                prompt: updatedNurse?.prompt ?? null,
+                behavior_prompt: expectedNurse.behaviorPrompt ?? "",
+                metadata: {
+                  sex: normalizedSex ?? undefined,
+                  voiceId: expectedNurse.voiceId ?? undefined,
+                  identity: {
+                    sex: normalizedSex ?? undefined,
+                    voiceId: expectedNurse.voiceId ?? undefined,
+                  },
+                  nurseSpecialization: {
+                    id: expectedNurse.id,
+                    speciesKey: expectedNurse.speciesKey,
+                    displayName: expectedNurse.displayName,
+                    imageUrl: expectedNurse.imageUrl,
+                    sex: normalizedSex ?? expectedNurse.sex,
+                    voiceId: expectedNurse.voiceId,
+                    skills: expectedNurse.skills,
+                    labReferenceRanges: expectedNurse.labReferenceRanges,
+                    vitalReferenceRanges: expectedNurse.vitalReferenceRanges,
+                    commonPathologies: expectedNurse.commonPathologies,
+                    bundledTests: expectedNurse.bundledTests,
+                  },
+                },
+                generated_by: "system",
+                last_generated_at: updatedNurse?.last_generated_at ?? null,
+                updated_at: new Date().toISOString(),
+                sex: normalizedSex,
+              };
+              basePersonas = [
+                ...basePersonas.filter((p) => p.role_key !== "veterinary-nurse"),
+                synthesizedNurse,
+              ];
             }
           }
         }
-      } else if (!nurseExcludedByCase && !expectedSpeciesKey) {
-        // Never allow an unspecialized nurse when case species is unspecified
-        basePersonas = basePersonas.filter((p) => {
-          if (p.role_key !== "veterinary-nurse") return true;
-          const spec = (p.metadata as Record<string, unknown> | null)?.nurseSpecialization as
-            | Record<string, unknown>
-            | undefined;
-          return Boolean(spec && typeof spec.speciesKey === "string" && spec.speciesKey.trim());
-        });
+      } else {
+        // Never allow any nurse when case species is unspecified
+        basePersonas = basePersonas.filter((p) => p.role_key !== "veterinary-nurse");
       }
     } catch (autoAssignErr) {
       console.warn("[personas GET] Auto-assigning specialized nurse failed non-blocking", autoAssignErr);
@@ -147,7 +202,15 @@ export async function GET(request: NextRequest) {
         );
         for (const gp of globalCustom) {
           if (!gp.role_key || existingKeys.has(gp.role_key)) continue;
-          if (gp.role_key === "owner" || gp.role_key === "veterinary-nurse") continue;
+          const lowerRoleKey = String(gp.role_key).toLowerCase();
+          if (
+            lowerRoleKey === "owner" ||
+            lowerRoleKey === "veterinary-nurse" ||
+            lowerRoleKey.startsWith("veterinary-nurse-") ||
+            lowerRoleKey.includes("nurse")
+          ) {
+            continue;
+          }
           if (hasCaseOwnedVet && (gp.role_key === "veterinarian" || gp.role_key.startsWith("veterinarian-"))) {
             continue;
           }

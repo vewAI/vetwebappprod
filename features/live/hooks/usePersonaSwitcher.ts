@@ -41,10 +41,13 @@ export function usePersonaSwitcher(
       overrideRoleKey ??
       resolveEffectiveStagePersonaRole(stageRoleKey, caseItem.selectedPersonaRoles, {
         isFirstStage: currentStageIndex === 0,
+        personaDirectoryKeys: Object.keys(personaDirectory),
       });
 
-    // Get persona data from directory
-    const personaEntry = personaDirectory[personaRoleKey];
+    // Get persona data from directory (fall back to base "veterinarian" key if stage uses a custom vet slug)
+    const personaEntry =
+      personaDirectory[personaRoleKey] ??
+      (personaRoleKey.startsWith("veterinarian-") ? personaDirectory["veterinarian"] : undefined);
 
     // Inject owner_background strictly for owner personas only
     const ownerBackground = personaRoleKey === "owner" ? caseItem.ownerBackground : undefined;

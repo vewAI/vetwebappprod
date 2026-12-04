@@ -162,7 +162,10 @@ export function LiveSession({
   const defaultStagePersonaRole = resolveEffectiveStagePersonaRole(
     resolveLivePersonaRoleKey(currentStage),
     caseItem.selectedPersonaRoles,
-    { isFirstStage: progress.currentStageIndex === 0 },
+    {
+      isFirstStage: progress.currentStageIndex === 0,
+      personaDirectoryKeys: Object.keys(personaDirectory),
+    },
   );
   const activePersonaKey = (activePersonaRole ?? defaultStagePersonaRole ?? "owner") as AllowedChatPersonaKey;
 

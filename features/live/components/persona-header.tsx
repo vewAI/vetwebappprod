@@ -22,9 +22,11 @@ export function PersonaHeader({ persona, stageTitle, isSpeaking, waveformMode = 
       ? "Pet Owner"
       : persona?.roleKey === "veterinary-nurse"
         ? "Veterinary Nurse"
-        : persona?.roleKey === "lab-technician"
-          ? "Lab Technician"
-          : "";
+        : persona?.roleKey === "veterinarian" || persona?.roleKey?.startsWith("veterinarian-")
+          ? "Veterinary Tutor"
+          : persona?.roleKey === "lab-technician"
+            ? "Lab Technician"
+            : "";
 
   return (
     <div
