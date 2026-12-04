@@ -7,7 +7,7 @@ export type LiveServiceCallbacks = {
 
 // The input transcriber occasionally emits the student's speech in a foreign
 // script (Hangul, Cyrillic...). Nudge it at the source to stay Latin-only.
-const TRANSCRIPTION_SCRIPT_GUARD = `\n\nTRANSCRIPTION RULE (STRICT): The student speaks English (occasionally a few Spanish words). When transcribing the student's speech, ALWAYS write it with the Latin alphabet. NEVER use other scripts (Hangul, Kana, Kanji, Cyrillic, Arabic, Hebrew, Devanagari, etc.). If a word is unclear, write your closest Latin-alphabet approximation of its sound. NEVER translate what the student said into another language.`;
+const TRANSCRIPTION_SCRIPT_GUARD = `\n\nTRANSCRIPTION RULE (STRICT): The student speaks English in a veterinary clinical consultation (occasionally using Spanish words only when clearly speaking Spanish). When transcribing the student's speech, ALWAYS write it in English using the Latin alphabet unless the student is unambiguously speaking another language. Prefer accurate English veterinary/medical clinical terms (for example: "sinus percussion", "rebreathing bag test", "tracheal auscultation", "bronchoalveolar lavage") over phonetically similar foreign phrases. NEVER use non-Latin scripts (Hangul, Kana, Kanji, Cyrillic, Arabic, Hebrew, Devanagari, etc.). NEVER translate what the student said into another language.`;
 
 export class GeminiLiveService {
   private session: any = null;

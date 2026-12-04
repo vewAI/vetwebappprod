@@ -167,6 +167,8 @@ export function LiveSession({
     },
   );
   const activePersonaKey = (activePersonaRole ?? defaultStagePersonaRole ?? "owner") as AllowedChatPersonaKey;
+  const activePersonaKeyRef = useRef<AllowedChatPersonaKey>(activePersonaKey);
+  activePersonaKeyRef.current = activePersonaKey;
 
   const hasLabStage = useMemo(() => {
     return progress.stages.some((s) => {
@@ -324,32 +326,53 @@ export function LiveSession({
   // triggered by the student's requests in the CURRENT stage, debounced so
   // speech settles before the lookup.
   const [revealedFindings, setRevealedFindings] = useState<RevealedFinding[]>([]);
+  const [notRecordedFindings, setNotRecordedFindings] = useState<string[]>([]);
   const revealedFindingsRef = useRef<RevealedFinding[]>([]);
   revealedFindingsRef.current = revealedFindings;
 
   // Ensure findings panel starts completely empty at the beginning of a consultation (stage 0)
+  // and clear stage-scoped "not recorded" notices on stage/case transitions.
   useEffect(() => {
+    setNotRecordedFindings([]);
     if (progress.currentStageIndex === 0) {
       setRevealedFindings([]);
     }
   }, [caseItem.id, progress.currentStageIndex]);
 
-  // Prime the signature with the INITIAL transcript so resumed history is
-  // acknowledged without triggering anything — but the first NEW message of
-  // any session (fresh or resumed) is always evaluated.
-  const initLastUser = initialMessages.filter((m) => m.role === "user").slice(-1)[0];
-  const initLastAssistant = initialMessages.filter((m) => m.role !== "user").slice(-1)[0];
-  const findingsSignatureRef = useRef<string>(
-    `${progress.currentStageIndex}|${initLastUser?.id ?? ""}|${initLastAssistant?.id ?? ""}|${initLastAssistant?.content?.length ?? 0}`
-  );
+  const isClinicalStaffUserMessage = (
+    m: { role: string; stageIndex?: number; content?: string; personaRoleKey?: string },
+    stageIdx: number,
+  ): boolean => {
+    if (m.role !== "user" || m.stageIndex !== stageIdx || !m.content?.trim()) return false;
+    const rk = String(m.personaRoleKey ?? "");
+    return rk !== "owner" && rk !== "veterinarian" && !rk.startsWith("veterinarian-");
+  };
+
+  // Prime the signature with the INITIAL transcript's clinical user messages (including
+  // full content so in-place interim→final updates and language rewrites ALWAYS trigger).
+  const initClinicalSig = initialMessages
+    .filter((m) => isClinicalStaffUserMessage(m, progress.currentStageIndex))
+    .map((m) => `${m.id}:${m.content.trim()}`)
+    .join("\n");
+  const findingsSignatureRef = useRef<string>(`${progress.currentStageIndex}|${initClinicalSig}`);
   const findingsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const findingsRequestSeqRef = useRef(0);
   useEffect(() => {
     const msgs = live.messages;
     if (msgs.length === 0) return;
-    const lastUser = [...msgs].reverse().find((m) => m.role === "user");
-    const lastAssistant = [...msgs].reverse().find((m) => m.role !== "user");
-    const signature = `${progress.currentStageIndex}|${lastUser?.id ?? ""}|${lastAssistant?.id ?? ""}|${lastAssistant?.content?.length ?? 0}`;
+
+    // Only evaluate user requests sent in the CURRENT stage to clinical data staff
+    // (Nurse / Lab Tech). Never pull questions directed to the Owner or Veterinary Tutor,
+    // so conceptual discussion with the Tutor never auto-populates the Result Panel.
+    const stageClinicalMsgs = msgs.filter((m) =>
+      isClinicalStaffUserMessage(m, progress.currentStageIndex),
+    );
+    const clinicalSig = stageClinicalMsgs
+      .map((m) => `${m.id}:${m.content.trim()}`)
+      .join("\n");
+    const signature = `${progress.currentStageIndex}|${clinicalSig}`;
     if (signature === findingsSignatureRef.current) return;
+
     const currentStage = progress.stages[progress.currentStageIndex];
     const normalizedCurrentStageType = resolveLiveStageType(currentStage);
     const stagePermissions = resolveStageDataPermissions(
@@ -365,38 +388,47 @@ export function LiveSession({
     const stageAllowsAnyData = stagePermissions.isExplicit
       ? stagePermissions.allowPhysical || stagePermissions.allowDiagnostics
       : isNonOwnerTutorTeamCase || normalizedCurrentStageType !== "history";
-    if (!stageAllowsAnyData) {
+    if (!stageAllowsAnyData || stageClinicalMsgs.length === 0) {
       findingsSignatureRef.current = signature;
       return;
     }
 
+    const lastAssistant = [...msgs].reverse().find((m) => m.role !== "user");
+    const lastClinicalMsg = stageClinicalMsgs[stageClinicalMsgs.length - 1];
+    // Derive role from the clinical message itself (not a stale activePersonaKey closure)
+    // so switching back to the Veterinary Tutor during the 600ms debounce never drops the lookup.
+    const requestRoleKey = lastClinicalMsg.personaRoleKey || activePersonaKeyRef.current;
+
+    // Collect consecutive clinical user utterances in the latest request burst
+    // (e.g. voice pauses split across two adjacent user bubbles before the nurse replies).
+    const latestBurst: string[] = [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.stageIndex !== progress.currentStageIndex) continue;
+      if (m.role !== "user") {
+        if (latestBurst.length > 0) break;
+        continue;
+      }
+      if (!isClinicalStaffUserMessage(m, progress.currentStageIndex)) {
+        if (latestBurst.length > 0) break;
+        continue;
+      }
+      latestBurst.unshift(m.content.trim());
+    }
+
     if (findingsTimerRef.current) clearTimeout(findingsTimerRef.current);
+    const reqSeq = ++findingsRequestSeqRef.current;
     findingsTimerRef.current = setTimeout(async () => {
       findingsSignatureRef.current = signature;
       try {
-        // Only evaluate user requests sent in the CURRENT stage to clinical data staff
-        // (Nurse / Lab Tech). Never pull questions directed to the Owner or Veterinary Tutor,
-        // so conceptual discussion with the Tutor never auto-populates the Result Panel.
-        const stageUserMessages = msgs
-          .filter((m) => {
-            if (m.role !== "user" || m.stageIndex !== progress.currentStageIndex) return false;
-            const rk = String(m.personaRoleKey ?? "");
-            if (rk === "owner" || rk === "veterinarian" || rk.startsWith("veterinarian-")) {
-              return false;
-            }
-            return true;
-          })
-          .map((m) => m.content)
-          .filter(Boolean);
-
-        // If the student has not asked clinical staff anything in this stage yet, keep Result Panel empty.
-        if (stageUserMessages.length === 0) {
-          return;
-        }
-
         // Keep the most recent 1800 chars so late requests in long multi-loop fluid stages
         // are never truncated (earlier revealed findings remain accumulated in state).
-        const userText = stageUserMessages.join(", ").slice(-1800);
+        const userText = stageClinicalMsgs
+          .map((m) => m.content.trim())
+          .filter(Boolean)
+          .join(", ")
+          .slice(-1800);
+        const latestUserText = latestBurst.join(", ").slice(-900);
 
         const accessToken = await getAccessToken().catch(() => null);
         const res = await fetch("/api/live/findings", {
@@ -408,35 +440,73 @@ export function LiveSession({
           body: JSON.stringify({
             caseId: caseItem.id,
             userText,
+            latestUserText,
             assistantText: lastAssistant?.content ?? "",
             stageType: normalizedCurrentStageType,
             stageId: currentStage?.id ?? "",
-            personaRoleKey: activePersonaKey,
+            personaRoleKey: requestRoleKey,
           }),
         });
+        if (reqSeq !== findingsRequestSeqRef.current) return;
         if (!res.ok) {
           console.warn("[findings] lookup failed:", res.status);
           return;
         }
         const data = await res.json();
-        const items = Array.isArray(data.items) ? data.items : [];
+        if (reqSeq !== findingsRequestSeqRef.current) return;
+        const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
+        const rawNotRecorded: string[] = Array.isArray(data.notRecorded)
+          ? data.notRecorded.filter(
+              (s: unknown): s is string => typeof s === "string" && s.trim().length > 0,
+            )
+          : [];
         console.log(
-          `[findings] revealed: ${items.length} | stage=${data.debug?.stageType} physEntries=${data.debug?.physEntries} physAllowed=${data.debug?.physAllowed}`,
-          items
+          `[findings] revealed: ${items.length} | notRecorded: ${rawNotRecorded.length} | matcher=${data.debug?.matcher ?? "unknown"} stage=${data.debug?.stageType} physEntries=${data.debug?.physEntries} physAllowed=${data.debug?.physAllowed}`,
+          items,
+          rawNotRecorded,
         );
-        if (items.length === 0) return;
-        setRevealedFindings((prev) => {
-          const known = new Set(prev.map((f) => f.key));
-          const fresh = items
-            .filter((it: RevealedFinding) => it?.key && !known.has(it.key))
-            .map((it: RevealedFinding) => ({ ...it, revealedAt: Date.now() }));
-          return fresh.length > 0 ? [...prev, ...fresh] : prev;
+        const nextKnownLabels = new Set(
+          revealedFindingsRef.current.map((f) => f.label.trim().toLowerCase()),
+        );
+        for (const it of items) {
+          if (it?.label) nextKnownLabels.add(it.label.trim().toLowerCase());
+        }
+        if (items.length > 0) {
+          setRevealedFindings((prev) => {
+            const known = new Set(prev.map((f) => f.key));
+            const fresh = items
+              .filter((it: RevealedFinding) => it?.key && !known.has(it.key))
+              .map((it: RevealedFinding) => ({ ...it, revealedAt: Date.now() }));
+            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+          });
+        }
+        const dedupedNotRecorded: string[] = [];
+        const seenNotRecorded = new Set<string>();
+        for (const label of rawNotRecorded) {
+          const clean = label.trim();
+          const lower = clean.toLowerCase();
+          if (!clean || seenNotRecorded.has(lower) || nextKnownLabels.has(lower)) continue;
+          seenNotRecorded.add(lower);
+          dedupedNotRecorded.push(clean);
+        }
+        setNotRecordedFindings((prev) => {
+          if (
+            prev.length === dedupedNotRecorded.length &&
+            prev.every((v, idx) => v === dedupedNotRecorded[idx])
+          ) {
+            return prev;
+          }
+          return dedupedNotRecorded;
         });
       } catch {
         // non-critical: panel stays as-is
       }
     }, 600);
-  }, [live.messages, caseItem.id, progress.currentStageIndex, progress.stages]);
+
+    return () => {
+      if (findingsTimerRef.current) clearTimeout(findingsTimerRef.current);
+    };
+  }, [live.messages, caseItem.id, caseItem.selectedPersonaRoles, progress.currentStageIndex, progress.stages]);
 
   // Auto-save messages debounced 2s after last change
   useEffect(() => {
@@ -1422,7 +1492,7 @@ export function LiveSession({
             </div>
 
             {/* Test results panel */}
-            <TestResultsPanel findings={revealedFindings} />
+            <TestResultsPanel findings={revealedFindings} notRecorded={notRecordedFindings} />
 
             {/* P2.4: Notepad toggle */}
             <Button

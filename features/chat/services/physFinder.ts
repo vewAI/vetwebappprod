@@ -82,6 +82,10 @@ const ALIAS_MAP: Record<string, string[]> = {
   tracheal_auscultation: [
     "tracheal auscultation",
     "tracheal sounds",
+    "tracheal pinch",
+    "tracheal reflex",
+    "tracheal palpation",
+    "cough reflex",
     "trachea",
     "tracheal",
     "windpipe",
@@ -90,11 +94,32 @@ const ALIAS_MAP: Record<string, string[]> = {
   rebreathing: [
     "rebreathing",
     "rebreathing bag",
+    "rebreathing bag test",
+    "rebreathing back",
+    "rebreathing back test",
     "rebreathing exam",
     "rebreathing examination",
     "rebreathing test",
     "rebreathe",
     "bag test",
+  ],
+  sinus_percussion: [
+    "sinus percussion",
+    "sinuses",
+    "sinus",
+    "frontal sinus",
+    "maxillary sinus",
+    "paranasal sinus",
+    "facial percussion",
+    "paranasal",
+    "percusion",
+    "ensayos percusion",
+  ],
+  nasal_discharge: [
+    "nasal discharge",
+    "nasal airflow",
+    "nostrils",
+    "nares",
   ],
   auscultation: ["auscultation", "ausc", "stethoscope", "was quotation", "quotation"],
   rectal_palpation: ["rectal palpation", "rectal exam", "rectal palp", "rectal", "rectal examination", "feces", "faeces", "manure"],
@@ -122,9 +147,7 @@ const ALIAS_MAP: Record<string, string[]> = {
     "fasciculations",
     "muscle fasciculations",
     "limbs",
-    "legs",
     "joints",
-    "back",
     "epaxials",
     "gluteals",
   ],
@@ -221,12 +244,14 @@ const TOKEN_TO_CANONICAL: Record<string, string> = (() => {
   out["tracheal"] = "tracheal_auscultation";
   out["rebreathing"] = "rebreathing";
   out["rebreathe"] = "rebreathing";
+  out["sinus"] = "sinus_percussion";
+  out["sinuses"] = "sinus_percussion";
+  out["paranasal"] = "sinus_percussion";
+  out["nostrils"] = "nasal_discharge";
+  out["nares"] = "nasal_discharge";
   out["muscles"] = "musculoskeletal";
   out["muscle"] = "musculoskeletal";
   out["musculoskeletal"] = "musculoskeletal";
-  out["palpate"] = "musculoskeletal";
-  out["palpating"] = "musculoskeletal";
-  out["palpation"] = "musculoskeletal";
   out["epaxial"] = "musculoskeletal";
   out["gluteal"] = "musculoskeletal";
   out["stiffness"] = "musculoskeletal";
@@ -267,10 +292,19 @@ function splitTokens(input: string): string[] {
 }
 
 export function parseRequestedKeys(text: string): RequestedKeys {
-  const normText = (text || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ");
-  const tokens = splitTokens(text || "");
+  const asciiText = (text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    // Exclude diagnostic airway sampling phrases so asking for "tracheal wash" /
+    // "tracheal aspirate" never triggers physical exam "tracheal_auscultation".
+    .replace(
+      /\btrachea(?:l)?\s+(?:wash(?:es)?|aspirat\w*|lavage|fluid|cytolog\w*|cultur\w*|swab\w*|endoscop\w*)\b/gi,
+      " ",
+    );
+  const normText = asciiText.toLowerCase().replace(/[^a-z0-9 ]+/g, " ");
+  const tokens = splitTokens(asciiText);
   const canonical: string[] = [];
-  if (/\b(?:physical|vital) (?:parameters|signs)\b/i.test(text)) {
+  if (/\b(?:physical|vital) (?:parameters|signs)\b/i.test(asciiText)) {
     canonical.push(...GROUP_MAP.vitals);
   }
 
@@ -278,15 +312,27 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("heart_rate")) canonical.push("heart_rate");
   }
 
-  if (/\b(?:rebreath\w*(?:\s+(?:bag|exam\w*|test))?|bag\s+test)\b/i.test(normText)) {
+  if (/\b(?:rebreath\w*(?:\s+(?:bag|back|exam\w*|test))?|bag\s+test)\b/i.test(normText)) {
     if (!canonical.includes("rebreathing")) canonical.push("rebreathing");
   }
 
-  if (/\b(?:trachea(?:l)?(?:\s+(?:auscultat\w*|sounds?|exam\w*))?|windpipe)\b/i.test(normText)) {
+  if (/\b(?:trachea(?:l)?(?:\s+(?:auscultat\w*|sounds?|exam\w*|pinch|reflex|palpat\w*))?|cough\s+reflex|windpipe)\b/i.test(normText)) {
     if (!canonical.includes("tracheal_auscultation")) canonical.push("tracheal_auscultation");
   }
 
-  if (/\b(?:respiratory|thoracic|lung|pulmonary|chest|airway)\s+(?:auscultat\w*|sounds?)\b/i.test(normText)) {
+  const hasSinusPercussionPhrase =
+    /\b(?:sinus(?:es)?(?:\s+percuss\w*)?|(?:frontal|maxillary|paranasal|facial)\s+(?:sinus(?:es)?|percuss\w*)|(?:ensayos|silence|science|signs?)\s+percusi?on)\b/i.test(
+      normText,
+    );
+  if (hasSinusPercussionPhrase) {
+    if (!canonical.includes("sinus_percussion")) canonical.push("sinus_percussion");
+  }
+
+  if (/\b(?:nasal\s+(?:discharge|airflow|secretions?)|nostrils?|nares)\b/i.test(normText)) {
+    if (!canonical.includes("nasal_discharge")) canonical.push("nasal_discharge");
+  }
+
+  if (/\b(?:respiratory|thoracic|lung|pulmonary|chest|airway)\s+(?:auscultat\w*|sounds?|percuss\w*)\b/i.test(normText)) {
     if (!canonical.includes("thoracic_auscultation")) canonical.push("thoracic_auscultation");
   }
 
@@ -329,10 +375,17 @@ export function parseRequestedKeys(text: string): RequestedKeys {
   for (const tok of tokens) {
     // Trim unit-like suffixes such as mmhg or /min
     const plain = tok.replace(/mmhg$/i, "").replace(/\/.*/g, "");
-    // Expand group tokens (e.g., 'vitals')
+    // Expand group tokens (e.g., 'vitals'). Never expand bare "exam" inside specific
+    // phrases like "rebreathing bag exam" or "rectal exam" — only for explicit full-exam requests.
     if (GROUP_MAP[plain]) {
-      for (const g of GROUP_MAP[plain]) {
-        if (!canonical.includes(g)) canonical.push(g);
+      const allowExamExpansion =
+        plain !== "exam" ||
+        tokens.length === 1 ||
+        /\b(?:full|complete|entire|whole|all)\s+(?:physical\s+)?exam\b/i.test(normText);
+      if (allowExamExpansion) {
+        for (const g of GROUP_MAP[plain]) {
+          if (!canonical.includes(g)) canonical.push(g);
+        }
       }
       continue;
     }
@@ -340,6 +393,15 @@ export function parseRequestedKeys(text: string): RequestedKeys {
       const c = TOKEN_TO_CANONICAL[plain];
       // If user said "digital pulse", do not map the bare token "pulse" to generic peripheral pulse
       if (c === "pulse" && hasDigitalPulsePhrase && !hasPeripheralPulsePhrase) {
+        continue;
+      }
+      // If user said "sinus percussion" / "thoracic percussion", do not leak abdominal percussion
+      if (
+        c === "abdomen" &&
+        plain.startsWith("percus") &&
+        (hasSinusPercussionPhrase ||
+          /\b(?:thoracic|chest|lung|sinus|frontal|maxillary|facial|ensayos)\b/i.test(normText))
+      ) {
         continue;
       }
       if (!canonical.includes(c)) canonical.push(c);
@@ -515,6 +577,10 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
   tracheal_auscultation: [
     "tracheal auscultation",
     "tracheal sounds",
+    "tracheal pinch",
+    "tracheal reflex",
+    "tracheal palpation",
+    "cough reflex",
     "trachea",
     "tracheal",
     "windpipe",
@@ -523,11 +589,30 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
   rebreathing: [
     "rebreathing",
     "rebreathing bag",
+    "rebreathing bag test",
+    "rebreathing back",
+    "rebreathing back test",
     "rebreathing exam",
     "rebreathing examination",
     "rebreathing test",
     "rebreathe",
     "bag test",
+  ],
+  sinus_percussion: [
+    "sinus percussion",
+    "sinuses",
+    "sinus",
+    "frontal sinus",
+    "maxillary sinus",
+    "paranasal sinus",
+    "facial percussion",
+    "paranasal",
+  ],
+  nasal_discharge: [
+    "nasal discharge",
+    "nasal airflow",
+    "nostrils",
+    "nares",
   ],
   rectal_palpation: ["rectal palpation", "rectal exam", "rectal palp", "rectal", "feces", "faeces", "manure"],
   nasogastric_intubation: ["nasogastric intubation", "nasogastric tube", "ng tube", "ngt", "nasogastric"],
@@ -554,9 +639,7 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
     "fasciculations",
     "muscle fasciculations",
     "limbs",
-    "legs",
     "joints",
-    "back",
     "epaxials",
     "gluteals",
   ],

@@ -15,25 +15,35 @@ export type RevealedFinding = {
 
 type TestResultsPanelProps = {
   findings: RevealedFinding[];
+  notRecorded?: string[];
+  defaultOpen?: boolean;
 };
 
-export function TestResultsPanel({ findings }: TestResultsPanelProps) {
-  const [isOpen, setIsOpen] = useState(false);
+export function TestResultsPanel({
+  findings,
+  notRecorded = [],
+  defaultOpen = false,
+}: TestResultsPanelProps) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [glow, setGlow] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const prevCountRef = useRef(0);
+  const prevNotRecordedCountRef = useRef(0);
   const glowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Auto-open and highlight the button whenever a new result is revealed.
+  // Auto-open and highlight the button whenever a new result (or unrecorded notice) arrives.
   useEffect(() => {
-    if (findings.length > prevCountRef.current) {
+    const hasNewFinding = findings.length > prevCountRef.current;
+    const hasNewNotRecorded = notRecorded.length > prevNotRecordedCountRef.current;
+    if (hasNewFinding || hasNewNotRecorded) {
       setIsOpen(true);
       setGlow(true);
       if (glowTimerRef.current) clearTimeout(glowTimerRef.current);
       glowTimerRef.current = setTimeout(() => setGlow(false), 5000);
     }
     prevCountRef.current = findings.length;
-  }, [findings.length]);
+    prevNotRecordedCountRef.current = notRecorded.length;
+  }, [findings.length, notRecorded.length]);
 
   useEffect(() => {
     return () => {
@@ -67,11 +77,18 @@ export function TestResultsPanel({ findings }: TestResultsPanelProps) {
       >
         <ClipboardList className="h-4 w-4" />
         <span>Result Panel</span>
-        {findings.length > 0 && (
+        {findings.length > 0 ? (
           <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-semibold text-white">
             {findings.length}
           </span>
-        )}
+        ) : notRecorded.length > 0 ? (
+          <span
+            className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-white"
+            title={`${notRecorded.length} requested item(s) not recorded in case file`}
+          >
+            !
+          </span>
+        ) : null}
       </Button>
 
       {isOpen && (
@@ -90,7 +107,7 @@ export function TestResultsPanel({ findings }: TestResultsPanelProps) {
             </Button>
           </div>
 
-          {sorted.length === 0 ? (
+          {sorted.length === 0 && notRecorded.length === 0 ? (
             <p className="text-xs text-muted-foreground py-4 text-center">
               Results appear here as written text once you request each test or
               exam value.
@@ -134,6 +151,18 @@ export function TestResultsPanel({ findings }: TestResultsPanelProps) {
                       ))}
                   </tbody>
                 </table>
+              )}
+
+              {/* Explicitly requested parameters that have no entry in the case record */}
+              {notRecorded.length > 0 && (
+                <div className="rounded-md border border-dashed border-muted-foreground/40 bg-muted/30 px-2.5 py-2">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Not recorded in case file
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {notRecorded.join(" · ")}
+                  </p>
+                </div>
               )}
             </div>
           )}
