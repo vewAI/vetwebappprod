@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { generateGeminiText } from "@/app/api/_lib/gemini";
-import { getLiveFeedbackPrompt } from "@/features/role-info/db-role-info";
+import {
+  getLiveFeedbackPrompt,
+  type LiveFeedbackParticipants,
+} from "@/features/role-info/db-role-info";
+import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
 import { requireUser } from "@/app/api/_lib/auth";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
 import { consumeRateLimit } from "@/app/api/_lib/rateLimit";
@@ -58,6 +62,10 @@ function normalizeEntry(raw: RawEntry): TranscriptEntry | null {
 }
 
 function personaRoleLabel(roleKey?: string): string {
+  if (!roleKey) return "Persona";
+  if (roleKey === "veterinarian" || roleKey.startsWith("veterinarian-")) {
+    return "Veterinarian / Tutor";
+  }
   switch (roleKey) {
     case "owner":
       return "Owner";
@@ -65,9 +73,39 @@ function personaRoleLabel(roleKey?: string): string {
       return "Veterinary Nurse";
     case "lab-technician":
       return "Lab Technician";
+    case "professor":
+      return "Veterinarian / Tutor";
     default:
       return "Persona";
   }
+}
+
+function detectLiveParticipants(
+  entries: TranscriptEntry[],
+  caseRow: Record<string, unknown> | null,
+): LiveFeedbackParticipants {
+  const personaRoleKeys = entries
+    .filter((entry) => entry.speaker === "persona" && typeof entry.roleKey === "string")
+    .map((entry) => entry.roleKey as string);
+
+  const selectedRoles = getCaseSelectedPersonaRoles(caseRow?.settings) ?? [];
+
+  const hasTutorInTranscript = personaRoleKeys.some(
+    (rk) => rk === "veterinarian" || rk.startsWith("veterinarian-") || rk === "professor",
+  );
+  const hasOwnerInTranscript = personaRoleKeys.includes("owner");
+  const hasNurseInTranscript = personaRoleKeys.includes("veterinary-nurse");
+  const hasLabTechInTranscript = personaRoleKeys.includes("lab-technician");
+
+  const hasTutor = hasTutorInTranscript || selectedRoles.includes("veterinarian");
+  const hasOwner =
+    hasOwnerInTranscript ||
+    (personaRoleKeys.length === 0 && (selectedRoles.length === 0 || selectedRoles.includes("owner"))) ||
+    (!hasTutor && selectedRoles.includes("owner"));
+  const hasNurse = hasNurseInTranscript || selectedRoles.includes("veterinary-nurse");
+  const hasLabTech = hasLabTechInTranscript || selectedRoles.includes("lab-technician");
+
+  return { hasOwner, hasTutor, hasNurse, hasLabTech };
 }
 
 function formatTranscript(entries: TranscriptEntry[]): string {
@@ -182,19 +220,38 @@ export async function POST(request: Request) {
           .join("\n")}\n\nAfter your general comments, add a section titled "Learning Objectives Coverage" with one line per objective:\n- <objective> — Covered | Partially covered | Not observed — <one-line evidence from the transcript>`
       : "";
 
-    const feedbackPrompt = getLiveFeedbackPrompt(caseRow, context) + objectivesSection;
+    const participants = detectLiveParticipants(entries, caseRow);
+    const isTutorOnlySession = Boolean(participants.hasTutor && !participants.hasOwner);
+    const feedbackPrompt = getLiveFeedbackPrompt(caseRow, context, participants) + objectivesSection;
 
     // Fallback when Gemini is not configured
     if (!process.env.GEMINI_API_KEY) {
       console.warn("GEMINI_API_KEY not set; returning fallback live feedback");
-      const fallback = `<p>Live session completed. Automated detailed feedback is unavailable because the AI service is not configured. Here are a few communication review points:</p><ul><li>Did you greet the owner and establish the reason for the consultation?</li><li>Did you use open questions first, then focused questions?</li><li>Did you acknowledge the owner's concerns and emotions?</li><li>Did you explain your reasoning and check understanding?</li><li>Did you communicate clearly with the veterinary nurse or team?</li></ul><p>Please enable the AI API key to generate richer, tailored feedback.</p>`;
+      const fallback = isTutorOnlySession
+        ? `<p>Live session completed. Automated detailed feedback is unavailable because the AI service is not configured. Here are a few clinical reasoning review points:</p><ul><li>Did you frame the presenting problem clearly and outline prioritized differential diagnoses?</li><li>Did you request relevant history, physical exam, and diagnostic findings systematically with clear clinical rationale?</li><li>Did you integrate the clinical findings to refine your differentials and justify your plan?</li><li>Did you engage thoughtfully with the veterinary tutor's probing questions?</li></ul><p>Please enable the AI API key to generate richer, tailored feedback.</p>`
+        : `<p>Live session completed. Automated detailed feedback is unavailable because the AI service is not configured. Here are a few communication review points:</p><ul><li>Did you greet the owner and establish the reason for the consultation?</li><li>Did you use open questions first, then focused questions?</li><li>Did you acknowledge the owner's concerns and emotions?</li><li>Did you explain your reasoning and check understanding?</li><li>Did you communicate clearly with the veterinary nurse or team?</li></ul><p>Please enable the AI API key to generate richer, tailored feedback.</p>`;
       return NextResponse.json({ feedback: fallback });
     }
 
     // Generate feedback via Gemini
     let feedbackContent = "";
     try {
-      const promptToSend = `${feedbackPrompt}\n\nTRANSCRIPT ROLE INTERPRETATION (STRICT):\n- "Student" is the learner being assessed.\n- "Owner" is the simulated client/patient owner.\n- "Veterinary Nurse" and "Lab Technician" are the simulated clinical team.\n- Attribute every observation to the correct speaker, and evaluate the student's communication with each role they interacted with.`;
+      const roleInterpretationLines = [
+        '- "Student" is the learner being assessed.',
+        ...(participants.hasOwner
+          ? ['- "Owner" is the simulated client/patient owner.']
+          : ['- There is NO simulated client/owner in this case — do NOT assess owner greeting, client empathy, or lay-language counseling.']),
+        ...(participants.hasTutor
+          ? ['- "Veterinarian / Tutor" is the simulated veterinary tutor/senior clinician guiding the student\'s clinical thinking and reasoning.']
+          : []),
+        ...(participants.hasNurse || participants.hasLabTech
+          ? ['- "Veterinary Nurse" and "Lab Technician" are the simulated clinical team.']
+          : []),
+        isTutorOnlySession
+          ? "- Attribute every observation to the correct speaker, and evaluate the student's clinical reasoning, diagnostic thinking, and structured discussion with the veterinary tutor."
+          : "- Attribute every observation to the correct speaker, and evaluate the student's communication and clinical reasoning with each role they interacted with.",
+      ];
+      const promptToSend = `${feedbackPrompt}\n\nTRANSCRIPT ROLE INTERPRETATION (STRICT):\n${roleInterpretationLines.join("\n")}`;
       feedbackContent = await generateGeminiText({
         prompt: promptToSend,
         temperature: 0.7,

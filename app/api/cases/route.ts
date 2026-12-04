@@ -17,6 +17,10 @@ import {
 } from "@/features/cases/services/caseCompletion";
 import { requireUser } from "@/app/api/_lib/auth";
 import { moveCaseAuthorFields, prepareCaseSettings } from "@/features/cases/utils/caseAuthorship";
+import {
+  hydrateCasePersonaInstructionFields,
+  moveCasePersonaInstructionFields,
+} from "@/features/cases/utils/casePersonaFields";
 import { validatePersonaVoices, type PersonaVoiceEntry } from "@/features/personas/utils/personaVoiceValidation";
 
 let openaiInstance: OpenAi | null = null;
@@ -44,7 +48,7 @@ function normalizeIncomingMedia(raw: unknown): CaseMediaItem[] {
 }
 
 function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknown> {
-  const next = moveCaseAuthorFields(body);
+  const next = moveCasePersonaInstructionFields(moveCaseAuthorFields(body));
 
   // Remove temporary UI-only fields that aren't database columns
   delete next["_ownerPersonaConfig"];
@@ -159,10 +163,11 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Case not found" }, { status: 404 });
     }
     if (row && typeof row === "object") {
-      const r = row as Record<string, unknown>;
+      const r = hydrateCasePersonaInstructionFields(row as Record<string, unknown>);
       if (!r.patient_breed && r.settings && typeof r.settings === "object" && (r.settings as any).patient_breed) {
         r.patient_breed = (r.settings as any).patient_breed;
       }
+      return NextResponse.json([r]);
     }
     return NextResponse.json([row]);
   }
@@ -174,10 +179,11 @@ export async function GET(req: Request) {
 
   const rows = (Array.isArray(data) ? data : []).map((row) => {
     if (row && typeof row === "object") {
-      const r = row as Record<string, unknown>;
+      const r = hydrateCasePersonaInstructionFields(row as Record<string, unknown>);
       if (!r.patient_breed && r.settings && typeof r.settings === "object" && (r.settings as any).patient_breed) {
         r.patient_breed = (r.settings as any).patient_breed;
       }
+      return r;
     }
     return row;
   });
@@ -323,7 +329,7 @@ export async function POST(req: Request) {
 
     const baseSpecies = typeof body["species"] === "string" ? body["species"] : null;
     scrubConflictingSpeciesStrings(body, baseSpecies);
-    applyCaseDefaults(body);
+    applyCaseDefaults(body, { selectedRoles });
     const submittedSettings = body["settings"];
 
     // Attempt to enrich and expand case fields by asking the LLM to complete
@@ -335,7 +341,7 @@ export async function POST(req: Request) {
       body = mergeAugmentedFields(body, parsedFromModel, {
         species: baseSpecies,
       });
-      body = moveCaseAuthorFields(body);
+      body = moveCasePersonaInstructionFields(moveCaseAuthorFields(body));
       if (submittedSettings) body["settings"] = submittedSettings;
       else delete body["settings"];
     } catch (llmErr) {

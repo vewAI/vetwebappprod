@@ -2,6 +2,7 @@ import { supabase } from "@/lib/supabase";
 import type { Case } from "../models/case";
 import { normalizeCaseMedia } from "@/features/cases/models/caseMedia";
 import { getCaseAuthorDetails, getCaseCreatorUserId } from "@/features/cases/utils/caseAuthorship";
+import { getCasePersonaInstructions, getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
 
 // Use shared singleton Supabase client to avoid multiple GoTrue instances
 
@@ -296,5 +297,7 @@ export function mapDbCaseToCase(dbCase: DbCase): Case {
     patientBreed: dbCase.patient_breed ?? (dbCase as any).settings?.patient_breed ?? undefined,
     patientAge: dbCase.patient_age ?? undefined,
     patientSex: dbCase.patient_sex ?? undefined,
+    personaInstructions: getCasePersonaInstructions(dbCase.settings),
+    selectedPersonaRoles: getCaseSelectedPersonaRoles(dbCase.settings),
   };
 }

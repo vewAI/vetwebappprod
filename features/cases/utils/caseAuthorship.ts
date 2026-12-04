@@ -70,7 +70,17 @@ export function prepareCaseSettings(
   creatorUserId: string,
   isNewCase: boolean,
 ): Record<string, unknown> {
-  const merged = { ...asRecord(existing), ...asRecord(incoming) };
+  const existingObj = asRecord(existing);
+  const incomingObj = asRecord(incoming);
+  const merged = { ...existingObj, ...incomingObj };
+
+  // Deep-merge persona_instructions so updating one persona's instructions never wipes another's.
+  if (existingObj.persona_instructions || incomingObj.persona_instructions) {
+    merged.persona_instructions = {
+      ...asRecord(existingObj.persona_instructions),
+      ...asRecord(incomingObj.persona_instructions),
+    };
+  }
   delete merged.createdByUserId;
 
   const recordedCreator = getCaseCreatorUserId(existing);

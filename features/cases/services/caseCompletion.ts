@@ -91,8 +91,15 @@ function ensureField(body: CasePayload, key: CaseFieldKey, value: string | Recor
   }
 }
 
-export function applyCaseDefaults(body: CasePayload) {
+export function applyCaseDefaults(
+  body: CasePayload,
+  options?: { selectedRoles?: string[] },
+) {
   const patientName = String(body["title"] ?? body["id"] ?? "the patient");
+  const omitOwnerDefaults =
+    Array.isArray(options?.selectedRoles) &&
+    options.selectedRoles.length > 0 &&
+    !options.selectedRoles.includes("owner");
 
   const species = String(body["species"] ?? "").trim();
   const speciesLower = species.toLowerCase();
@@ -168,18 +175,20 @@ export function applyCaseDefaults(body: CasePayload) {
   ensureField(body, "difficulty", difficulty_template);
   ensureField(body, "physical_exam_findings", physical_exam_findings_template);
   ensureField(body, "diagnostic_findings", diagnostic_findings_template);
-  ensureField(body, "owner_background", owner_background_template);
+  if (!omitOwnerDefaults) {
+    ensureField(body, "owner_background", owner_background_template);
+    ensureField(body, "owner_follow_up", owner_follow_up_template);
+    ensureField(body, "owner_follow_up_feedback", owner_follow_up_feedback_template);
+    ensureField(body, "owner_diagnosis", owner_diagnosis_template);
+    ensureField(body, "get_owner_prompt", get_owner_prompt_template);
+    ensureField(body, "get_owner_follow_up_prompt", get_owner_follow_up_prompt_template);
+    ensureField(body, "get_owner_follow_up_feedback_prompt", get_owner_follow_up_feedback_prompt_template);
+    ensureField(body, "get_owner_diagnosis_prompt", get_owner_diagnosis_prompt_template);
+  }
   ensureField(body, "history_feedback", history_feedback_template);
-  ensureField(body, "owner_follow_up", owner_follow_up_template);
-  ensureField(body, "owner_follow_up_feedback", owner_follow_up_feedback_template);
-  ensureField(body, "owner_diagnosis", owner_diagnosis_template);
-  ensureField(body, "get_owner_prompt", get_owner_prompt_template);
   ensureField(body, "get_history_feedback_prompt", get_history_feedback_prompt_template);
   ensureField(body, "get_physical_exam_prompt", get_physical_exam_prompt_template);
   ensureField(body, "get_diagnostic_prompt", get_diagnostic_prompt_template);
-  ensureField(body, "get_owner_follow_up_prompt", get_owner_follow_up_prompt_template);
-  ensureField(body, "get_owner_follow_up_feedback_prompt", get_owner_follow_up_feedback_prompt_template);
-  ensureField(body, "get_owner_diagnosis_prompt", get_owner_diagnosis_prompt_template);
   ensureField(body, "get_overall_feedback_prompt", get_overall_feedback_prompt_template);
   if (body["is_published"] === undefined) {
     body["is_published"] = true;

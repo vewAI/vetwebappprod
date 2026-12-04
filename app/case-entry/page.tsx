@@ -11,6 +11,11 @@ import { getAccessToken, buildAuthHeaders } from "@/lib/auth-headers";
 import { useAuth } from "@/features/auth/services/authService";
 import ImageUploader from "@/components/ui/image-uploader";
 import { caseFieldMeta, createEmptyCaseFormState, orderedCaseFieldKeys, type CaseFieldKey, getFieldMeta } from "@/features/cases/fieldMeta";
+import {
+  extractLegacyOwnerNotesForTutor,
+  getCaseFieldDisplayMeta,
+  isCaseFieldVisibleForPersonas,
+} from "@/features/cases/utils/casePersonaFields";
 import { CaseMediaEditor } from "@/features/cases/components/case-media-editor";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
 import {
@@ -224,7 +229,7 @@ export default function CaseEntryForm() {
     if (draftRestored) return;
     const data = draft.restore();
     if (data) {
-      setForm(data.form);
+      setForm({ ...createEmptyCaseFormState(), ...data.form });
       setIntakeText(data.intakeText ?? "");
       if (data.savedCaseId) setSavedCaseId(data.savedCaseId);
       if (Array.isArray(data.selectedPersonaRoles)) {
@@ -863,19 +868,23 @@ Remain collaborative, use everyday language, and avoid offering your own medical
       const get_overall_feedback_prompt_template =
         "Provide a comprehensive teaching summary covering communication, clinical reasoning, diagnostic planning, and professionalism observed across the entire case.";
 
+      const includesOwner = selectedPersonaRoles.includes("owner");
+
       ensure("diagnostic_findings", diagnostic_findings_template);
-      ensure("owner_background", owner_background_template);
+      if (includesOwner) {
+        ensure("owner_background", owner_background_template);
+        ensure("owner_follow_up", owner_follow_up_template);
+        ensure("owner_follow_up_feedback", owner_follow_up_feedback_template);
+        ensure("owner_diagnosis", owner_diagnosis_template);
+        ensure("get_owner_prompt", get_owner_prompt_template);
+        ensure("get_owner_follow_up_prompt", get_owner_follow_up_prompt_template);
+        ensure("get_owner_follow_up_feedback_prompt", get_owner_follow_up_feedback_prompt_template);
+        ensure("get_owner_diagnosis_prompt", get_owner_diagnosis_prompt_template);
+      }
       ensure("history_feedback", history_feedback_template);
-      ensure("owner_follow_up", owner_follow_up_template);
-      ensure("owner_follow_up_feedback", owner_follow_up_feedback_template);
-      ensure("owner_diagnosis", owner_diagnosis_template);
-      ensure("get_owner_prompt", get_owner_prompt_template);
       ensure("get_history_feedback_prompt", get_history_feedback_prompt_template);
       ensure("get_physical_exam_prompt", get_physical_exam_prompt_template);
       ensure("get_diagnostic_prompt", get_diagnostic_prompt_template);
-      ensure("get_owner_follow_up_prompt", get_owner_follow_up_prompt_template);
-      ensure("get_owner_follow_up_feedback_prompt", get_owner_follow_up_feedback_prompt_template);
-      ensure("get_owner_diagnosis_prompt", get_owner_diagnosis_prompt_template);
       ensure("get_overall_feedback_prompt", get_overall_feedback_prompt_template);
 
       const headers = await buildAuthHeaders();
@@ -1161,19 +1170,33 @@ Remain collaborative, use everyday language, and avoid offering your own medical
         />
 
         {orderedCaseFieldKeys.map((key) => {
-          const meta = caseFieldMeta[key];
-          if (meta.isSystem || meta.isPersonaEditor || meta.isAvatarSelector) return null;
+          const baseMeta = caseFieldMeta[key];
+          if (baseMeta.isSystem || baseMeta.isPersonaEditor || baseMeta.isAvatarSelector) return null;
+          if (!isCaseFieldVisibleForPersonas(key, selectedPersonaRoles)) return null;
+          const meta = getCaseFieldDisplayMeta(key, selectedPersonaRoles);
           const helpId = meta.help ? `${key}-help` : undefined;
+          const legacyOwnerNotes =
+            key === "veterinarian_instructions" &&
+            !selectedPersonaRoles.includes("owner") &&
+            !form.veterinarian_instructions?.trim()
+              ? extractLegacyOwnerNotesForTutor(form)
+              : "";
+          const badgeNode = meta.personaBadge ? (
+            <span className="ml-2 inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              {meta.personaBadge}
+            </span>
+          ) : null;
 
           if (meta.options && meta.options.length > 0) {
             return (
               <div key={key}>
                 <label className="block font-medium mb-1" htmlFor={key}>
                   {meta.label}
+                  {badgeNode}
                 </label>
                 <select
                   name={key}
-                  value={form[key]}
+                  value={form[key] ?? ""}
                   onChange={handleChange}
                   className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                   aria-describedby={helpId}
@@ -1201,12 +1224,13 @@ Remain collaborative, use everyday language, and avoid offering your own medical
               <div key={key}>
                 <label className="block font-medium mb-1" htmlFor={key}>
                   {meta.label}
+                  {badgeNode}
                 </label>
                 <div className="space-y-2">
                   <ImageUploader existingUrl={form.image_url} onUpload={(url) => setForm((prev) => ({ ...prev, image_url: url }))} />
                   <Input
                     name={key}
-                    value={form[key]}
+                    value={form[key] ?? ""}
                     onChange={handleChange}
                     placeholder={meta.placeholder}
                     aria-describedby={helpId}
@@ -1227,12 +1251,32 @@ Remain collaborative, use everyday language, and avoid offering your own medical
               <div key={key}>
                 <label className="block font-medium mb-1" htmlFor={key}>
                   {meta.label}
+                  {badgeNode}
                 </label>
+                {legacyOwnerNotes && (
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-700 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                    <span>Notes were found in hidden Owner fields on this draft (nothing was deleted).</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          veterinarian_instructions: legacyOwnerNotes,
+                        }))
+                      }
+                    >
+                      Copy Owner notes into Tutor Instructions
+                    </Button>
+                  </div>
+                )}
                 <div className="flex items-start gap-2">
                   <Textarea
                     name={key}
                     autoComplete="off"
-                    value={form[key]}
+                    value={form[key] ?? ""}
                     onChange={handleChange}
                     placeholder={meta.placeholder}
                     aria-describedby={helpId}
@@ -1256,10 +1300,11 @@ Remain collaborative, use everyday language, and avoid offering your own medical
             <div key={key}>
               <label className="block font-medium mb-1" htmlFor={key}>
                 {meta.label}
+                {badgeNode}
               </label>
               <Input
                 name={key}
-                value={form[key]}
+                value={form[key] ?? ""}
                 onChange={handleChange}
                 placeholder={meta.placeholder}
                 aria-describedby={helpId}
@@ -1322,33 +1367,36 @@ Remain collaborative, use everyday language, and avoid offering your own medical
         </div>
       )}
 
-      {expandedField && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg max-w-2xl w-full p-6">
-            <h2 className="text-lg font-bold mb-2">{caseFieldMeta[expandedField]?.label ?? expandedField}</h2>
-            <Textarea
-              value={form[expandedField]}
-              onChange={handleChange}
-              name={expandedField}
-              autoComplete="off"
-              className="w-full h-64"
-              placeholder={caseFieldMeta[expandedField]?.placeholder}
-              aria-describedby={caseFieldMeta[expandedField]?.help ? `${expandedField}-help` : undefined}
-              rows={caseFieldMeta[expandedField]?.rows ?? 12}
-            />
-            {caseFieldMeta[expandedField]?.help && (
-              <p id={`${expandedField}-help`} className="mt-2 text-sm text-muted-foreground">
-                {caseFieldMeta[expandedField]?.help}
-              </p>
-            )}
-            <div className="flex justify-end mt-4">
-              <Button type="button" onClick={() => setExpandedField(null)}>
-                Close
-              </Button>
+      {expandedField && (() => {
+        const expandedMeta = getCaseFieldDisplayMeta(expandedField, selectedPersonaRoles);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg max-w-2xl w-full p-6">
+              <h2 className="text-lg font-bold mb-2">{expandedMeta?.label ?? expandedField}</h2>
+              <Textarea
+                value={form[expandedField] ?? ""}
+                onChange={handleChange}
+                name={expandedField}
+                autoComplete="off"
+                className="w-full h-64"
+                placeholder={expandedMeta?.placeholder}
+                aria-describedby={expandedMeta?.help ? `${expandedField}-help` : undefined}
+                rows={expandedMeta?.rows ?? 12}
+              />
+              {expandedMeta?.help && (
+                <p id={`${expandedField}-help`} className="mt-2 text-sm text-muted-foreground">
+                  {expandedMeta.help}
+                </p>
+              )}
+              <div className="flex justify-end mt-4">
+                <Button type="button" onClick={() => setExpandedField(null)}>
+                  Close
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Loading/Countdown Modal During Analysis */}
       {isAnalyzing && <AnalysisLoadingOverlay countdown={countdown} isVerifying={isVerifying} />}

@@ -36,8 +36,18 @@ export function usePersonaSwitcher(
     // Get persona data from directory
     const personaEntry = personaDirectory[personaRoleKey];
 
-    // Inject owner_background for owner personas
+    // Inject owner_background strictly for owner personas only
     const ownerBackground = personaRoleKey === "owner" ? caseItem.ownerBackground : undefined;
+
+    // Inject case-specific persona instructions strictly for the matching role only
+    const personaCaseInstructions =
+      personaRoleKey === "veterinarian" || personaRoleKey.startsWith("veterinarian-")
+        ? caseItem.personaInstructions?.veterinarian
+        : personaRoleKey === "veterinary-nurse"
+          ? caseItem.personaInstructions?.["veterinary-nurse"]
+          : personaRoleKey === "lab-technician"
+            ? caseItem.personaInstructions?.["lab-technician"]
+            : undefined;
 
     // Extract and format species-specific knowledge for nurse/lab personas
     let speciesKnowledge: string | undefined;
@@ -53,6 +63,7 @@ export function usePersonaSwitcher(
       stage,
       personaRoleKey,
       ownerBackground,
+      personaCaseInstructions,
       persona: personaEntry
         ? {
             displayName: personaEntry.displayName,

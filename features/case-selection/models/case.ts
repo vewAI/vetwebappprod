@@ -1,4 +1,5 @@
 import type { CaseMediaItem } from "@/features/cases/models/caseMedia";
+import type { CasePersonaInstructions } from "@/features/cases/utils/casePersonaFields";
 
 export type Case = {
     id: string
@@ -28,4 +29,6 @@ export type Case = {
     patientBreed?: string
     patientAge?: string
     patientSex?: string
+    personaInstructions?: CasePersonaInstructions
+    selectedPersonaRoles?: string[]
 };

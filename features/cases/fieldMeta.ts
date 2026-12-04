@@ -21,6 +21,9 @@ export type CaseFieldKey =
   | "physical_exam_findings"
   | "diagnostic_findings"
   | "learning_objectives"
+  | "veterinarian_instructions"
+  | "nurse_instructions"
+  | "lab_technician_instructions"
   | "owner_background"
   | "history_feedback"
   | "owner_follow_up"
@@ -256,6 +259,30 @@ const metaList: CaseFieldMeta[] = [
     help: "One objective per line. The AI feedback will evaluate the student against EACH of these objectives and report coverage — keep them observable and assessable from the consultation.",
     multiline: true,
     rows: 5,
+  },
+  {
+    key: "veterinarian_instructions",
+    label: "Veterinary Tutor Instructions",
+    placeholder: "How should the tutor open the case and guide the student's clinical reasoning? Which key differentials, questions, or diagnostic steps should they probe without giving away the answer?",
+    help: "Case-specific instructions fed ONLY to the Veterinarian / Tutor persona. The tutor stays calm, objective, and professional, guiding student reasoning and sharing clinical data only when asked.",
+    multiline: true,
+    rows: 6,
+  },
+  {
+    key: "nurse_instructions",
+    label: "Veterinary Nurse Case Instructions",
+    placeholder: "Optional case-specific notes for how the nurse should behave or what clinical/procedural context they should keep in mind for this case...",
+    help: "Optional case-specific guidance fed ONLY to the Veterinary Nurse persona (supplements the saved species nurse profile).",
+    multiline: true,
+    rows: 4,
+  },
+  {
+    key: "lab_technician_instructions",
+    label: "Lab Technician Case Instructions",
+    placeholder: "Optional case-specific notes for the lab technician (e.g. sample quality notes, pending tests, turnaround caveats)...",
+    help: "Optional case-specific guidance fed ONLY to the Lab Technician persona.",
+    multiline: true,
+    rows: 4,
   },
   {
     key: "owner_background",

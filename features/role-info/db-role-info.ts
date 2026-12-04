@@ -1,4 +1,8 @@
 import type { RoleInfo } from "./types";
+import {
+  getCasePersonaInstructions,
+  getCaseSelectedPersonaRoles,
+} from "@/features/cases/utils/casePersonaFields";
 
 // Utility helpers to safely pull strings from the case row returned by Supabase
 const getText = (
@@ -356,9 +360,21 @@ Stay true to the owner personality, collaborate willingly, and avoid offering di
 
 // --- Live (voice-to-voice) feedback prompt ---
 
+export type LiveFeedbackParticipants = {
+  hasOwner?: boolean;
+  hasTutor?: boolean;
+  hasNurse?: boolean;
+  hasLabTech?: boolean;
+};
+
+const speechToTextToleranceBlock = `SPEECH-TO-TEXT TOLERANCE (IMPORTANT):
+- This transcript was produced by automatic speech recognition, so phonetic mis-transcriptions are expected: e.g. "findings" captured as "fun facts", "liver" as "lever", or garbled anatomical terms, test names and drug names.
+- When a student utterance contains an odd word or phrase that has a plausible same-sounding clinical meaning, interpret it CHARITABLY as the intended clinical term. Do NOT count it as unclear, unprofessional, or vague language, and do NOT lower scores for it.
+- Only mention transcription artifacts if they recur frequently across the session — and then bring it up ONCE, briefly and kindly, as a possible dictation/enunciation pattern worth watching (e.g. "some words may have been mis-transcribed; consider speaking a bit slower for the microphone"), never as a professionalism failure.`;
+
 const liveVoiceCommunicationPreface = `VOICE-TO-VOICE COMMUNICATION ASSESSMENT
 
-This was a real-time voice conversation between the student and simulated personas (patient owner, veterinary nurse, etc.). Evaluate COMMUNICATION SKILLS in a spoken clinical interview context:
+This was a real-time voice conversation between the student and simulated personas (patient owner, veterinary nurse, veterinary tutor, etc.). Evaluate COMMUNICATION SKILLS in a spoken clinical interview context:
 
 - SPOKEN CLARITY: Did the student speak clearly, at an appropriate pace, and avoid excessive jargon?
 - ACTIVE LISTENING: Did the student respond directly to what the persona said, or did they ignore verbal cues?
@@ -366,16 +382,13 @@ This was a real-time voice conversation between the student and simulated person
 - CONVERSATIONAL FLOW: Was the dialogue natural and responsive, or stilted and one-sided?
 - REAL-TIME ADAPTABILITY: Did the student adapt their questions based on the persona's responses?
 - PAUSE & REFLECT: Did the student allow the persona to finish speaking before responding?
-- INTERPROFESSIONAL COMMUNICATION: When interacting with the veterinary nurse or other team members, did the student communicate clearly, delegate appropriately, and show respect for team roles?
+- INTERPROFESSIONAL COMMUNICATION: When interacting with the veterinary nurse, veterinary tutor, or other team members, did the student communicate clearly, delegate appropriately, and show respect for team roles?
 
 NOTE: Since this is a voice interaction, you cannot observe body language or written communication.
 Focus your evaluation entirely on what was SAID and how it was structured verbally.
-The transcript labels are "Student" (the learner), "Owner" (the simulated client), and "Veterinary Nurse" / "Lab Technician" (the simulated clinical team).
+The transcript labels are "Student" (the learner), "Owner" (the simulated client), "Veterinarian / Tutor" (the simulated clinical tutor/colleague), and "Veterinary Nurse" / "Lab Technician" (the simulated clinical team).
 
-SPEECH-TO-TEXT TOLERANCE (IMPORTANT):
-- This transcript was produced by automatic speech recognition, so phonetic mis-transcriptions are expected: e.g. "findings" captured as "fun facts", "liver" as "lever", or garbled anatomical terms, test names and drug names.
-- When a student utterance contains an odd word or phrase that has a plausible same-sounding clinical meaning, interpret it CHARITABLY as the intended clinical term. Do NOT count it as unclear, unprofessional, or vague language, and do NOT lower communication scores for it.
-- Only mention transcription artifacts if they recur frequently across the session — and then bring it up ONCE, briefly and kindly, as a possible dictation/enunciation pattern worth watching (e.g. "some words may have been mis-transcribed; consider speaking a bit slower for the microphone"), never as a professionalism failure.
+${speechToTextToleranceBlock}
 - Base your communication assessment on structure, question sequence, empathy, delegation and clinical reasoning — not on spelling or word-choice artifacts introduced by the transcription.`;
 
 const defaultLiveFeedbackCaseFocus = `LIVE SESSION EVALUATION FOCUS
@@ -386,15 +399,111 @@ Judge the student on:
 - INFORMATION GATHERING: Did they explore the owner's concerns, expectations, and perspective thoroughly?
 - VERBAL EMPATHY: Did they acknowledge emotions, worries, or constraints the persona expressed?
 - EXPLANATION & PLANNING: When presenting findings or recommendations, did they explain reasoning clearly and check understanding?
-- TEAM COMMUNICATION: When interacting with the nurse or other team members, was communication clear, respectful, and professional?
+- TEAM COMMUNICATION: When interacting with the nurse, tutor, or other team members, was communication clear, respectful, and professional?
 - CLOSURE: Did they summarize, confirm the plan, and provide clear follow-up instructions?
 
 FLAG EXPLICITLY: When the transcript omits one of these areas or shows weak communication — this is evidence of a communication gap that should be addressed in feedback.`;
 
+const tutorLedLiveFeedbackInstructions = `CLINICAL REASONING & VETERINARY TUTOR SESSION ASSESSMENT
+
+This was a real-time voice clinical reasoning session between a veterinary student ("Student") and a simulated veterinary tutor ("Veterinarian / Tutor", plus any clinical team members shown in the transcript).
+
+CRITICAL SESSION SCOPE (NO CLIENT / OWNER PRESENT):
+- There is NO simulated animal owner/client in this session.
+- Do NOT penalize the student for not greeting an owner, not using lay language, not exploring owner emotions/finances, or not delivering client discharge counseling.
+- Evaluate CLINICAL THINKING, DIAGNOSTIC REASONING, SYSTEMATIC DATA GATHERING, AND PROFESSIONAL CLINICAL DISCOURSE with the veterinary tutor.
+
+PERFORMANCE vs COMPETENCE:
+- Rate what the student ACTUALLY DEMONSTRATED in the transcript, not what they might know implicitly. Cite specific transcript turns as evidence.
+
+---
+
+CLINICAL REASONING EVALUATION DOMAINS
+
+1. PROBLEM FRAMING & DIFFERENTIAL DIAGNOSIS
+   - Did the student synthesize the presenting complaint and signalment accurately?
+   - Did they generate a logical, prioritized list of differential diagnoses (rather than anchoring prematurely on one diagnosis)?
+
+2. TARGETED, JUSTIFIED DATA GATHERING
+   - Did they request specific, relevant history details, physical examination findings, and diagnostic tests in a logical order?
+   - Did they justify why a requested examination or test would help narrow the differential list?
+
+3. INTERPRETATION & CLINICAL SYNTHESIS
+   - When clinical or laboratory findings were provided, did the student interpret them accurately and connect them to their working differentials?
+   - Did they distinguish key abnormalities from normal/incidental findings?
+
+4. DIAGNOSTIC & THERAPEUTIC PLAN REASONING
+   - Were proposed next steps, diagnostics, or management choices clinically appropriate, prioritized, and logically justified?
+
+5. RESPONSIVENESS TO TUTOR GUIDANCE & CLINICAL DISCOURSE
+   - Did the student engage thoughtfully with the tutor's probing questions and revise their reasoning when prompted?
+   - Was their spoken clinical reasoning structured, concise, and clear?
+
+---
+
+FEEDBACK SECTIONS (Mandatory Structure)
+
+**PERFORMANCE SNAPSHOT:** One concise paragraph summarizing the student's clinical reasoning performance in this tutor-led case.
+
+**CLINICAL REASONING STRENGTHS OBSERVED:** Bullet list of specific reasoning, questioning, or diagnostic synthesis moves done well, with transcript evidence. If none: "- None observed in this transcript."
+
+**CRITICAL GAPS IN CLINICAL REASONING:** Minimum 2-3 specific gaps (e.g., missed key differentials, unsystematic history/exam requests, missed interpretation of findings, or unjustified diagnostic choices), citing transcript evidence.
+
+**RECOMMENDED NEXT STEPS:** Concrete, actionable clinical reasoning steps to practice next time.
+
+**CLOSING SENTENCE:** Honest, objective, and constructive closing statement on the student's clinical reasoning development.
+
+---
+
+${speechToTextToleranceBlock}
+- Base your assessment on clinical logic, prioritization, data requests, and synthesis — never on ASR spelling/word-choice artifacts.`;
+
+function resolveIsTutorLedOnly(
+  caseRow: Record<string, unknown> | null,
+  participants?: LiveFeedbackParticipants,
+): boolean {
+  if (participants) {
+    if (participants.hasOwner) return false;
+    if (participants.hasTutor) return true;
+  }
+  const selectedRoles = getCaseSelectedPersonaRoles(caseRow?.settings);
+  if (selectedRoles && selectedRoles.length > 0) {
+    return selectedRoles.includes("veterinarian") && !selectedRoles.includes("owner");
+  }
+  return false;
+}
+
 export function getLiveFeedbackPrompt(
   caseRow: Record<string, unknown> | null,
-  context: string
+  context: string,
+  participants?: LiveFeedbackParticipants,
 ): string {
+  if (resolveIsTutorLedOnly(caseRow, participants)) {
+    const customLivePrompt = extractCaseField(caseRow, "get_live_feedback_prompt");
+    const customRubric = extractCaseField(caseRow, "history_feedback");
+    const tutorInstructions = getCasePersonaInstructions(caseRow?.settings).veterinarian ?? "";
+
+    const priorityBlocks: string[] = [];
+    if (customLivePrompt) {
+      priorityBlocks.push(`Case-specific live feedback instructions:\n${customLivePrompt}`);
+    }
+    if (customRubric) {
+      priorityBlocks.push(`Case-specific clinical reasoning rubric:\n${customRubric}`);
+    }
+    if (tutorInstructions) {
+      priorityBlocks.push(
+        `Tutor case guide (context on what the tutor was probing — assess how well the student reasoned through these points):\n${tutorInstructions}`,
+      );
+    }
+
+    const casePriorities =
+      priorityBlocks.length > 0
+        ? `\n\nCASE-SPECIFIC PRIORITIES:\n${priorityBlocks.join("\n\n")}`
+        : "";
+
+    return `${tutorLedLiveFeedbackInstructions}${casePriorities}\n\nConversation transcript:\n${context}`;
+  }
+
   const overview = getText(
     caseRow,
     "get_live_feedback_prompt",

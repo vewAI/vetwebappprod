@@ -29,6 +29,12 @@ import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { WarningAlertModal } from "@/features/navigation/components/warning-alert-modal";
 import { CaseLibrary } from "@/features/case-selection/components/case-library";
 import { getCaseAuthorDetails } from "@/features/cases/utils/caseAuthorship";
+import {
+  extractLegacyOwnerNotesForTutor,
+  getCaseFieldDisplayMeta,
+  getCasePersonaInstructions,
+  isCaseFieldVisibleForPersonas,
+} from "@/features/cases/utils/casePersonaFields";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
 
 type CaseRecord = Record<string, unknown>;
@@ -177,7 +183,25 @@ export default function CaseViewerClient() {
       }
       const media = parseMedia((record as Record<string, unknown>)["media"]);
       const author = getCaseAuthorDetails(record["settings"], record["details"]);
-      setFormState({ ...record, media, author_name: author.authorName, author_institution: author.institutionName });
+      const personaInstructions = getCasePersonaInstructions(record["settings"]);
+      setFormState({
+        ...record,
+        media,
+        author_name: author.authorName,
+        author_institution: author.institutionName,
+        veterinarian_instructions:
+          typeof record["veterinarian_instructions"] === "string" && record["veterinarian_instructions"].trim().length > 0
+            ? record["veterinarian_instructions"]
+            : (personaInstructions.veterinarian ?? ""),
+        nurse_instructions:
+          typeof record["nurse_instructions"] === "string" && record["nurse_instructions"].trim().length > 0
+            ? record["nurse_instructions"]
+            : (personaInstructions["veterinary-nurse"] ?? ""),
+        lab_technician_instructions:
+          typeof record["lab_technician_instructions"] === "string" && record["lab_technician_instructions"].trim().length > 0
+            ? record["lab_technician_instructions"]
+            : (personaInstructions["lab-technician"] ?? ""),
+      });
       setMediaDraft(media);
     },
     [parseMedia],
@@ -1215,19 +1239,33 @@ export default function CaseViewerClient() {
         </div>
         {formState &&
           orderedCaseFieldKeys.map((key) => {
-            const meta = caseFieldMeta[key];
-            if (meta.isSystem || key === "is_published" || (!editable && (key === "author_name" || key === "author_institution"))) return null;
+            const baseMeta = caseFieldMeta[key];
+            if (baseMeta.isSystem || key === "is_published" || (!editable && (key === "author_name" || key === "author_institution"))) return null;
+            if (!isCaseFieldVisibleForPersonas(key, selectedPersonaRoles)) return null;
+            const meta = getCaseFieldDisplayMeta(key, selectedPersonaRoles);
             const helpId = meta.help ? `${key}-help` : undefined;
             const rawValue = formState[key];
             const automation = automationState[key];
             const isAutomatable = isCaseFieldAutomatable(key);
             const canAutoGenerate = editable && isAutomatable;
+            const legacyOwnerNotes =
+              key === "veterinarian_instructions" &&
+              !selectedPersonaRoles.includes("owner") &&
+              !formatValue(rawValue).trim()
+                ? extractLegacyOwnerNotesForTutor(formState)
+                : "";
+            const badgeNode = meta.personaBadge ? (
+              <span className="ml-2 inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                {meta.personaBadge}
+              </span>
+            ) : null;
 
             if (meta.options && meta.options.length > 0) {
               return (
                 <div key={key}>
                   <label className="block font-medium mb-1" htmlFor={key}>
                     {meta.label}
+                    {badgeNode}
                   </label>
                   <select
                     name={key}
@@ -1260,6 +1298,7 @@ export default function CaseViewerClient() {
                 <div key={key}>
                   <label className="block font-medium mb-1" htmlFor={key}>
                     {meta.label}
+                    {badgeNode}
                   </label>
                   <div className="flex items-start gap-2">
                     <input
@@ -1310,7 +1349,27 @@ export default function CaseViewerClient() {
                 <div key={key}>
                   <label className="block font-medium mb-1" htmlFor={key}>
                     {meta.label}
+                    {badgeNode}
                   </label>
+                  {legacyOwnerNotes && (
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-700 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                      <span>
+                        Notes were found in hidden Owner fields on this case (nothing has been deleted).
+                        {!editable ? " Click Edit to copy them into Tutor Instructions." : ""}
+                      </span>
+                      {editable && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => updateField("veterinarian_instructions", legacyOwnerNotes)}
+                        >
+                          Copy Owner notes into Tutor Instructions
+                        </Button>
+                      )}
+                    </div>
+                  )}
                   <div className="flex items-start gap-2">
                     <textarea
                       value={formatValue(rawValue, true)}
@@ -1322,7 +1381,7 @@ export default function CaseViewerClient() {
                       placeholder={meta.placeholder}
                       aria-describedby={helpId}
                       className={textareaFieldClass}
-                      rows={3}
+                      rows={meta.rows ?? 3}
                     />
                     <div className="flex flex-col gap-2">
                       <Button type="button" size="sm" onClick={() => setExpandedField(key)}>
@@ -1356,6 +1415,7 @@ export default function CaseViewerClient() {
               <div key={key}>
                 <label className="block font-medium mb-1" htmlFor={key}>
                   {meta.label}
+                  {badgeNode}
                 </label>
                 <div className="flex items-start gap-2">
                   <input
@@ -1415,29 +1475,32 @@ export default function CaseViewerClient() {
         )}
 
         {/* Modal for expanded field */}
-        {expandedField && (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className="bg-background text-foreground rounded-lg shadow-lg max-w-2xl w-full p-6">
-              <h2 className="text-lg font-bold mb-2">{caseFieldMeta[expandedField]?.label ?? expandedField}</h2>
-              <textarea
-                value={formatValue(formState?.[expandedField], true)}
-                id={`${expandedField}-expanded`}
-                name={expandedField}
-                autoComplete="off"
-                readOnly={!editable}
-                onChange={(e) => updateField(expandedField, e.target.value)}
-                className={`${textareaFieldClass} h-64`}
-                rows={caseFieldMeta[expandedField]?.rows ?? 12}
-              />
-              {caseFieldMeta[expandedField]?.help && <p className="mt-2 text-sm text-muted-foreground">{caseFieldMeta[expandedField]?.help}</p>}
-              <div className="flex justify-end mt-4">
-                <Button type="button" onClick={() => setExpandedField(null)}>
-                  Close
-                </Button>
+        {expandedField && (() => {
+          const expandedMeta = getCaseFieldDisplayMeta(expandedField, selectedPersonaRoles);
+          return (
+            <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+              <div className="bg-background text-foreground rounded-lg shadow-lg max-w-2xl w-full p-6">
+                <h2 className="text-lg font-bold mb-2">{expandedMeta?.label ?? expandedField}</h2>
+                <textarea
+                  value={formatValue(formState?.[expandedField], true)}
+                  id={`${expandedField}-expanded`}
+                  name={expandedField}
+                  autoComplete="off"
+                  readOnly={!editable}
+                  onChange={(e) => updateField(expandedField, e.target.value)}
+                  className={`${textareaFieldClass} h-64`}
+                  rows={expandedMeta?.rows ?? 12}
+                />
+                {expandedMeta?.help && <p className="mt-2 text-sm text-muted-foreground">{expandedMeta.help}</p>}
+                <div className="flex justify-end mt-4">
+                  <Button type="button" onClick={() => setExpandedField(null)}>
+                    Close
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         <WarningAlertModal
           isOpen={publishModal !== null}

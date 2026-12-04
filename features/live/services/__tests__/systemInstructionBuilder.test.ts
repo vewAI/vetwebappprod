@@ -194,7 +194,7 @@ describe("buildPersonaSystemInstruction", () => {
 
       expect(vetResult.displayName).toBe("Aaron Smith");
       expect(vetResult.systemInstruction).toContain("You are Aaron Smith, a veterinarian in a veterinary clinical simulation.");
-      expect(vetResult.systemInstruction).toContain("VETERINARIAN COLLEAGUE PERSONA RULES:");
+      expect(vetResult.systemInstruction).toContain("VETERINARIAN / TUTOR PERSONA RULES:");
       expect(vetResult.systemInstruction).toContain("You are Aaron Smith, an equine referring veterinarian.");
       expect(vetResult.systemInstruction).toContain("DISCLAIMER SUPPRESSION");
     });
