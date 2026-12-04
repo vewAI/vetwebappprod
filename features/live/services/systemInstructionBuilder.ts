@@ -3,6 +3,10 @@ import type { Stage } from "@/features/stages/types";
 import { CHAT_SYSTEM_GUIDELINE, DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
 import { LIVE_BRITISH_ACCENT, type PersonaInstruction } from "../types";
 import { resolveLiveStageType } from "../utils/normalizeStageType";
+import {
+  resolveStageDataPermissions,
+  type StageDataPermissions,
+} from "@/features/stages/utils/stageDataPermissions";
 
 type PersonaRow = {
   displayName?: string;
@@ -83,12 +87,14 @@ export function buildPersonaSystemInstruction(params: {
 
   const isTutor = isVeterinarianRole(personaRoleKey);
   const tutorDelegatesDataToNurse = isTutor && Boolean(hasClinicalDataTeam);
+  const stagePermissions = resolveStageDataPermissions(stage.settings, stageType);
 
   const clinicalData = buildClinicalDataSection(
     caseItem,
     personaRoleKey,
     stageType,
     tutorDelegatesDataToNurse,
+    stagePermissions,
   );
 
   const speciesKnowledgeSection = persona?.speciesKnowledge
@@ -110,6 +116,7 @@ export function buildPersonaSystemInstruction(params: {
     stageType,
     caseItem.difficulty,
     tutorDelegatesDataToNurse,
+    stagePermissions,
   );
   const accentSection = LIVE_BRITISH_ACCENT ? buildAccentSection() : "";
 
@@ -301,6 +308,7 @@ function buildClinicalDataSection(
   personaRoleKey: string,
   stageType?: string,
   tutorDelegatesDataToNurse = false,
+  stagePermissions?: StageDataPermissions,
 ): string {
   const isTutor = isVeterinarianRole(personaRoleKey);
   const isClinical =
@@ -314,6 +322,12 @@ function buildClinicalDataSection(
     caseItem.selectedPersonaRoles.length > 0 &&
     !caseItem.selectedPersonaRoles.includes("owner") &&
     caseItem.selectedPersonaRoles.includes("veterinarian");
+
+  const allowDiagnostics = isTutor
+    ? true
+    : stagePermissions?.isExplicit
+      ? stagePermissions.allowDiagnostics
+      : isNonOwnerTutorTeamCase || (stageType !== "history" && stageType !== "physical");
 
   const sections: string[] = [
     tutorDelegatesDataToNurse
@@ -331,15 +345,7 @@ function buildClinicalDataSection(
     sections.push(`\nPhysical Examination Findings:\n${formatPhysicalExamFindingsForClinicalData(caseItem.physicalExamFindings)}`);
   }
 
-  // For Nurse/Lab Tech during history or physical examination stages in standard owner cases,
-  // do NOT include diagnostic/lab results because lab tests have not been ordered yet.
-  // For the Veterinarian/Tutor, or for the Nurse/Lab Tech on a non-owner Tutor+Nurse case
-  // (where the student switches to Nurse on demand during clinical reasoning), keep diagnostic
-  // results available for on-demand release.
-  if (
-    caseItem.diagnosticFindings &&
-    (isTutor || isNonOwnerTutorTeamCase || (stageType !== "history" && stageType !== "physical"))
-  ) {
+  if (caseItem.diagnosticFindings && allowDiagnostics) {
     sections.push(`\nDiagnostic/Lab Results:\n${caseItem.diagnosticFindings}`);
   }
 
@@ -395,9 +401,10 @@ function getPersonaRules(
   stageType: string,
   difficulty?: string,
   tutorDelegatesDataToNurse = false,
+  stagePermissions?: StageDataPermissions,
 ): string {
   if (personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") {
-    return getNurseRules(stageType, difficulty);
+    return getNurseRules(stageType, difficulty, stagePermissions);
   }
   if (isVeterinarianRole(personaRoleKey)) {
     return getVeterinarianRules(tutorDelegatesDataToNurse);
@@ -420,7 +427,11 @@ function getVeterinarianRules(delegatesDataToNurse = false): string {
   ].join("\n");
 }
 
-function getNurseRules(stageType: string, difficulty?: string): string {
+function getNurseRules(
+  stageType: string,
+  difficulty?: string,
+  stagePermissions?: StageDataPermissions,
+): string {
   const rules = [
     "NURSE/LAB PERSONA RULES:",
     "GROUNDED FINDINGS REGISTRY (CANONICAL LOOKUP - ZERO HALLUCINATION): All examination findings, vitals, measurements, and test results are stored in the canonical clinical database and delivered exclusively through the system's written results interface. NEVER invent, fabricate, approximate, or hallucinate physical findings, lab numbers, or test results. If the student asks for a finding that has not been recorded, state clearly that it is not recorded in the patient file. Never speak guessed numbers or speculative findings.",
@@ -453,7 +464,18 @@ function getNurseRules(stageType: string, difficulty?: string): string {
     "17) EQUINE CLINICAL DISTINCTION - DIGITAL PULSES VS PERIPHERAL PULSES (CRITICAL): In horses and equine cases, DIGITAL PULSES (palmar/plantar digital arterial pulse of the feet/digits) are a completely separate, independent clinical entity from PERIPHERAL ARTERIAL PULSES (facial, transverse facial, or submandibular arteries). They must NEVER be treated as extensions of each other, grouped together, or conflated. When the veterinarian asks for digital pulses, report/acknowledge ONLY the digital pulses. NEVER report, group, or mention peripheral pulses when asked about digital pulses, and NEVER mention digital pulses when asked about pulses or peripheral pulses."
   );
 
-  if (stageType === "physical") {
+  const labsUnlockedInStage = Boolean(
+    stagePermissions?.isExplicit ? stagePermissions.allowDiagnostics : stageType === "laboratory",
+  );
+  const physicalUnlockedInStage = Boolean(
+    stagePermissions?.isExplicit ? stagePermissions.allowPhysical : stageType === "physical",
+  );
+
+  if (physicalUnlockedInStage && labsUnlockedInStage) {
+    rules.push(
+      "14) FLUID STAGE DATA RELEASE: Both physical examination findings and laboratory/diagnostic results are unlocked in this stage. Release ONLY the specific recorded examination parameter or laboratory test the student explicitly requests into the Result Panel, keeping verbal confirmations ultra-short ('Recorded.', 'Results released.') and never volunteering unrequested findings or interpreting results."
+    );
+  } else if (stageType === "physical" && !labsUnlockedInStage) {
     rules.push(
       "14) STAGE BOUNDARY - NO LABS YET (CRITICAL): In this Physical Examination stage, laboratory tests and diagnostics have NOT been run or ordered yet. You ONLY have physical examination findings.",
       "15) If the student asks about lab tests, bloodwork, imaging, or diagnostics: clarify that lab tests have not been ordered or performed yet and will be planned in the next stage. NEVER say lab results are in the panel during the physical exam stage, because none exist yet.",

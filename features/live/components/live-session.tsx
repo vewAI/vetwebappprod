@@ -36,6 +36,7 @@ import {
   resolveEffectiveStagePersonaRole,
   resolveVisibleLivePersonaRoles,
 } from "../utils/resolveLivePersonas";
+import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
 import { Button } from "@/components/ui/button";
 import { FileText, Download, Copy, Check, PanelLeft } from "lucide-react";
 
@@ -288,6 +289,8 @@ export function LiveSession({
   // triggered by the student's requests in the CURRENT stage, debounced so
   // speech settles before the lookup.
   const [revealedFindings, setRevealedFindings] = useState<RevealedFinding[]>([]);
+  const revealedFindingsRef = useRef<RevealedFinding[]>([]);
+  revealedFindingsRef.current = revealedFindings;
 
   // Ensure findings panel starts completely empty at the beginning of a consultation (stage 0)
   useEffect(() => {
@@ -314,13 +317,20 @@ export function LiveSession({
     if (signature === findingsSignatureRef.current) return;
     const currentStage = progress.stages[progress.currentStageIndex];
     const normalizedCurrentStageType = resolveLiveStageType(currentStage);
+    const stagePermissions = resolveStageDataPermissions(
+      currentStage?.settings,
+      normalizedCurrentStageType,
+    );
     const isNonOwnerTutorTeamCase = Boolean(
       caseItem.selectedPersonaRoles &&
         caseItem.selectedPersonaRoles.length > 0 &&
         !caseItem.selectedPersonaRoles.includes("owner") &&
         caseItem.selectedPersonaRoles.includes("veterinarian"),
     );
-    if (normalizedCurrentStageType === "history" && !isNonOwnerTutorTeamCase) {
+    const stageAllowsAnyData = stagePermissions.isExplicit
+      ? stagePermissions.allowPhysical || stagePermissions.allowDiagnostics
+      : isNonOwnerTutorTeamCase || normalizedCurrentStageType !== "history";
+    if (!stageAllowsAnyData) {
       findingsSignatureRef.current = signature;
       return;
     }
@@ -349,7 +359,9 @@ export function LiveSession({
           return;
         }
 
-        const userText = stageUserMessages.join(", ").slice(0, 1800);
+        // Keep the most recent 1800 chars so late requests in long multi-loop fluid stages
+        // are never truncated (earlier revealed findings remain accumulated in state).
+        const userText = stageUserMessages.join(", ").slice(-1800);
 
         const accessToken = await getAccessToken().catch(() => null);
         const res = await fetch("/api/live/findings", {
@@ -363,6 +375,7 @@ export function LiveSession({
             userText,
             assistantText: lastAssistant?.content ?? "",
             stageType: normalizedCurrentStageType,
+            stageId: currentStage?.id ?? "",
             personaRoleKey: activePersonaKey,
           }),
         });
@@ -530,7 +543,12 @@ export function LiveSession({
         // so the model keeps continuity instead of starting from zero; only
         // greet with the owner trigger on a truly fresh session.
         if (live.messages.length > 0) {
-          live.sendContext(buildConversationContext(live.messages, { viewerRoleKey: persona.roleKey }));
+          live.sendContext(
+            buildConversationContext(live.messages, {
+              viewerRoleKey: persona.roleKey,
+              revealedFindings: revealedFindingsRef.current,
+            }),
+          );
         } else if (persona.roleKey === "owner") {
           // The model often opens spontaneously; nudge with the trigger only
           // if it hasn't spoken after a grace period (prevents the double
@@ -612,7 +630,12 @@ export function LiveSession({
         // the conversation so far; skip the greeting trigger (the session is
         // not starting over).
         if (live.messages.length > 0) {
-          live.sendContext(buildConversationContext(live.messages, { viewerRoleKey: persona.roleKey }));
+          live.sendContext(
+            buildConversationContext(live.messages, {
+              viewerRoleKey: persona.roleKey,
+              revealedFindings: revealedFindingsRef.current,
+            }),
+          );
         } else if (persona.roleKey === "owner") {
           live.sendText(
             "[SYS_TRIGGER] This is the FIRST contact with the veterinarian. Greet them in ONE short sentence: state your exact name, your animal's name, and the main concern. Then stop and wait."
@@ -682,7 +705,13 @@ export function LiveSession({
       switchedPersonaRoleRef.current = personaStageKey;
       // Replay the transcript so a voice-change reconnect (owner↔nurse↔lab)
       // keeps continuity instead of treating the stage change as first contact.
-      live.switchPersona(persona, buildConversationContext(live.messages, { viewerRoleKey: persona.roleKey }));
+      live.switchPersona(
+        persona,
+        buildConversationContext(live.messages, {
+          viewerRoleKey: persona.roleKey,
+          revealedFindings: revealedFindingsRef.current,
+        }),
+      );
 
       // Nudge only on FORWARD stage movement: the incoming persona opens with
       // a role-appropriate line. The INITIAL persona never passes through here

@@ -190,6 +190,19 @@ export function normalizeExtractedStages(
 
     const rawPrompt = String(obj.stage_prompt ?? obj.stagePrompt ?? "").trim();
     const rawTransition = String(obj.transition_message ?? obj.transitionMessage ?? "").trim();
+    const isNonOwnerTutorCase =
+      Array.isArray(selectedPersonaRoles) &&
+      selectedPersonaRoles.length > 0 &&
+      !selectedPersonaRoles.includes("owner") &&
+      selectedPersonaRoles.includes("veterinarian");
+
+    const stageSettings: Record<string, unknown> = { stage_type: stageType };
+    if (isNonOwnerTutorCase && stageType !== "recheck_transition") {
+      // Non-owner Tutor / Tutor+Nurse reasoning cases default to fluid exam + lab availability
+      // so students can iterate between Tutor and Nurse within any stage.
+      stageSettings.allow_physical = true;
+      stageSettings.allow_diagnostics = true;
+    }
 
     normalized.push({
       title,
@@ -207,7 +220,7 @@ export function normalizeExtractedStages(
       is_active: true,
       min_user_turns: 0,
       min_assistant_turns: 0,
-      settings: { stage_type: stageType },
+      settings: stageSettings,
     });
   }
 

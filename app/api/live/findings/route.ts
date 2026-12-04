@@ -115,6 +115,7 @@ import {
   getDefaultBundledTests,
 } from "@/features/personas/utils/bundledTests";
 import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
+import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
 
 // Diagnostic/lab synonym groups — specific test modalities and panels.
 // Generic "labs" is intentionally excluded so asking "what labs do we have?"
@@ -963,6 +964,7 @@ export async function POST(request: Request) {
     const userText = typeof body?.userText === "string" ? body.userText.slice(0, 2000) : "";
     const assistantText = typeof body?.assistantText === "string" ? body.assistantText.slice(0, 4000) : "";
     const stageType = typeof body?.stageType === "string" ? body.stageType.slice(0, 60) : "";
+    const stageId = typeof body?.stageId === "string" ? body.stageId.trim().slice(0, 120) : "";
     const personaRoleKey = typeof body?.personaRoleKey === "string" ? body.personaRoleKey.slice(0, 60) : "";
     if (!caseId || (!userText.trim() && !assistantText.trim())) {
       return NextResponse.json({ error: "caseId and userText or assistantText are required" }, { status: 400 });
@@ -978,6 +980,24 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Case not found" }, { status: 404 });
     }
 
+    let stageSettings: unknown = undefined;
+    if (stageId) {
+      try {
+        const { data: stageRow } = await supabase
+          .from("case_stages")
+          .select("settings")
+          .eq("case_id", caseId)
+          .eq("id", stageId)
+          .maybeSingle();
+        if (stageRow && typeof stageRow === "object") {
+          stageSettings = (stageRow as Record<string, unknown>).settings;
+        }
+      } catch {
+        // Fallback stages or test mocks without case_stages table simply use defaults
+      }
+    }
+
+    const stagePermissions = resolveStageDataPermissions(stageSettings, stageType);
     const selectedRoles = getCaseSelectedPersonaRoles((caseRow as Record<string, unknown>).settings);
     const isNonOwnerTutorTeamNurseRequest = Boolean(
       selectedRoles &&
@@ -1032,7 +1052,9 @@ export async function POST(request: Request) {
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
 
     const physEntries = extractFindingsEntries(physText);
-    const physAllowed = isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("physical", stageType);
+    const physAllowed = stagePermissions.isExplicit
+      ? stagePermissions.allowPhysical
+      : isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("physical", stageType);
 
     if (physAllowed && (requestedCanonical.size > 0 || userText.trim())) {
       for (const entry of physEntries) {
@@ -1112,7 +1134,9 @@ export async function POST(request: Request) {
     // student explicitly requested (once the laboratory phase is reached).
     // Interpretive content is stripped — conclusions are the student's job.
     // Entries come back individually so the panel can render them as a table.
-    const diagAllowed = isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("diagnostic", stageType);
+    const diagAllowed = stagePermissions.isExplicit
+      ? stagePermissions.allowDiagnostics
+      : isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("diagnostic", stageType);
     const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
 
     if (diagAllowed && diagEntries.length > 0) {

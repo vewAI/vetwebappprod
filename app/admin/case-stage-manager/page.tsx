@@ -8,6 +8,10 @@ import { buildAuthHeaders } from "@/lib/auth-headers";
 import type { Case } from "@/features/case-selection/models/case";
 import { RecheckPlanEditor } from "@/features/stages/components/RecheckPlanEditor";
 import { newRecheckOutcome, validateRecheckOutcomes } from "@/features/stages/recheckPlan";
+import {
+  getDefaultStageDataPermissions,
+  resolveStageDataPermissions,
+} from "@/features/stages/utils/stageDataPermissions";
 import { Check, Loader2, AlertCircle, Plus, ArrowUp, ArrowDown, Trash2, Sparkles, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
@@ -479,6 +483,22 @@ export default function CaseStageManagerPage() {
             (Array.isArray(stage.settings.recheck_outcomes) && stage.settings.recheck_outcomes.length === 0))
             ? [newRecheckOutcome()]
             : stage.settings?.recheck_outcomes;
+        const typeDefaults = getDefaultStageDataPermissions(typeId);
+        const nextSettings: Record<string, unknown> = {
+          ...(stage.settings ?? {}),
+          stage_type: typeId,
+          ...(defaultOutcomes ? { recheck_outcomes: defaultOutcomes } : {}),
+        };
+        if (typeId === "recheck_transition") {
+          delete nextSettings.allow_physical;
+          delete nextSettings.allow_diagnostics;
+        } else if (
+          typeof nextSettings.allow_physical === "boolean" ||
+          typeof nextSettings.allow_diagnostics === "boolean"
+        ) {
+          nextSettings.allow_physical = typeDefaults.allowPhysical;
+          nextSettings.allow_diagnostics = typeDefaults.allowDiagnostics;
+        }
         return {
           ...stage,
           title: typeDef.defaultTitle,
@@ -491,10 +511,48 @@ export default function CaseStageManagerPage() {
           stage_prompt: typeId === "recheck_transition" ? "" : stage.stage_prompt,
           min_user_turns: typeId === "recheck_transition" ? 0 : stage.min_user_turns,
           min_assistant_turns: typeId === "recheck_transition" ? 0 : stage.min_assistant_turns,
+          settings: nextSettings,
+        };
+      }),
+    );
+  };
+
+  const setAllStagesFluid = (fluid: boolean) => {
+    clearSaveStatusOnEdit();
+    setStages((prev) =>
+      prev.map((stage) => {
+        const typeId = detectStageType(stage);
+        if (typeId === "recheck_transition") return stage;
+        const nextSettings = { ...(stage.settings ?? {}) };
+        if (fluid) {
+          nextSettings.allow_physical = true;
+          nextSettings.allow_diagnostics = true;
+        } else {
+          delete nextSettings.allow_physical;
+          delete nextSettings.allow_diagnostics;
+        }
+        return { ...stage, settings: nextSettings };
+      }),
+    );
+  };
+
+  const updateStageDataPermission = (
+    index: number,
+    key: "allow_physical" | "allow_diagnostics",
+    value: boolean,
+  ) => {
+    clearSaveStatusOnEdit();
+    setStages((prev) =>
+      prev.map((stage, idx) => {
+        if (idx !== index) return stage;
+        const typeId = detectStageType(stage);
+        const current = resolveStageDataPermissions(stage.settings, typeId);
+        return {
+          ...stage,
           settings: {
             ...(stage.settings ?? {}),
-            stage_type: typeId,
-            ...(defaultOutcomes ? { recheck_outcomes: defaultOutcomes } : {}),
+            allow_physical: key === "allow_physical" ? value : current.allowPhysical,
+            allow_diagnostics: key === "allow_diagnostics" ? value : current.allowDiagnostics,
           },
         };
       }),
@@ -762,7 +820,35 @@ export default function CaseStageManagerPage() {
         </div>
 
         <div className="rounded-xl border border-slate-300 bg-slate-100 p-3 dark:border-slate-700 dark:bg-slate-900">
-          <div className="mb-2 text-sm font-medium text-slate-900 dark:text-slate-100">Stage sequence overview</div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Stage sequence overview</div>
+            {stages.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => setAllStagesFluid(true)}
+                  disabled={saving || extractingStages}
+                  title="Allow students to request both physical exam findings and lab/diagnostic results from the Nurse in any active stage"
+                >
+                  Make all stages fluid (Exam + Labs open)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs"
+                  onClick={() => setAllStagesFluid(false)}
+                  disabled={saving || extractingStages}
+                  title="Reset stages to classic OSCE gating (exam in Physical stage, labs in Lab stage)"
+                >
+                  Reset to OSCE gating
+                </Button>
+              </div>
+            )}
+          </div>
           {stages.length === 0 ? (
             <div className="text-sm text-slate-600 dark:text-slate-300">No stages yet. Add one below.</div>
           ) : (
@@ -1021,6 +1107,52 @@ export default function CaseStageManagerPage() {
                   </select>
                 </label>}
               </div>
+
+              {detectStageType(stage) !== "recheck_transition" && (() => {
+                const perms = resolveStageDataPermissions(stage.settings, detectStageType(stage));
+                const isFluid = perms.allowPhysical && perms.allowDiagnostics;
+                return (
+                  <div className="rounded-lg border border-slate-300/80 bg-white/75 dark:border-slate-700 dark:bg-slate-900/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        <span>Clinical data available in this stage (via Nurse / Lab tab)</span>
+                        {isFluid && (
+                          <span className="rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 px-2 py-0.5 text-[10px] font-semibold">
+                            Fluid
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Controls which Result Panel findings the Nurse or Lab Tech can release when the student asks during this stage.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs font-medium">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={perms.allowPhysical}
+                          onChange={(e) =>
+                            updateStageDataPermission(index, "allow_physical", e.target.checked)
+                          }
+                          className="h-4 w-4 rounded border-slate-400 accent-primary"
+                        />
+                        <span>Physical exam available</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={perms.allowDiagnostics}
+                          onChange={(e) =>
+                            updateStageDataPermission(index, "allow_diagnostics", e.target.checked)
+                          }
+                          className="h-4 w-4 rounded border-slate-400 accent-primary"
+                        />
+                        <span>Labs &amp; diagnostics available</span>
+                      </label>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {detectStageType(stage) === "recheck_transition" ? (
                 <><label className="text-sm block">
