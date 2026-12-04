@@ -62,43 +62,52 @@ export async function GET(request: NextRequest) {
         configuredRoles && configuredRoles.length > 0 && !configuredRoles.includes("veterinary-nurse")
       );
 
-      const candidateSpecies =
-        (caseRow?.species as string | null) ||
-        (caseRow?.category as string | null) ||
-        caseRow?.title ||
-        caseRow?.description;
+      // Resolve species sequentially across species, category, title, description so a generic
+      // category like "Internal Medicine" never hides "Equine" / "horse" in the title.
+      const expectedSpeciesKey =
+        normalizeSpeciesKey(typeof caseRow?.species === "string" ? caseRow.species : null) ??
+        normalizeSpeciesKey(typeof caseRow?.category === "string" ? caseRow.category : null) ??
+        normalizeSpeciesKey(typeof caseRow?.title === "string" ? caseRow.title : null) ??
+        normalizeSpeciesKey(typeof caseRow?.description === "string" ? caseRow.description : null);
 
-      const expectedSpeciesKey = normalizeSpeciesKey(candidateSpecies);
       const nursePersona = basePersonas.find((p) => p.role_key === "veterinary-nurse");
       const currentSpec = (nursePersona?.metadata as Record<string, unknown> | null)
         ?.nurseSpecialization as Record<string, unknown> | undefined;
       const currentSpecKey =
         typeof currentSpec?.speciesKey === "string" ? currentSpec.speciesKey.trim().toLowerCase() : "";
 
-      const needsSpecializedNurse =
-        !nurseExcludedByCase &&
-        Boolean(candidateSpecies) &&
-        (!nursePersona ||
-          nursePersona.display_name === "Martin Lambert" ||
-          !currentSpec ||
-          (Boolean(expectedSpeciesKey) && currentSpecKey !== expectedSpeciesKey));
-
-      if (needsSpecializedNurse && candidateSpecies) {
-        const { applySpecializedNurse } = await import(
+      if (!nurseExcludedByCase && expectedSpeciesKey) {
+        const { applySpecializedNurse, getNurseForSpecies } = await import(
           "@/features/personas/services/nurseSpecializationService"
         );
-        await applySpecializedNurse(adminDb, caseId, candidateSpecies);
+        const expectedNurse = await getNurseForSpecies(adminDb, expectedSpeciesKey);
+        const nameMismatchesCanonical = Boolean(
+          expectedNurse?.displayName &&
+            nursePersona?.display_name &&
+            nursePersona.display_name !== expectedNurse.displayName,
+        );
 
-        const { data: refetched } = await adminDb
-          .from("case_personas")
-          .select(
-            "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
-          )
-          .eq("case_id", caseId)
-          .order("role_key", { ascending: true });
+        const needsSpecializedNurse =
+          !nursePersona ||
+          nursePersona.display_name === "Martin Lambert" ||
+          !currentSpec ||
+          currentSpecKey !== expectedSpeciesKey ||
+          nameMismatchesCanonical;
 
-        if (refetched && refetched.length > 0) {
-          basePersonas = refetched;
+        if (needsSpecializedNurse) {
+          await applySpecializedNurse(adminDb, caseId, expectedSpeciesKey, { force: true });
+
+          const { data: refetched } = await adminDb
+            .from("case_personas")
+            .select(
+              "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
+            )
+            .eq("case_id", caseId)
+            .order("role_key", { ascending: true });
+
+          if (refetched && refetched.length > 0) {
+            basePersonas = refetched;
+          }
         }
       }
     } catch (autoAssignErr) {

@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PersonaSeed } from "@/features/personas/models/persona";
 import { buildPersonaSeeds } from "@/features/personas/services/personaSeedService";
 import { applySpecializedNurse } from "@/features/personas/services/nurseSpecializationService";
+import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
 import { findDistinctAlternativeVoice, normalizeVoiceId } from "@/features/personas/utils/personaVoiceValidation";
 
 type DbPersonaRow = {
@@ -185,13 +186,13 @@ export async function ensureCasePersonas(
   // Attempt to apply a species-specialized nurse ONLY when veterinary-nurse is selected for this case.
   if (allowedRoles.has("veterinary-nurse")) {
     try {
-      const speciesCandidate =
-        String(caseBody?.["species"] ?? "").trim() ||
-        String(caseBody?.["category"] ?? "").trim() ||
-        String(caseBody?.["title"] ?? "").trim() ||
-        String(caseBody?.["description"] ?? "").trim();
-      if (speciesCandidate) {
-        await applySpecializedNurse(supabase, caseId, speciesCandidate);
+      const resolvedSpeciesKey =
+        normalizeSpeciesKey(typeof caseBody?.["species"] === "string" ? caseBody["species"] : null) ??
+        normalizeSpeciesKey(typeof caseBody?.["category"] === "string" ? caseBody["category"] : null) ??
+        normalizeSpeciesKey(typeof caseBody?.["title"] === "string" ? caseBody["title"] : null) ??
+        normalizeSpeciesKey(typeof caseBody?.["description"] === "string" ? caseBody["description"] : null);
+      if (resolvedSpeciesKey) {
+        await applySpecializedNurse(supabase, caseId, resolvedSpeciesKey, { force: true });
       }
     } catch (e) {
       console.warn("Failed to apply specialized nurse", e);

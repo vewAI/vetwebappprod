@@ -44,7 +44,12 @@ export async function getNurseForSpecies(supabase: SupabaseClient, species?: str
  * for role_key = 'veterinary-nurse'. Respects manually edited personas
  * (does not overwrite rows where generated_by === 'manual').
  */
-export async function applySpecializedNurse(supabase: SupabaseClient, caseId: string, species?: string | null): Promise<void> {
+export async function applySpecializedNurse(
+  supabase: SupabaseClient,
+  caseId: string,
+  species?: string | null,
+  options?: { force?: boolean },
+): Promise<void> {
   if (!caseId) return;
   const nurse = await getNurseForSpecies(supabase, species ?? null);
   if (!nurse) return;
@@ -63,17 +68,24 @@ export async function applySpecializedNurse(supabase: SupabaseClient, caseId: st
   }
 
   // Respect truly manual edits by professors ONLY when the nurse already belongs to the
-  // matching species specialization. Always replace legacy generic placeholders (e.g. Martin
-  // Lambert, unspecialized pool names) or nurses belonging to a different species.
+  // matching species specialization AND its display name matches the specialization record.
+  // Always replace legacy generic placeholders (e.g. Martin Lambert, unspecialized pool names
+  // like Isabella Chen) or nurses belonging to a different species.
   const existingSpec = (existing?.metadata as Record<string, unknown> | null)?.nurseSpecialization as
     | Record<string, unknown>
     | undefined;
   const existingSpecSpecies =
     typeof existingSpec?.speciesKey === "string" ? existingSpec.speciesKey.trim().toLowerCase() : "";
+  const existingSpecName =
+    typeof existingSpec?.displayName === "string" ? existingSpec.displayName.trim() : "";
   const matchesTargetSpecies = Boolean(
-    existingSpec && existingSpecSpecies && existingSpecSpecies === nurse.speciesKey.trim().toLowerCase(),
+    existingSpec &&
+      existingSpecSpecies &&
+      existingSpecSpecies === nurse.speciesKey.trim().toLowerCase() &&
+      (!existingSpecName || existing?.display_name === existingSpecName),
   );
   if (
+    !options?.force &&
     existing &&
     existing.generated_by === "manual" &&
     existing.display_name !== "Martin Lambert" &&

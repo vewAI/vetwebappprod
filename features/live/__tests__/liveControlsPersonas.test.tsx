@@ -2,6 +2,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { LiveControls } from "@/features/live/components/live-controls";
+import { resolveLivePersonaRoleKey } from "@/features/live/utils/resolveLivePersonaRoleKey";
+import { resolveEffectiveStagePersonaRole } from "@/features/live/utils/resolveLivePersonas";
 import { applySpecializedNurse } from "@/features/personas/services/nurseSpecializationService";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -122,5 +124,29 @@ describe("applySpecializedNurse species mismatch repair", () => {
     expect(upsertedRows).toHaveLength(1);
     expect(upsertedRows[0].display_name).toBe("Sarah Mitchell");
     expect(upsertedRows[0].role_key).toBe("veterinary-nurse");
+  });
+});
+
+describe("Tutor-first opening on Tutor + Nurse cases", () => {
+  it("honors explicit veterinarian personaRoleKey even on physical/diagnostic stage types", () => {
+    const role = resolveLivePersonaRoleKey({
+      id: "stage-1",
+      title: "Physical Examination & Reasoning",
+      description: "Discuss findings with tutor.",
+      role: "Dr. Aaron Smith",
+      personaRoleKey: "veterinarian",
+      completed: false,
+      settings: { stage_type: "physical", allow_physical: true, allow_diagnostics: true },
+    });
+    expect(role).toBe("veterinarian");
+  });
+
+  it("opens Stage 1 on veterinarian (Aaron) for Tutor + Nurse cases even if Stage 1 defaults to nurse", () => {
+    const effective = resolveEffectiveStagePersonaRole(
+      "veterinary-nurse",
+      ["veterinarian", "veterinary-nurse"],
+      { isFirstStage: true },
+    );
+    expect(effective).toBe("veterinarian");
   });
 });

@@ -39,7 +39,9 @@ export function usePersonaSwitcher(
     const stageRoleKey = resolveLivePersonaRoleKey(stage);
     const personaRoleKey =
       overrideRoleKey ??
-      resolveEffectiveStagePersonaRole(stageRoleKey, caseItem.selectedPersonaRoles);
+      resolveEffectiveStagePersonaRole(stageRoleKey, caseItem.selectedPersonaRoles, {
+        isFirstStage: currentStageIndex === 0,
+      });
 
     // Get persona data from directory
     const personaEntry = personaDirectory[personaRoleKey];

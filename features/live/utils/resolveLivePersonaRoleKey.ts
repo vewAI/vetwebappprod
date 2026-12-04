@@ -23,11 +23,11 @@ export function resolveLivePersonaRoleKey(stage: Stage | undefined | null): stri
   const settings = stage.settings as Record<string, unknown> | undefined;
   const stageType = typeof settings?.stage_type === "string" ? settings.stage_type : "";
 
-  // Explicit veterinarian / custom library persona assignment on the stage takes precedence on custom/unspecified stages
+  // Explicit veterinarian / tutor assignment on a stage ALWAYS takes precedence
+  // regardless of stage_type (so Tutor-led physical/diagnostic/custom stages open on the Tutor).
   if (
     stage.personaRoleKey &&
-    (stage.personaRoleKey === "veterinarian" || stage.personaRoleKey.startsWith("veterinarian-")) &&
-    (!stageType || stageType === "custom")
+    (stage.personaRoleKey === "veterinarian" || stage.personaRoleKey.startsWith("veterinarian-"))
   ) {
     return stage.personaRoleKey;
   }
@@ -38,9 +38,11 @@ export function resolveLivePersonaRoleKey(stage: Stage | undefined | null): stri
   }
 
   const text = `${stage.title ?? ""} ${stage.role ?? ""}`.toLowerCase();
+  if (text.includes("veterinarian") || text.includes("tutor")) {
+    return stage.personaRoleKey || "veterinarian";
+  }
   if (OWNER_HINTS.some((hint) => text.includes(hint))) return "owner";
   if (NURSE_HINTS.some((hint) => text.includes(hint))) return "veterinary-nurse";
-  if (text.includes("veterinarian")) return stage.personaRoleKey || "veterinarian";
 
   if (stage.personaRoleKey) return stage.personaRoleKey;
 

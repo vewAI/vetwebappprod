@@ -18,9 +18,21 @@ function normalizeSelectableRole(roleKey: string | null | undefined): LivePerson
 export function resolveEffectiveStagePersonaRole(
   stageRoleKey: string,
   selectedPersonaRoles?: readonly string[],
+  options?: { isFirstStage?: boolean },
 ): string {
   if (!selectedPersonaRoles || selectedPersonaRoles.length === 0) {
     return stageRoleKey;
+  }
+
+  // On non-owner Tutor-led cases (e.g. Tutor + Nurse), always open Stage 1 on the
+  // Veterinary Tutor so the student starts clinical reasoning with the Tutor and
+  // switches to the Nurse tab whenever exam findings or lab results are needed.
+  if (
+    options?.isFirstStage &&
+    !selectedPersonaRoles.includes("owner") &&
+    selectedPersonaRoles.includes("veterinarian")
+  ) {
+    return "veterinarian";
   }
 
   const normalizedStage = normalizeSelectableRole(stageRoleKey);
