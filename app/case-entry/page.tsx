@@ -37,7 +37,8 @@ import {
   findDistinctAlternativeVoice,
   normalizeVoiceId,
 } from "@/features/personas/utils/personaVoiceValidation";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Sparkles, X } from "lucide-react";
+import type { ExtractedCaseStage } from "@/features/stages/services/stageExtractor";
 
 type IntakeCompletionItem = {
   fieldKey: string;
@@ -54,6 +55,7 @@ type IntakeAnalysisResult = {
   completionPlan: IntakeCompletionItem[];
   missingCount: number;
   sourceSummary: string;
+  extractedStages?: ExtractedCaseStage[];
 };
 
 function isCaseFieldKey(value: string): value is CaseFieldKey {
@@ -129,6 +131,8 @@ export default function CaseEntryForm() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [countdown, setCountdown] = useState(120); // 2 minutes countdown
   const [analysis, setAnalysis] = useState<IntakeAnalysisResult | null>(null);
+  const [extractedStages, setExtractedStages] = useState<ExtractedCaseStage[]>([]);
+  const [saveExtractedStages, setSaveExtractedStages] = useState(true);
   const [showNurseModal, setShowNurseModal] = useState(false);
   const [nurseForModal, setNurseForModal] = useState<any | null>(null);
   const [wizardIndex, setWizardIndex] = useState(0);
@@ -463,6 +467,7 @@ export default function CaseEntryForm() {
     try {
       const fd = new FormData();
       fd.append("rawText", intakeText);
+      fd.append("selectedRoles", JSON.stringify(selectedPersonaRoles));
       if (intakeFile) {
         fd.append("sourceFile", intakeFile);
       }
@@ -484,6 +489,10 @@ export default function CaseEntryForm() {
 
       const result = data as IntakeAnalysisResult;
       setAnalysis(result);
+      if (Array.isArray(result.extractedStages) && result.extractedStages.length > 0) {
+        setExtractedStages(result.extractedStages);
+        setSaveExtractedStages(true);
+      }
       setWizardIndex(0);
       setReviewed({});
       // Split draft: identity fields go straight to form, clinical fields wait for chatbot review
@@ -739,6 +748,9 @@ export default function CaseEntryForm() {
       const payload: Record<string, unknown> = { ...form };
       payload["media"] = mediaItems;
       payload["_selectedPersonaRoles"] = selectedPersonaRoles;
+      if (saveExtractedStages && extractedStages.length > 0) {
+        payload["_extractedStages"] = extractedStages;
+      }
 
       const customPersonas: CustomCasePersonaConfig[] = [];
       if (selectedPersonaRoles.includes("veterinarian")) {
@@ -1325,6 +1337,61 @@ Remain collaborative, use everyday language, and avoid offering your own medical
             <div className="border border-dashed border-muted-foreground/40 rounded-lg p-4">
               <h3 className="text-lg font-medium mb-4">Case Media</h3>
               <CaseMediaEditor caseId={caseIdForMedia} value={mediaItems} onChange={setMediaItems} />
+            </div>
+          </div>
+        )}
+
+        {extractedStages.length > 0 && (
+          <div className="rounded-lg border border-primary/30 bg-primary/5 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-primary" />
+                <h3 className="text-sm font-semibold">
+                  Detected Case Stages from Document ({extractedStages.length})
+                </h3>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={saveExtractedStages}
+                  onChange={(e) => setSaveExtractedStages(e.target.checked)}
+                  className="h-4 w-4 rounded border-input"
+                />
+                Save these stages with the case
+              </label>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              These stages were extracted automatically from your uploaded document. You can refine or reorder them anytime in Stage Manager after saving.
+            </p>
+            <div className="space-y-2">
+              {extractedStages.map((stage, idx) => (
+                <div
+                  key={`${stage.title}-${idx}`}
+                  className="flex items-start justify-between gap-2 rounded-md border bg-background p-2.5 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-medium">
+                      {idx + 1}. {stage.title}{" "}
+                      <span className="ml-1 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                        {stage.role_label} · {stage.stage_type}
+                      </span>
+                    </div>
+                    {stage.description && (
+                      <p className="text-muted-foreground">{stage.description}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExtractedStages((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    title="Remove stage"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         )}

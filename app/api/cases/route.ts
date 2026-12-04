@@ -21,6 +21,7 @@ import {
   hydrateCasePersonaInstructionFields,
   moveCasePersonaInstructionFields,
 } from "@/features/cases/utils/casePersonaFields";
+import { normalizeExtractedStages } from "@/features/stages/services/stageExtractor";
 import { validatePersonaVoices, type PersonaVoiceEntry } from "@/features/personas/utils/personaVoiceValidation";
 
 let openaiInstance: OpenAi | null = null;
@@ -59,6 +60,8 @@ function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknow
   delete next["selected_persona_roles"];
   delete next["_customPersonas"];
   delete next["custom_personas"];
+  delete next["_extractedStages"];
+  delete next["extracted_stages"];
 
   // patient_breed: normalize and mirror to settings so it is always preserved
   if (next["patient_breed"] !== undefined && next["patient_breed"] !== "") {
@@ -249,6 +252,8 @@ export async function POST(req: Request) {
     const customPersonas: CustomCasePersonaInput[] = Array.isArray(rawCustomPersonas)
       ? (rawCustomPersonas.filter((p) => p && typeof p === "object") as CustomCasePersonaInput[])
       : [];
+    const rawExtractedStages = body["_extractedStages"] ?? body["extracted_stages"];
+    const incomingExtractedStages = Array.isArray(rawExtractedStages) ? rawExtractedStages : [];
 
     // Validate persona voices if supplied in payload: all selected personas must have distinct voices
     const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;
@@ -382,10 +387,62 @@ export async function POST(req: Request) {
         customPersonas,
       });
 
-      // If this case explicitly omits Owner (e.g. a Veterinarian-only or Tutor + Nurse case),
-      // seed a starter stage in case_stages so Live and Stage Manager open directly with the
-      // Veterinarian/primary persona instead of falling back to hardcoded Owner stages.
+      // If stages were extracted from the uploaded document during intake, persist them to case_stages
+      // when the case does not yet have saved stages.
+      let seededExtractedStages = false;
+      if (incomingExtractedStages.length > 0) {
+        try {
+          const { data: existingStages } = await supabase
+            .from("case_stages")
+            .select("id")
+            .eq("case_id", insertedCase.id)
+            .limit(1);
+
+          if (!existingStages || existingStages.length === 0) {
+            const personaNames: Partial<Record<"owner" | "veterinary-nurse" | "veterinarian" | "lab-technician", string>> = {};
+            for (const cp of customPersonas) {
+              if ((cp.roleKey === "veterinarian" || cp.roleKey === "lab-technician") && cp.displayName) {
+                personaNames[cp.roleKey] = cp.displayName;
+              }
+            }
+            const normalizedStages = normalizeExtractedStages(
+              incomingExtractedStages,
+              selectedRoles,
+              personaNames,
+            );
+            if (normalizedStages.length > 0) {
+              const stageRows = normalizedStages.map((s, idx) => ({
+                case_id: insertedCase.id,
+                sort_order: idx,
+                title: s.title,
+                description: s.description,
+                persona_role_key: s.persona_role_key,
+                role_label: s.role_label,
+                role_info_key: s.role_info_key,
+                feedback_prompt_key: s.feedback_prompt_key,
+                stage_prompt: s.stage_prompt,
+                transition_message: s.transition_message,
+                is_active: s.is_active,
+                min_user_turns: s.min_user_turns,
+                min_assistant_turns: s.min_assistant_turns,
+                settings: s.settings,
+              }));
+              const { error: insertStagesErr } = await supabase.from("case_stages").insert(stageRows);
+              if (!insertStagesErr) {
+                seededExtractedStages = true;
+              }
+            }
+          }
+        } catch (extractSeedErr) {
+          console.warn("Could not save extracted stages for new case:", extractSeedErr);
+        }
+      }
+
+      // If this case explicitly omits Owner (e.g. a Veterinarian-only or Tutor + Nurse case)
+      // and no stages were extracted from the document, seed a starter stage so Live and Stage Manager
+      // open directly with the Veterinarian/primary persona instead of hardcoded Owner stages.
       if (
+        !seededExtractedStages &&
         selectedRoles &&
         selectedRoles.length > 0 &&
         !selectedRoles.includes("owner") &&
@@ -486,6 +543,8 @@ export async function PUT(req: Request) {
     const customPersonas: CustomCasePersonaInput[] = Array.isArray(rawCustomPersonas)
       ? (rawCustomPersonas.filter((p) => p && typeof p === "object") as CustomCasePersonaInput[])
       : [];
+    const rawExtractedStages = body["_extractedStages"] ?? body["extracted_stages"];
+    const incomingExtractedStages = Array.isArray(rawExtractedStages) ? rawExtractedStages : [];
 
     // Validate persona voices if supplied in payload: all selected personas must not share a voice
     const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;

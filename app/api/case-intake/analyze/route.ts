@@ -3,6 +3,10 @@ import { generateCaseIntakeJson } from "../_lib/llm";
 import pdf from "pdf-parse";
 import mammoth from "mammoth";
 import { requireUser } from "@/app/api/_lib/auth";
+import {
+  extractStagesFromSourceText,
+  type ExtractedCaseStage,
+} from "@/features/stages/services/stageExtractor";
 
 type CompletionItem = {
   fieldKey: string;
@@ -184,6 +188,18 @@ export async function POST(request: NextRequest) {
     const formData = await request.formData();
     const rawTextInput = String(formData.get("rawText") ?? "").trim();
     const file = formData.get("sourceFile");
+    const rawSelectedRoles = formData.get("selectedRoles");
+    let selectedPersonaRoles: string[] | undefined;
+    if (typeof rawSelectedRoles === "string" && rawSelectedRoles.trim()) {
+      try {
+        const parsedRoles = JSON.parse(rawSelectedRoles);
+        if (Array.isArray(parsedRoles)) {
+          selectedPersonaRoles = parsedRoles.map((r) => String(r).trim()).filter(Boolean);
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    }
 
     let sourceFileText = "";
     let sourceFileName = "";
@@ -350,11 +366,26 @@ export async function POST(request: NextRequest) {
       };
     });
 
+    let extractedStages: ExtractedCaseStage[] = [];
+    try {
+      const stageResult = await extractStagesFromSourceText({
+        sourceText: combinedInput,
+        title: draftCase.title,
+        species: draftCase.species,
+        condition: draftCase.condition,
+        selectedPersonaRoles,
+      });
+      extractedStages = stageResult.stages;
+    } catch (stageErr) {
+      console.warn("[case-intake/analyze] Stage extraction failed (non-blocking):", stageErr);
+    }
+
     return NextResponse.json({
       draftCase,
       completionPlan,
       missingCount: completionPlan.filter((item) => item.isMissing).length,
       sourceSummary: String(parsed?.sourceSummary ?? "Análisis completado."),
+      extractedStages,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

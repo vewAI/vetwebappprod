@@ -8,7 +8,7 @@ import { buildAuthHeaders } from "@/lib/auth-headers";
 import type { Case } from "@/features/case-selection/models/case";
 import { RecheckPlanEditor } from "@/features/stages/components/RecheckPlanEditor";
 import { newRecheckOutcome, validateRecheckOutcomes } from "@/features/stages/recheckPlan";
-import { Check, Loader2, AlertCircle, Plus, ArrowUp, ArrowDown, Trash2 } from "lucide-react";
+import { Check, Loader2, AlertCircle, Plus, ArrowUp, ArrowDown, Trash2, Sparkles, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
 import {
@@ -319,6 +319,11 @@ export default function CaseStageManagerPage() {
   const [savedSnapshot, setSavedSnapshot] = useState<string>("[]");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [extractingStages, setExtractingStages] = useState(false);
+  const [extractNotice, setExtractNotice] = useState<string | null>(null);
+  const [showCustomExtract, setShowCustomExtract] = useState(false);
+  const [extractFile, setExtractFile] = useState<File | null>(null);
+  const [extractPasteText, setExtractPasteText] = useState("");
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [invalidStageIndex, setInvalidStageIndex] = useState<number | null>(null);
   const [error, setError] = useState<string>("");
@@ -424,6 +429,10 @@ export default function CaseStageManagerPage() {
     if (!selectedCaseId) return;
     setSaveStatus("idle");
     setInvalidStageIndex(null);
+    setExtractNotice(null);
+    setShowCustomExtract(false);
+    setExtractFile(null);
+    setExtractPasteText("");
     void loadStages(selectedCaseId);
   }, [selectedCaseId]);
 
@@ -611,6 +620,70 @@ export default function CaseStageManagerPage() {
     }
   };
 
+  const extractStages = async (mode: "saved_case" | "custom") => {
+    if (!selectedCaseId) return;
+    if (mode === "custom" && !extractFile && !extractPasteText.trim()) {
+      setError("Upload a document (.docx, .pdf, .txt) or paste a stage outline first.");
+      return;
+    }
+
+    setExtractingStages(true);
+    setError("");
+    setExtractNotice(null);
+    setInvalidStageIndex(null);
+
+    try {
+      let response: Response;
+      if (mode === "custom") {
+        const fd = new FormData();
+        if (extractPasteText.trim()) fd.append("rawText", extractPasteText.trim());
+        if (extractFile) fd.append("sourceFile", extractFile);
+        response = await fetch(`/api/cases/${encodeURIComponent(selectedCaseId)}/stages/extract`, {
+          method: "POST",
+          headers: await buildAuthHeaders(),
+          body: fd,
+        });
+      } else {
+        response = await fetch(`/api/cases/${encodeURIComponent(selectedCaseId)}/stages/extract`, {
+          method: "POST",
+          headers: await buildAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ mode: "saved_case" }),
+        });
+      }
+
+      const payload = (await response.json().catch(() => null)) as {
+        stages?: Array<Record<string, unknown>>;
+        summary?: string;
+        sourceOrigin?: string;
+        error?: string;
+      } | null;
+
+      if (!response.ok) {
+        throw new Error(payload?.error ?? `Stage extraction failed (${response.status})`);
+      }
+
+      const extracted = (payload?.stages ?? []).map(normalizeStage);
+      if (extracted.length === 0) {
+        throw new Error("No stages were detected in the document.");
+      }
+
+      clearSaveStatusOnEdit();
+      setStages(extracted);
+      setExtractNotice(
+        `Extracted ${extracted.length} stage${extracted.length === 1 ? "" : "s"} from ${payload?.sourceOrigin ?? "the case document"}. ${payload?.summary ?? ""} Review them below and click Save Changes to apply.`,
+      );
+      if (mode === "custom") {
+        setShowCustomExtract(false);
+        setExtractFile(null);
+        setExtractPasteText("");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtractingStages(false);
+    }
+  };
+
   const seedFromDefaults = async () => {
     if (!selectedCaseId) return;
     setSaving(true);
@@ -710,6 +783,97 @@ export default function CaseStageManagerPage() {
                   </React.Fragment>
                 );
               })}
+            </div>
+          )}
+        </div>
+
+        {/* Extract stages automatically from the uploaded document stored in Supabase or a new file */}
+        <div className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5 text-sm font-semibold">
+                <Sparkles className="h-4 w-4 text-primary" />
+                Extract Stages from Case Document
+              </div>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Reads the uploaded case document stored in Supabase (matching this case&apos;s selected personas) and populates the stage cards below for you to review before saving.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void extractStages("saved_case")}
+                disabled={!selectedCaseId || extractingStages || saving}
+              >
+                {extractingStages ? (
+                  <>
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    Extracting...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                    Extract from Saved Case
+                  </>
+                )}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setShowCustomExtract((prev) => !prev)}
+                disabled={extractingStages || saving}
+              >
+                <Upload className="mr-1.5 h-3.5 w-3.5" />
+                {showCustomExtract ? "Hide Upload / Paste" : "Upload Doc / Paste"}
+              </Button>
+            </div>
+          </div>
+
+          {showCustomExtract && (
+            <div className="rounded-lg border bg-background p-3 space-y-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="stage-extract-file">
+                  Upload a case document (.docx, .pdf, .txt)
+                </label>
+                <input
+                  id="stage-extract-file"
+                  type="file"
+                  accept=".docx,.doc,.pdf,.txt,.md"
+                  onChange={(e) => setExtractFile(e.target.files?.[0] ?? null)}
+                  className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-input file:bg-muted file:px-2.5 file:py-1.5 file:text-xs file:font-medium"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="stage-extract-text">
+                  Or paste the stage outline / document text
+                </label>
+                <textarea
+                  id="stage-extract-text"
+                  rows={4}
+                  value={extractPasteText}
+                  onChange={(e) => setExtractPasteText(e.target.value)}
+                  placeholder="Paste stages or case text here..."
+                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void extractStages("custom")}
+                  disabled={extractingStages || (!extractFile && !extractPasteText.trim())}
+                >
+                  {extractingStages ? "Extracting..." : "Extract from Uploaded Doc / Text"}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {extractNotice && (
+            <div className="rounded-md border border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-900 dark:text-emerald-200">
+              {extractNotice}
             </div>
           )}
         </div>
