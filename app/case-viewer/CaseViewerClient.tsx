@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { CaseHeroImage } from "@/features/cases/components/CaseHeroImage";
+import { CaseHeroImage, uploadCaseHeroImageFile } from "@/features/cases/components/CaseHeroImage";
 import axios from "axios";
 import { caseFieldMeta, orderedCaseFieldKeys, type CaseFieldKey } from "@/features/cases/fieldMeta";
 import { isCaseFieldAutomatable } from "@/features/prompts/services/casePromptAutomation";
@@ -83,6 +83,8 @@ export default function CaseViewerClient() {
   const [publishModal, setPublishModal] = useState<"publish" | "unpublish" | null>(null);
   const [formState, setFormState] = useState<CaseRecord | null>(null);
   const [coverModalOpen, setCoverModalOpen] = useState(false);
+  const [uploadingCoverFile, setUploadingCoverFile] = useState(false);
+  const inlineCoverFileInputRef = useRef<HTMLInputElement | null>(null);
   const [expandedField, setExpandedField] = useState<CaseFieldKey | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
@@ -1335,7 +1337,45 @@ export default function CaseViewerClient() {
                     {meta.label}
                     {badgeNode}
                   </label>
-                  <div className="flex items-start gap-2">
+                  <input
+                    ref={inlineCoverFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setUploadingCoverFile(true);
+                      updateAutomationStatus("image_url", () => ({
+                        loading: false,
+                        message: null,
+                        error: null,
+                      }));
+                      try {
+                        const uploadedUrl = await uploadCaseHeroImageFile(file, caseIdValue);
+                        updateField("image_url", uploadedUrl);
+                        updateAutomationStatus("image_url", () => ({
+                          loading: false,
+                          message: "Image uploaded — click Save to keep changes",
+                          error: null,
+                        }));
+                      } catch (err: unknown) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        updateAutomationStatus("image_url", () => ({
+                          loading: false,
+                          message: null,
+                          error: msg,
+                        }));
+                      } finally {
+                        setUploadingCoverFile(false);
+                        if (inlineCoverFileInputRef.current) {
+                          inlineCoverFileInputRef.current.value = "";
+                        }
+                        clearAutomationMessageLater("image_url");
+                      }
+                    }}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
                       name={key}
@@ -1344,23 +1384,23 @@ export default function CaseViewerClient() {
                       onChange={(e) => updateField(key, e.target.value)}
                       placeholder={meta.placeholder}
                       aria-describedby={helpId}
-                      className={inputFieldClass}
+                      className={`${inputFieldClass} flex-1 min-w-[220px]`}
                     />
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      onClick={() => setCoverModalOpen(true)}
-                      disabled={!editable}
+                      onClick={() => inlineCoverFileInputRef.current?.click()}
+                      disabled={!editable || uploadingCoverFile}
                     >
-                      Upload / Edit
+                      {uploadingCoverFile ? "Uploading..." : "Upload file"}
                     </Button>
                     <Button
                       type="button"
                       size="sm"
                       variant="secondary"
                       onClick={() => void handleAutoGenerateImage()}
-                      disabled={!editable || automation?.loading}
+                      disabled={!editable || automation?.loading || uploadingCoverFile}
                     >
                       {automation?.loading ? "Generating..." : "Auto-generate"}
                     </Button>

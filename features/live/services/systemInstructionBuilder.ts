@@ -7,7 +7,7 @@ import {
   resolveStageDataPermissions,
   type StageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
-import { isPlaceholderCaseFieldValue } from "@/features/cases/services/caseFieldExtractor";
+import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 
 type PersonaRow = {
   displayName?: string;

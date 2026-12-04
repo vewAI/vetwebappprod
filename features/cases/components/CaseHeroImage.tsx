@@ -54,6 +54,39 @@ export function normalizeHeroImageUrlInput(raw: string): { valid: true; url: str
   }
 }
 
+export async function uploadCaseHeroImageFile(file: File, caseId: string): Promise<string> {
+  const validationError = validateCaseImageFile(file);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
+  const ext = (file.name.split(".").pop() || "png").replace(/[^a-zA-Z0-9]/g, "").toLowerCase() || "png";
+  const safeCaseId = (caseId || "draft").replace(/[^a-zA-Z0-9_-]/g, "");
+  const path = `cases/${safeCaseId}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+
+  const { data, error: upError } = await supabase.storage
+    .from(CASE_IMAGE_BUCKET)
+    .upload(path, file, {
+      cacheControl: "3600",
+      upsert: false,
+      contentType: file.type || undefined,
+    });
+
+  if (upError || !data) {
+    throw upError ?? new Error("Upload failed");
+  }
+
+  const { data: urlData } = supabase.storage
+    .from(CASE_IMAGE_BUCKET)
+    .getPublicUrl(data.path);
+  const publicUrl = urlData?.publicUrl;
+  if (!publicUrl) {
+    throw new Error("Could not obtain public URL for uploaded image.");
+  }
+
+  return publicUrl;
+}
+
 export function CaseHeroImage({
   caseId,
   imageUrl,
@@ -124,44 +157,16 @@ export function CaseHeroImage({
   const handleUploadFile = async (file: File) => {
     setLocalError(null);
     setLocalSuccess(null);
-    const validationError = validateCaseImageFile(file);
-    if (validationError) {
-      setLocalError(validationError);
-      return;
-    }
 
     setUploading(true);
     try {
-      const ext = (file.name.split(".").pop() || "png").replace(/[^a-zA-Z0-9]/g, "").toLowerCase() || "png";
-      const safeCaseId = (caseId || "draft").replace(/[^a-zA-Z0-9_-]/g, "");
-      const path = `cases/${safeCaseId}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-
-      const { data, error: upError } = await supabase.storage
-        .from(CASE_IMAGE_BUCKET)
-        .upload(path, file, {
-          cacheControl: "3600",
-          upsert: false,
-          contentType: file.type || undefined,
-        });
-
-      if (upError || !data) {
-        throw upError ?? new Error("Upload failed");
-      }
-
-      const { data: urlData } = supabase.storage
-        .from(CASE_IMAGE_BUCKET)
-        .getPublicUrl(data.path);
-      const publicUrl = urlData?.publicUrl;
-      if (!publicUrl) {
-        throw new Error("Could not obtain public URL for uploaded image.");
-      }
-
+      const publicUrl = await uploadCaseHeroImageFile(file, caseId);
       setUrlDraft(publicUrl);
       onChangeUrl(publicUrl);
       setLocalSuccess("Picture uploaded. Click Save in the toolbar to keep your changes.");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setLocalError(`Upload failed: ${msg}`);
+      setLocalError(msg.startsWith("Please choose") || msg.startsWith("Image file") ? msg : `Upload failed: ${msg}`);
     } finally {
       setUploading(false);
       if (fileInputRef.current) {

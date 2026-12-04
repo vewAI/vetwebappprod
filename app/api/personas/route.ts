@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { requireUser } from "@/app/api/_lib/auth";
 import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
+import { classifyChatPersonaLabel } from "@/features/chat/utils/persona-guardrails";
 
 export async function GET(request: NextRequest) {
   const auth = await requireUser(request);
@@ -203,11 +204,15 @@ export async function GET(request: NextRequest) {
         for (const gp of globalCustom) {
           if (!gp.role_key || existingKeys.has(gp.role_key)) continue;
           const lowerRoleKey = String(gp.role_key).toLowerCase();
+          const classifiedGlobalRole = classifyChatPersonaLabel(gp.role_key);
           if (
             lowerRoleKey === "owner" ||
             lowerRoleKey === "veterinary-nurse" ||
             lowerRoleKey.startsWith("veterinary-nurse-") ||
-            lowerRoleKey.includes("nurse")
+            lowerRoleKey.includes("nurse") ||
+            lowerRoleKey.includes("assistant") ||
+            classifiedGlobalRole === "owner" ||
+            classifiedGlobalRole === "veterinary-nurse"
           ) {
             continue;
           }

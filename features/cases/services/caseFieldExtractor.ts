@@ -1,5 +1,8 @@
 import { generateCaseIntakeJson } from "@/app/api/case-intake/_lib/llm";
 import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
+import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
+
+export { isPlaceholderCaseFieldValue };
 
 export const AI_EXTRACTABLE_CASE_FIELDS = [
   "description",
@@ -22,23 +25,6 @@ const AI_EXTRACTABLE_SET = new Set<string>(AI_EXTRACTABLE_CASE_FIELDS);
 
 export function isAiExtractableCaseField(field: string): field is AiExtractableCaseField {
   return AI_EXTRACTABLE_SET.has(field);
-}
-
-/**
- * Detects legacy auto-filled placeholder instruction strings that describe
- * what an educator *should* write instead of containing actual case content.
- */
-export function isPlaceholderCaseFieldValue(value: unknown): boolean {
-  if (typeof value !== "string") return true;
-  const trimmed = value.trim();
-  if (!trimmed) return true;
-  return (
-    /^List physical exam findings for an? /i.test(trimmed) ||
-    /^Provide vital signs and pertinent positive\/negative findings/i.test(trimmed) ||
-    /^Share diagnostic results only for investigations/i.test(trimmed) ||
-    /^List the diagnostic data that is already available for this case/i.test(trimmed) ||
-    /^Role: [^\n]+ \(describe personality, communication style, and concerns\)/i.test(trimmed)
-  );
 }
 
 function asCleanString(value: unknown): string {
