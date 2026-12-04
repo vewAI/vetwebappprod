@@ -5,14 +5,30 @@ import { findDistinctAlternativeVoice, normalizeVoiceId } from "@/features/perso
 
 export async function getNurseForSpecies(supabase: SupabaseClient, species?: string | null): Promise<NurseSpecialization | null> {
   if (!species) return null;
-  const key = normalizeSpeciesKey(String(species));
+  const trimmed = String(species).trim();
+  const key = normalizeSpeciesKey(trimmed) ?? trimmed.toLowerCase();
   if (!key) return null;
 
-  const { data, error } = await supabase.from("nurse_specializations").select("*").eq("species_key", key).limit(1).maybeSingle();
+  let { data, error } = await supabase.from("nurse_specializations").select("*").eq("species_key", key).limit(1).maybeSingle();
 
   if (error) {
     console.error("Failed to fetch nurse specialization", error);
     return null;
+  }
+
+  // Fallback to case-insensitive lookup in case a specialization row was saved with mixed casing (e.g. "Equine")
+  if (!data) {
+    const selectBuilder = supabase.from("nurse_specializations").select("*") as unknown as {
+      ilike?: (col: string, pattern: string) => {
+        limit: (n: number) => { maybeSingle: () => Promise<{ data: typeof data; error: typeof error }> };
+      };
+    };
+    if (typeof selectBuilder?.ilike === "function") {
+      const ilikeRes = await selectBuilder.ilike("species_key", key).limit(1).maybeSingle();
+      if (!ilikeRes.error && ilikeRes.data) {
+        data = ilikeRes.data;
+      }
+    }
   }
 
   if (!data) return null;

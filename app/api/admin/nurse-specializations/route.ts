@@ -49,7 +49,10 @@ export async function POST(request: NextRequest) {
     mode,
   } = body;
 
-  if (!species_key || !display_name) {
+  const normalizedSpeciesKey =
+    typeof species_key === "string" ? species_key.trim().toLowerCase() : "";
+
+  if (!normalizedSpeciesKey || !display_name) {
     return NextResponse.json({ error: "species_key and display_name are required" }, { status: 400 });
   }
 
@@ -58,7 +61,7 @@ export async function POST(request: NextRequest) {
     const { data: existing, error: checkError } = await supabase
       .from("nurse_specializations")
       .select("id, display_name")
-      .eq("species_key", species_key)
+      .eq("species_key", normalizedSpeciesKey)
       .maybeSingle();
 
     if (checkError) {
@@ -68,7 +71,7 @@ export async function POST(request: NextRequest) {
     if (existing) {
       return NextResponse.json(
         {
-          error: `A nurse specialization for "${species_key}" already exists (${existing.display_name}). Edit the existing nurse card instead, or create this persona under another Persona Class (e.g. Veterinarian).`,
+          error: `A nurse specialization for "${normalizedSpeciesKey}" already exists (${existing.display_name}). Edit the existing nurse card instead, or create this persona under another Persona Class (e.g. Veterinarian).`,
         },
         { status: 409 }
       );
@@ -76,7 +79,7 @@ export async function POST(request: NextRequest) {
   }
 
   const row = {
-    species_key,
+    species_key: normalizedSpeciesKey,
     display_name,
     behavior_prompt: behavior_prompt ?? "",
     skills: skills ?? [],
@@ -101,7 +104,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const refreshedCases = await refreshSpecializedNurseCases(supabase, species_key);
+    const refreshedCases = await refreshSpecializedNurseCases(supabase, normalizedSpeciesKey);
     return NextResponse.json({ specialization: data, refreshedCases });
   } catch (syncError) {
     console.error("Saved nurse specialization but failed to refresh case personas", syncError);

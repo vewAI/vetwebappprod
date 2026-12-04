@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  getNurseForSpecies,
   refreshSpecializedNurseCases,
   validateSpeciesNurseForCase,
 } from "../nurseSpecializationService";
@@ -124,5 +125,36 @@ describe("validateSpeciesNurseForCase", () => {
       expect(res.speciesKey).toBe("equine");
       expect(res.nurse.displayName).toBe("Sarah Mitchell");
     }
+  });
+
+  it("matches mixed-case species_key rows (e.g. 'Equine') via case-insensitive fallback", async () => {
+    const mockSb = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            limit: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+          ilike: () => ({
+            limit: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: "eq-2",
+                  species_key: "Equine",
+                  display_name: "Sarah Mitchell",
+                  behavior_prompt: "Equine nurse",
+                  skills: [],
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as SupabaseClient;
+
+    const nurse = await getNurseForSpecies(mockSb, "Equine");
+    expect(nurse?.displayName).toBe("Sarah Mitchell");
   });
 });
