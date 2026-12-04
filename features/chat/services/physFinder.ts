@@ -14,7 +14,7 @@ export type PhysMatchResult = {
 };
 
 const ALIAS_MAP: Record<string, string[]> = {
-  heart_rate: ["hr", "heart rate", "heartbreak", "how great", "aaron", "age aaron", "h r", "h.r.", "hrr", "heartrate", "cardiac rate", "heart rhythm"],
+  heart_rate: ["hr", "heart rate", "heartbreak", "how great", "age aaron", "h r", "h.r.", "hrr", "heartrate", "cardiac rate", "heart rhythm"],
   pulse: [
     "pulse",
     "pulses",
@@ -65,7 +65,37 @@ const ALIAS_MAP: Record<string, string[]> = {
   ],
   lymph_nodes: ["lymph nodes", "lymph node", "submandibular", "prescapular", "retropharyngeal", "popliteal"],
   demeanour: ["demeanour", "demeanor", "mentation", "attitude", "mental status", "posture"],
-  thoracic_auscultation: ["lungs", "lung sounds", "heart sounds", "cardiac auscultation", "pulmonary", "chest auscultation"],
+  thoracic_auscultation: [
+    "lungs",
+    "lung sounds",
+    "lung auscultation",
+    "heart sounds",
+    "cardiac auscultation",
+    "respiratory auscultation",
+    "thoracic auscultation",
+    "pulmonary",
+    "pulmonary auscultation",
+    "chest auscultation",
+    "chest sounds",
+    "airway auscultation",
+  ],
+  tracheal_auscultation: [
+    "tracheal auscultation",
+    "tracheal sounds",
+    "trachea",
+    "tracheal",
+    "windpipe",
+    "upper airway auscultation",
+  ],
+  rebreathing: [
+    "rebreathing",
+    "rebreathing bag",
+    "rebreathing exam",
+    "rebreathing examination",
+    "rebreathing test",
+    "rebreathe",
+    "bag test",
+  ],
   auscultation: ["auscultation", "ausc", "stethoscope", "was quotation", "quotation"],
   rectal_palpation: ["rectal palpation", "rectal exam", "rectal palp", "rectal", "rectal examination", "feces", "faeces", "manure"],
   nasogastric_intubation: ["nasogastric intubation", "nasogastric tube", "ng tube", "nasogastric", "ngt"],
@@ -183,11 +213,14 @@ const TOKEN_TO_CANONICAL: Record<string, string> = (() => {
   // also add single-letter and key clinical shortcuts
   out["hr"] = "heart_rate";
   out["rr"] = "respiratory_rate";
-  out["aaron"] = "heart_rate";
   out["t"] = "temperature";
   out["bp"] = "blood_pressure";
   out["pulse"] = "pulse";
   out["pulses"] = "pulse";
+  out["trachea"] = "tracheal_auscultation";
+  out["tracheal"] = "tracheal_auscultation";
+  out["rebreathing"] = "rebreathing";
+  out["rebreathe"] = "rebreathing";
   out["muscles"] = "musculoskeletal";
   out["muscle"] = "musculoskeletal";
   out["musculoskeletal"] = "musculoskeletal";
@@ -241,6 +274,39 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     canonical.push(...GROUP_MAP.vitals);
   }
 
+  if (/\bage\s+aaron\b/i.test(normText)) {
+    if (!canonical.includes("heart_rate")) canonical.push("heart_rate");
+  }
+
+  if (/\b(?:rebreath\w*(?:\s+(?:bag|exam\w*|test))?|bag\s+test)\b/i.test(normText)) {
+    if (!canonical.includes("rebreathing")) canonical.push("rebreathing");
+  }
+
+  if (/\b(?:trachea(?:l)?(?:\s+(?:auscultat\w*|sounds?|exam\w*))?|windpipe)\b/i.test(normText)) {
+    if (!canonical.includes("tracheal_auscultation")) canonical.push("tracheal_auscultation");
+  }
+
+  if (/\b(?:respiratory|thoracic|lung|pulmonary|chest|airway)\s+(?:auscultat\w*|sounds?)\b/i.test(normText)) {
+    if (!canonical.includes("thoracic_auscultation")) canonical.push("thoracic_auscultation");
+  }
+
+  if (/\b(?:blood\s+pressure)\b/i.test(normText)) {
+    if (!canonical.includes("blood_pressure")) canonical.push("blood_pressure");
+  }
+
+  if (/\b(?:capillary\s+refill(?:\s+time)?)\b/i.test(normText)) {
+    if (!canonical.includes("capillary_refill_time")) canonical.push("capillary_refill_time");
+  }
+
+  if (/\b(?:mucous\s+membranes?|gum\s+colou?r|mm\s+colou?r)\b/i.test(normText)) {
+    if (!canonical.includes("mucous_membranes")) canonical.push("mucous_membranes");
+  }
+
+  if (/\b(?:gut\s+sounds?|skin\s+tent|skin\s+turgor)\b/i.test(normText)) {
+    if (/\bgut\s+sounds?\b/i.test(normText) && !canonical.includes("abdomen")) canonical.push("abdomen");
+    if (/\bskin\s+(?:tent|turgor)\b/i.test(normText) && !canonical.includes("hydration")) canonical.push("hydration");
+  }
+
   // Multi-word phrase matching directly on text
   const hasDigitalPulsePhrase = /\b(?:digital|palmar|plantar|hoof|foot)\s+pulses?\b|\bbounding\s+(?:digital\s+)?pulses?\b/i.test(normText);
   if (hasDigitalPulsePhrase) {
@@ -278,15 +344,26 @@ export function parseRequestedKeys(text: string): RequestedKeys {
       }
       if (!canonical.includes(c)) canonical.push(c);
     } else {
-      // try alias map: short aliases (<= 2 chars like "t", "hr", "rr", "bp") must be an
-      // exact match to avoid false positives (e.g. single-letter "t" matching any word containing 't')
+      // Single-word alias matching only: never match a bare token against the first word
+      // of a multi-word alias (e.g. "blood" must not trigger "blood pressure", and "heart"
+      // must not trigger "heart sounds" / thoracic_auscultation).
       for (const [canon, aliases] of Object.entries(ALIAS_MAP)) {
         const hit = aliases.some((a) => {
-          const first = a.split(" ")[0];
-          if (first.length <= 2) {
-            return plain === first;
+          if (a.includes(" ")) {
+            // Preserve legacy phrasing like "about respiratory and heart rate" where the
+            // student says "respiratory ... rate" or "heart ... rate" across a conjunction.
+            if (canon === "respiratory_rate" && (plain === "respiratory" || plain === "breathing") && /\brate\b/i.test(normText)) {
+              return true;
+            }
+            if (canon === "heart_rate" && (plain === "heart" || plain === "cardiac") && /\b(?:rate|rhythm)\b/i.test(normText)) {
+              return true;
+            }
+            return false;
           }
-          return plain === first || (first.length >= 4 && plain.startsWith(first));
+          if (a.length <= 2) {
+            return plain === a;
+          }
+          return plain === a || (a.length >= 4 && plain.startsWith(a));
         });
         if (hit) {
           if (canon === "pulse" && hasDigitalPulsePhrase && !hasPeripheralPulsePhrase) {
@@ -380,7 +457,7 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
   ],
   ballottement: ["ballottement", "ballottement was", "ballott"],
   temperature: ["temp", "temperature"],
-  heart_rate: ["heart rate", "aaron", "age aaron", "hr", "heartrate", "cardiac rate", "heart rhythm"],
+  heart_rate: ["heart rate", "age aaron", "hr", "heartrate", "cardiac rate", "heart rhythm"],
   pulse: [
     "pulse",
     "pulses",
@@ -421,7 +498,37 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
   ],
   lymph_nodes: ["lymph nodes", "lymph node", "submandibular", "prescapular", "retropharyngeal"],
   demeanour: ["demeanour", "demeanor", "mentation", "attitude", "mental status"],
-  thoracic_auscultation: ["lungs", "lung sounds", "heart sounds", "cardiac auscultation", "respiratory auscultation", "pulmonary", "chest auscultation"],
+  thoracic_auscultation: [
+    "lungs",
+    "lung sounds",
+    "lung auscultation",
+    "heart sounds",
+    "cardiac auscultation",
+    "respiratory auscultation",
+    "thoracic auscultation",
+    "pulmonary",
+    "pulmonary auscultation",
+    "chest auscultation",
+    "chest sounds",
+    "airway auscultation",
+  ],
+  tracheal_auscultation: [
+    "tracheal auscultation",
+    "tracheal sounds",
+    "trachea",
+    "tracheal",
+    "windpipe",
+    "upper airway auscultation",
+  ],
+  rebreathing: [
+    "rebreathing",
+    "rebreathing bag",
+    "rebreathing exam",
+    "rebreathing examination",
+    "rebreathing test",
+    "rebreathe",
+    "bag test",
+  ],
   rectal_palpation: ["rectal palpation", "rectal exam", "rectal palp", "rectal", "feces", "faeces", "manure"],
   nasogastric_intubation: ["nasogastric intubation", "nasogastric tube", "ng tube", "ngt", "nasogastric"],
   abdominocentesis: ["abdominocentesis", "abdominal centesis", "abdo centesis"],

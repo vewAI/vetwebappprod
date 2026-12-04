@@ -159,19 +159,13 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
   bilirubin: ["bilirubin"],
   bile_acids: ["bile acids"],
   sdma: ["sdma"],
-  cytology: [
-    "cytology",
-    "peritoneal fluid",
-    "abdominocentesis fluid",
-    "joint fluid",
-    "synovial fluid",
-    "tracheal wash",
-    "bronchoalveolar",
-    "bal",
-    "tw",
-    "csf",
-    "cerebrospinal",
-  ],
+  tracheal_wash: ["tracheal wash", "tracheal aspirate", "tw"],
+  bal: ["bronchoalveolar lavage", "bronchoalveolar", "bal"],
+  peritoneal_fluid: ["peritoneal fluid", "abdominocentesis", "abdominocentesis fluid"],
+  pleural_fluid: ["pleural fluid", "thoracocentesis"],
+  synovial_fluid: ["synovial fluid", "joint fluid", "arthrocentesis"],
+  csf: ["csf", "cerebrospinal fluid", "cerebrospinal"],
+  cytology: ["cytology", "fluid cytology"],
 };
 
 const DEFAULT_BUNDLE_SETS = getPanelAnalytesFromBundles(getDefaultBundledTests());
@@ -208,13 +202,15 @@ export const PANEL_ANALYTES: Record<string, Set<string>> = {
     "urine protein", "urine glucose", "urine bilirubin", "urine sediment",
     "sediment", "ketones", "casts", "crystals"
   ]),
+  tracheal_wash: new Set([...Array.from(DEFAULT_BUNDLE_SETS.tracheal_wash ?? [])]),
+  bal: new Set([...Array.from(DEFAULT_BUNDLE_SETS.bronchoalveolar_lavage ?? [])]),
+  peritoneal_fluid: new Set([...Array.from(DEFAULT_BUNDLE_SETS.peritoneal_fluid ?? [])]),
+  pleural_fluid: new Set([...Array.from(DEFAULT_BUNDLE_SETS.pleural_fluid ?? [])]),
+  synovial_fluid: new Set([...Array.from(DEFAULT_BUNDLE_SETS.synovial_fluid ?? [])]),
+  csf: new Set([...Array.from(DEFAULT_BUNDLE_SETS.cerebrospinal_fluid ?? [])]),
   cytology: new Set([
-    ...Array.from(DEFAULT_BUNDLE_SETS.peritoneal_fluid ?? []),
     ...Array.from(DEFAULT_BUNDLE_SETS.tracheal_wash ?? []),
     ...Array.from(DEFAULT_BUNDLE_SETS.bronchoalveolar_lavage ?? []),
-    ...Array.from(DEFAULT_BUNDLE_SETS.cerebrospinal_fluid ?? []),
-    ...Array.from(DEFAULT_BUNDLE_SETS.pleural_fluid ?? []),
-    ...Array.from(DEFAULT_BUNDLE_SETS.synovial_fluid ?? []),
   ]),
   ultrasound: new Set([
     "ultrasound", "dorsal findings", "ventral findings", "abomasal position",
@@ -257,8 +253,42 @@ export function doesEntryBelongToPanel(
   if (panelKey === "coagulation") {
     if (normCat.includes("coag") || normCat.includes("clotting") || normLabel.includes("coag")) return true;
   }
+  const isBloodCategory =
+    normCat.includes("biochem") ||
+    normCat.includes("chem") ||
+    normCat.includes("haemat") ||
+    normCat.includes("hemat") ||
+    normCat.includes("cbc") ||
+    normCat.includes("blood") ||
+    normCat.includes("serum");
+
+  if (panelKey === "tracheal_wash") {
+    if (isBloodCategory) return false;
+    return normCat.includes("tracheal") || normCat.includes("wash") || normLabel.includes("tracheal wash") || normLabel.includes("tracheal aspirate");
+  }
+  if (panelKey === "bal") {
+    if (isBloodCategory) return false;
+    return normCat.includes("broncho") || normCat.includes("bal") || normCat.includes("lavage") || normLabel.includes("broncho") || /\bbal\b/.test(normLabel);
+  }
+  if (panelKey === "peritoneal_fluid") {
+    if (isBloodCategory) return false;
+    return normCat.includes("periton") || normCat.includes("abdomino") || normLabel.includes("periton") || normLabel.includes("abdomino");
+  }
+  if (panelKey === "pleural_fluid") {
+    if (isBloodCategory) return false;
+    return normCat.includes("pleural") || normCat.includes("thoraco") || normLabel.includes("pleural");
+  }
+  if (panelKey === "synovial_fluid") {
+    if (isBloodCategory) return false;
+    return normCat.includes("synovial") || normCat.includes("joint") || normLabel.includes("synovial") || normLabel.includes("joint fluid");
+  }
+  if (panelKey === "csf") {
+    if (isBloodCategory) return false;
+    return normCat.includes("csf") || normCat.includes("cerebrospinal") || normLabel.includes("csf") || normLabel.includes("cerebrospinal");
+  }
   if (panelKey === "cytology") {
-    if (normCat.includes("fluid") || normCat.includes("cytology") || normCat.includes("wash") || normCat.includes("csf")) return true;
+    if (isBloodCategory) return false;
+    return normCat.includes("fluid") || normCat.includes("cytology") || normCat.includes("wash") || normCat.includes("lavage") || normCat.includes("csf") || normLabel.includes("cytology");
   }
   if (panelKey === "ultrasound") {
     if (normCat.includes("ultrasound") || normCat.includes("usg") || normCat.includes("echo") || normLabel.includes("ultrasound")) return true;
@@ -315,23 +345,44 @@ export function normalizeForMatch(s: string): string {
     .trim();
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function findMatchingSynonymKeys(text: string, groups: Record<string, string[]>): Set<string> {
   const matched = new Set<string>();
   const lower = normalizeForMatch(text);
-  const textWords = lower.split(" ").filter((w) => w.length >= 4);
+  if (!lower) return matched;
+  const textWords = lower.split(" ").filter(Boolean);
 
   for (const [key, synonyms] of Object.entries(groups)) {
     const hit = synonyms.some((s) => {
       const ns = normalizeForMatch(s);
       if (!ns) return false;
-      // Short aliases ("ca", "cbc", "tpp") need whole words; longer ones prefix-match
-      if (ns.length <= 3) {
-        return new RegExp(`(?:^| )${ns}(?:$| )`).test(lower);
+
+      // Multi-word synonyms (e.g. "tracheal wash", "blood urea nitrogen", "total protein")
+      // MUST match the entire phrase with word boundaries — NEVER just their first word.
+      if (ns.includes(" ")) {
+        return new RegExp(`(?:^| )${escapeRegExp(ns)}(?:$| )`).test(lower);
       }
-      if (lower.includes(ns)) return true;
-      // Stem match: "hemat" ↔ "hematology" (alias starts with the user stem)
-      const nsStem = ns.split(" ")[0].slice(0, 5);
-      return nsStem.length >= 4 && textWords.some((tw) => nsStem.startsWith(tw) || tw.startsWith(nsStem));
+
+      // Short single-word aliases (<= 4 chars, e.g. "ca", "cbc", "bun", "urea", "ck", "tp")
+      // require exact whole-word match.
+      if (ns.length <= 4) {
+        return new RegExp(`(?:^| )${escapeRegExp(ns)}(?:$| )`).test(lower);
+      }
+
+      // Longer single-word aliases (>= 5 chars): exact whole-word match, plural/inflection
+      // starting with the full alias (e.g. "radiographs" -> "radiograph"), or a >=5-char
+      // user stem prefix of the alias (e.g. "hemat" -> "hematology", "biochem" -> "biochemistry").
+      if (new RegExp(`(?:^| )${escapeRegExp(ns)}(?:s|es)?(?:$| )`).test(lower)) {
+        return true;
+      }
+      return textWords.some(
+        (tw) =>
+          (tw.length >= 5 && ns.startsWith(tw)) ||
+          (ns.length >= 6 && tw.startsWith(ns)),
+      );
     });
     if (hit) matched.add(key);
   }
@@ -524,8 +575,13 @@ export function entryMatchesUserText(entryLabel: string, userText: string): bool
   );
 }
 
-export function physicalEntryMatchesUserText(entryLabel: string, userText: string): boolean {
+export function physicalEntryMatchesUserText(
+  entryLabel: string,
+  userText: string,
+  entryValue = "",
+): boolean {
   const normLabel = normalizeForMatch(entryLabel);
+  const normValue = normalizeForMatch(entryValue);
   const normUser = userText.toLowerCase();
 
   // 1. Digital pulses vs peripheral pulse vs heart rate mutual exclusion
@@ -545,6 +601,52 @@ export function physicalEntryMatchesUserText(entryLabel: string, userText: strin
   }
   if (labelIsPeripheralPulse && !userHasPeripheralPulse) return false;
   if (labelIsHeartRate && !userHasHeartRate) return false;
+
+  // 2. Respiratory auscultation / tracheal auscultation / rebreathing bag matching
+  // Keep strict isolation from bare "respiratory rate" requests while reliably matching
+  // rebreathing bag & tracheal auscultation entries (including grouped "Respiratory:" entries).
+  const labelIsRespiratoryRate =
+    /\brespiratory\s+rate\b|\bresp(?:iration)?\s+rate\b|\brr\b/.test(normLabel);
+  const labelIsRespiratoryExam =
+    !labelIsRespiratoryRate &&
+    (/\brespiratory\b|\bthoracic\b|\bauscultat|\blung|\bpulmonary\b|\bairway\b|\btrachea|\brebreath/.test(normLabel));
+  const userHasRebreathing = /\b(?:rebreath\w*|bag\s+test)\b/i.test(normUser);
+  const userHasTracheal = /\b(?:trachea(?:l)?|windpipe)\b/i.test(normUser);
+  const userHasLungAuscultation =
+    /\b(?:lung\s+sounds?|lung\s+auscultat\w*|thoracic\s+auscultat\w*|respiratory\s+auscultat\w*|chest\s+auscultat\w*|chest\s+sounds?|pulmonary\s+auscultat\w*)\b/i.test(normUser);
+
+  const userAskedOnlyRespRate =
+    /\b(?:respiratory\s+rate|resp(?:iration)?\s+rate|breathing\s+rate|\brr\b)\b/i.test(normUser) &&
+    !userHasRebreathing &&
+    !userHasTracheal &&
+    !userHasLungAuscultation &&
+    !/\b(?:respiratory\s+(?:exam|system|auscultat|findings|tract|sounds))\b/i.test(normUser);
+
+  if (labelIsRespiratoryExam && userAskedOnlyRespRate) {
+    return false;
+  }
+
+  if (userHasRebreathing) {
+    if (normLabel.includes("rebreath") || (labelIsRespiratoryExam && normValue.includes("rebreath"))) {
+      return true;
+    }
+  }
+  if (userHasTracheal) {
+    if (normLabel.includes("trachea") || (labelIsRespiratoryExam && normValue.includes("trachea"))) {
+      return true;
+    }
+  }
+  if (userHasLungAuscultation && labelIsRespiratoryExam) {
+    if (
+      normLabel.includes("auscultat") ||
+      normLabel.includes("lung") ||
+      normLabel.includes("thoracic") ||
+      normLabel.includes("pulmonary") ||
+      normLabel === "respiratory"
+    ) {
+      return true;
+    }
+  }
 
   const labelWords = words(entryLabel).filter((word) => !GENERIC_EXAM_WORDS.has(word));
   if (labelWords.length === 0) return false;
@@ -661,15 +763,47 @@ export function extractFindingsEntries(findingsText: string): FindingsEntry[] {
     if (jsonPairs.length > 0) return splitCompoundEntries(jsonPairs);
   }
   const entries: FindingsEntry[] = [];
-  const preprocessed = text
-    .replace(/;/g, " - ")
-    .replace(/,\s*(?=(?:HR|Heart rate|RR|Resp(?:iratory)? rate|Temp(?:erature)?|Pulses?|Peripheral pulses?|Digital pulses?|Mucous membranes?|CRT|MM|Gut sounds?|Borborygmi|Muscles?|Musculoskeletal)\s*:)/gi, " - ");
-  const parts = preprocessed.replace(/\r?\n/g, " - ").split(/\s-\s+/);
+  const rawLines = text.split(/\r?\n/);
+  const nonTableLines: string[] = [];
+
+  // Extract markdown pipe-table rows first (taking measured patient value col, never reference range col)
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.includes("|")) {
+      const cols = trimmed.split("|").map((c) => c.trim()).filter(Boolean);
+      if (cols.length >= 2) {
+        if (/^[-:\s|]+$/.test(trimmed)) continue;
+        if (/^(?:parameter|finding|system|test|vital|exam(?:ination)?)\b/i.test(cols[0]) && /\b(?:value|result|finding|measured|patient)\b/i.test(cols[1])) {
+          continue;
+        }
+        entries.push({ label: cols[0], value: cols[1] });
+        continue;
+      }
+    }
+    nonTableLines.push(trimmed);
+  }
+
+  const remainingText = nonTableLines.join("\n").trim();
+  if (!remainingText) {
+    return splitCompoundEntries(entries);
+  }
+
+  // Split on semicolons ONLY when followed by a new "Label:" pair — never split
+  // prose clauses inside a single finding value (e.g. "Resting lungs normal; rebreathing induces cough").
+  const preprocessed = remainingText
+    .replace(/;\s*(?=[A-Za-z][^;:\n]{1,60}:)/g, "\n")
+    .replace(/,\s*(?=(?:HR|Heart rate|RR|Resp(?:iratory)? rate|Temp(?:erature)?|Pulses?|Peripheral pulses?|Digital pulses?|Mucous membranes?|CRT|MM|Gut sounds?|Borborygmi|Muscles?|Musculoskeletal|Tracheal auscultation|Rebreathing(?: bag| exam(?:ination)?)?)\s*:)/gi, "\n");
+  // Split on newlines and bullet separators (" - "), but NEVER split numeric ranges like "8 - 16 breaths/min".
+  const parts = preprocessed
+    .split(/\r?\n/)
+    .flatMap((line) => line.split(/(?<!\d)\s+-\s+(?!\d)/));
+
   for (const partRaw of parts) {
-    const part = partRaw.trim().replace(/^-\s*/, "");
+    const part = partRaw.trim().replace(/^[-*•]\s*/, "");
     if (!part) continue;
     const colonIdx = part.indexOf(":");
-    if (colonIdx > 0 && colonIdx <= 48) {
+    if (colonIdx > 0 && colonIdx <= 100) {
       entries.push({
         label: part.slice(0, colonIdx).trim(),
         value: part.slice(colonIdx + 1).trim(),
@@ -805,6 +939,59 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
   return entries;
 }
 
+const GENERIC_DIAG_QUALIFIERS = new Set([
+  "total",
+  "serum",
+  "plasma",
+  "blood",
+  "count",
+  "level",
+  "levels",
+  "panel",
+  "percent",
+  "percentage",
+  "ratio",
+  "concentration",
+  "activity",
+  "index",
+  "admission",
+  "initial",
+  "repeat",
+  "follow",
+  "day",
+  "sample",
+  "fluid",
+]);
+
+function diagnosticEntryMatchesUserText(entryLabel: string, userText: string): boolean {
+  const normLabel = normalizeForMatch(entryLabel);
+  const normUser = normalizeForMatch(userText);
+  if (!normLabel || !normUser) return false;
+
+  // Exact whole-phrase label match (e.g. "total protein", "urea", "serum amyloid a")
+  if (normLabel.length >= 3 && new RegExp(`(?:^| )${escapeRegExp(normLabel)}(?:s|es)?(?:$| )`).test(normUser)) {
+    return true;
+  }
+
+  const allWords = words(entryLabel).filter((w) => !GENERIC_EXAM_WORDS.has(w));
+  const specificWords = allWords.filter((w) => !GENERIC_DIAG_QUALIFIERS.has(w));
+  if (specificWords.length === 0) return false;
+
+  const userWordSet = new Set(normUser.split(" ").filter(Boolean));
+  const userWordList = Array.from(userWordSet);
+
+  // Require ALL specific non-qualifier words in the analyte label to appear in the user's request
+  // (e.g. "Total Protein" -> must mention "protein"; "Tracheal wash" -> must mention BOTH "tracheal" AND "wash").
+  return specificWords.every((sw) => {
+    if (sw.length <= 4) {
+      return userWordSet.has(sw) || userWordSet.has(`${sw}s`);
+    }
+    return userWordList.some(
+      (uw) => uw === sw || uw === `${sw}s` || uw === `${sw}es` || (sw.length >= 6 && uw.startsWith(sw)),
+    );
+  });
+}
+
 export function matchDiagnosticFinding(
   entry: FindingsEntry,
   userDiagKeys: Set<string>,
@@ -817,7 +1004,7 @@ export function matchDiagnosticFinding(
   const entryDiagKeys = findMatchingSynonymKeys(entry.label, DIAG_SYNONYMS);
   const keyMatch = [...entryDiagKeys].some((k) => userDiagKeys.has(k));
   const panelMatch = [...userDiagKeys].some((pk) => doesEntryBelongToPanel(entry.label, pk, entry.category));
-  const vocabMatch = entryMatchesUserText(entry.label, userText);
+  const vocabMatch = diagnosticEntryMatchesUserText(entry.label, userText);
   const bloodworkMatch =
     isBloodwork &&
     (entryDiagKeys.has("cbc") ||
@@ -1016,16 +1203,21 @@ export async function POST(request: Request) {
     const isPlaceholderPhys = !physText.trim() || /^List physical exam findings/i.test(physText.trim());
     const isPlaceholderDiag = !diagText.trim() || /^Share diagnostic results only/i.test(diagText.trim());
 
+    const isPureReferenceRangeValue = (val: string): boolean => {
+      const cleaned = cleanValue(val);
+      return /^(?:normal(?:\s+range)?[:\s]+)?\d+(?:\.\d+)?\s*[–-]\s*\d+(?:\.\d+)?(?:\s*(?:breaths?\/min|bpm|beats?\/min|\/min|°?[cf]))?$/i.test(
+        cleaned,
+      );
+    };
+
+    let detailsPhysEntries: FindingsEntry[] = [];
     if (detailsText) {
       const extracted = extractFindingsFromDetails(detailsText);
       if (extracted.physical) {
         if (isPlaceholderPhys) {
           physText = extracted.physical;
-        } else if (
-          (!physText.toLowerCase().includes("musculoskeletal") && extracted.physical.toLowerCase().includes("musculoskeletal")) ||
-          (!physText.toLowerCase().includes("digital pulse") && extracted.physical.toLowerCase().includes("digital pulse"))
-        ) {
-          physText = `${physText}\n${extracted.physical}`;
+        } else {
+          detailsPhysEntries = extractFindingsEntries(extracted.physical);
         }
       }
       if (isPlaceholderDiag && extracted.diagnostic) {
@@ -1052,6 +1244,35 @@ export async function POST(request: Request) {
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
 
     const physEntries = extractFindingsEntries(physText);
+
+    // Merge missing physical findings from Full Clinical History (`details`), and
+    // if an authored `physical_exam_findings` entry only holds a reference range
+    // (e.g. "8-16 breaths/min") while `details` has the patient's concrete measurement
+    // (e.g. "16 breaths/min"), replace the range with the concrete patient value.
+    if (detailsPhysEntries.length > 0) {
+      for (const detailEntry of detailsPhysEntries) {
+        if (isGarbageEntry(detailEntry.label, detailEntry.value)) continue;
+        const detailNorm = normalizeForMatch(detailEntry.label);
+        const detailKeys = canonicalKeysForLabel(detailEntry.label);
+        const existingIdx = physEntries.findIndex((pe) => {
+          if (normalizeForMatch(pe.label) === detailNorm) return true;
+          if (detailKeys.length > 0) {
+            const peKeys = canonicalKeysForLabel(pe.label);
+            return detailKeys.some((dk) => peKeys.includes(dk));
+          }
+          return false;
+        });
+        if (existingIdx === -1) {
+          physEntries.push(detailEntry);
+        } else if (
+          isPureReferenceRangeValue(physEntries[existingIdx].value) &&
+          detailEntry.value.trim() &&
+          !isPureReferenceRangeValue(detailEntry.value)
+        ) {
+          physEntries[existingIdx] = detailEntry;
+        }
+      }
+    }
     const physAllowed = stagePermissions.isExplicit
       ? stagePermissions.allowPhysical
       : isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("physical", stageType);
@@ -1061,7 +1282,7 @@ export async function POST(request: Request) {
         if (isGarbageEntry(entry.label, entry.value)) continue;
         const entryKeys = canonicalKeysForLabel(entry.label);
         const canonicalHit = entryKeys.some((k) => requestedCanonical.has(k));
-        const vocabHit = physicalEntryMatchesUserText(entry.label, userText);
+        const vocabHit = physicalEntryMatchesUserText(entry.label, userText, entry.value);
         if (!canonicalHit && !vocabHit) continue;
         const dedupeKey = `phys:${normalizeForMatch(entry.label)}`;
         if (seen.has(dedupeKey)) continue;

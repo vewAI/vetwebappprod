@@ -197,6 +197,12 @@ export function LiveSession({
     hasLabStage,
   ]);
 
+  // On Tutor + Nurse cases, switching between Veterinary Tutor (VET) and Nurse (NURSE)
+  // must ALWAYS be manual — never auto-swap personas on stage transitions or timers.
+  const isTutorNurseCase =
+    visiblePersonaRoles.includes("veterinarian") &&
+    visiblePersonaRoles.includes("veterinary-nurse");
+
   const extendedTabs: PersonaTabDef[] = useMemo(() => {
     const labelMap: Record<LivePersonaRoleKey, string> = {
       owner: "OWNER",
@@ -282,11 +288,13 @@ export function LiveSession({
     }
   }, [live.messages]);
 
-  // Mirror of the assistant message count so delayed greeting nudges can
-  // check whether the persona already started speaking on its own.
+  // Mirror of assistant & user message counts so delayed nudges can check
+  // whether either side has already spoken before firing.
   const assistantCountRef = useRef(0);
+  const userCountRef = useRef(0);
   useEffect(() => {
     assistantCountRef.current = live.messages.filter((m) => m.role !== "user").length;
+    userCountRef.current = live.messages.filter((m) => m.role === "user").length;
   }, [live.messages]);
 
   // Test results panel: reveal entries as the conversation progresses —
@@ -694,9 +702,16 @@ export function LiveSession({
       stageAdvancePendingRef.current =
         progress.currentStageIndex > prevStageIndexRef.current;
       prevStageIndexRef.current = progress.currentStageIndex;
-      setActivePersonaRole(null);
+      if (isTutorNurseCase) {
+        // Preserve whichever persona (VET or NURSE) the student is currently speaking with —
+        // switching between Vet and Nurse is strictly manual.
+        setActivePersonaRole((prev) => prev ?? activePersonaKey);
+      } else {
+        setActivePersonaRole(null);
+      }
     }
-  }, [progress.currentStageIndex]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [progress.currentStageIndex, isTutorNurseCase]);
 
   useEffect(() => {
     if (!persona) return;
@@ -717,11 +732,10 @@ export function LiveSession({
         }),
       );
 
-      // Nudge only on FORWARD stage movement: the incoming persona opens with
-      // a role-appropriate line. The INITIAL persona never passes through here
-      // (the connect effect marks it as already switched), so a fresh session
-      // can never receive a handoff acknowledgement as its greeting.
-      if (stageAdvancePendingRef.current) {
+      // Nudge only on FORWARD stage movement for standard (non-Tutor+Nurse) cases.
+      // On Tutor + Nurse cases, persona switching is manual and we never inject the
+      // canned handoff script ("I'm ready to assist...") that talks over the student.
+      if (stageAdvancePendingRef.current && !isTutorNurseCase) {
         stageAdvancePendingRef.current = false;
         const stageTitle = progress.stages[progress.currentStageIndex]?.title ?? "";
         const nextSettings = progress.stages[progress.currentStageIndex]?.settings as
@@ -741,22 +755,24 @@ export function LiveSession({
         };
         const ask = handoffAsk[nextType] ?? "Acknowledge the handoff briefly and invite the veterinarian to proceed.";
         const countAtSwitch = assistantCountRef.current;
+        const userCountAtSwitch = userCountRef.current;
         setTimeout(() => {
-          if (live.status === "connected" && assistantCountRef.current === countAtSwitch) {
+          if (
+            live.status === "connected" &&
+            assistantCountRef.current === countAtSwitch &&
+            userCountRef.current === userCountAtSwitch
+          ) {
             live.sendText(
               `[HANDOFF] The consultation has now moved to the "${stageTitle}" stage. ${ask} Reply with ONE short sentence in YOUR OWN role. Do NOT re-introduce yourself and do NOT keep discussing the previous stage.`
             );
           }
         }, 2500);
+      } else {
+        stageAdvancePendingRef.current = false;
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persona, live.status]);
-
-  // Reset the manual persona override when advancing to a new stage.
-  useEffect(() => {
-    setActivePersonaRole(null);
-  }, [progress.currentStageIndex]);
 
   // P1.5 + F2.2: Turn count derived from the transcript. Only user messages
   // belonging to the CURRENT stage count, so resumed sessions don't unlock
@@ -787,9 +803,11 @@ export function LiveSession({
 
   // Semi-automatic stage swap: once the conversation is oriented to the next
   // stage AND the completion criteria are met, open the confirmation banner
-  // so the student only presses "Yes, advance".
+  // so the student only presses "Yes, advance". Disabled on Tutor + Nurse cases
+  // so fluid back-and-forth reasoning never pops up unwanted stage swaps.
   const autoConfirmStageRef = useRef<number>(-1);
   useEffect(() => {
+    if (isTutorNurseCase) return;
     if (
       nextStage &&
       stageOriented &&
@@ -799,7 +817,7 @@ export function LiveSession({
       autoConfirmStageRef.current = progress.currentStageIndex;
       setShowAdvanceConfirm(true);
     }
-  }, [stageOriented, progress.canAdvance, progress.currentStageIndex, nextStage]);
+  }, [stageOriented, progress.canAdvance, progress.currentStageIndex, nextStage, isTutorNurseCase]);
 
   // Ported from live: the mic button doubles as a speak/write mode toggle.
   // isTextModeRef mirrors the state so reconnect/pause flows never silently
@@ -936,10 +954,11 @@ export function LiveSession({
       })
     );
     // Stage-specific intent detected: show confirmation banner instead of auto-advancing.
-    if (pattern && matched) {
+    // On Tutor + Nurse cases, keep stage advancement purely manual (only explicit "next stage" triggers the banner).
+    if (!isTutorNurseCase && pattern && matched) {
       setShowAdvanceConfirm(true);
     }
-  }, [live.messages, nextStage, handleConfirmAdvance]);
+  }, [live.messages, nextStage, handleConfirmAdvance, isTutorNurseCase]);
 
   const handleEndSession = useCallback(async () => {
     userInitiatedDisconnectRef.current = true;
@@ -1063,7 +1082,7 @@ export function LiveSession({
   // Track whether the timer expired so handleCancelAdvance knows to force-advance.
   const timerExpiredRef = useRef(false);
   useEffect(() => {
-    if (isRecheckTransition) return;
+    if (isRecheckTransition || isTutorNurseCase) return;
     if (stageSecondsLeft > 0) {
       autoAdvancedRef.current = false;
       timerExpiredRef.current = false;
@@ -1083,7 +1102,7 @@ export function LiveSession({
       console.log("[Session] Final stage time expired, ending session");
       void handleEndSession();
     }
-  }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, isRecheckTransition]);
+  }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, isRecheckTransition, isTutorNurseCase]);
 
   // P3.6: Export handlers + click-outside close
   const exportMenuRef = useRef<HTMLDivElement>(null);

@@ -551,4 +551,103 @@ Final diagnosis: Larval cyathostominosis
       expect(physicalEntryMatchesUserText("Temperature", "Let us begin the physical examination.")).toBe(false);
     });
   });
+
+  describe("Coughing horse respiratory selectivity (no Total Protein / Urea leaks)", () => {
+    it("matches respiratory rate, rebreathing bag, and tracheal auscultation while NEVER leaking Total Protein, Urea/BUN, or tracheal wash", () => {
+      const userText = "Please give me the respiratory rate, rebreathing bag, and tracheal auscultation.";
+
+      // 1. Diagnostic matching MUST return 0 matches (tracheal auscultation != tracheal wash / cytology!)
+      const userDiagKeys = findMatchingSynonymKeys(userText, DIAG_SYNONYMS);
+      expect(Array.from(userDiagKeys)).toEqual([]);
+
+      const diagEntries = extractDiagPairs(`| Test | Analyte | Value | Units |
+| --- | --- | --- | --- |
+| Biochemistry | Total Protein | 68 | g/L |
+| Biochemistry | Urea (BUN) | 5.2 | mmol/L |
+| Biochemistry | Albumin | 33 | g/L |
+| Airway Cytology | Tracheal wash | 65% neutrophils | |`);
+
+      const leakedDiag = diagEntries.filter((e) =>
+        matchDiagnosticFinding(e, userDiagKeys, userText, false, false),
+      );
+      expect(leakedDiag).toEqual([]);
+
+      // 2. Physical parsing preserves numeric ranges (8 - 16) and long labels (> 48 chars)
+      const physText = [
+        "Heart rate: 36 bpm",
+        "Respiratory rate: 16 breaths/min (normal 8 - 16 breaths/min)",
+        "Temperature: 37.8 °C",
+        "Tracheal auscultation: Mucoid rattle audible over distal trachea",
+        "Respiratory auscultation without and with rebreathing bag: Resting lung sounds normal; rebreathing induces coughing and bilateral expiratory wheezes",
+      ].join("\n");
+
+      const physEntries = extractFindingsEntries(physText);
+      const rrEntry = physEntries.find((e) => e.label === "Respiratory rate");
+      expect(rrEntry?.value).toBe("16 breaths/min (normal 8 - 16 breaths/min)");
+
+      const rebreathEntry = physEntries.find((e) =>
+        e.label.includes("rebreathing bag"),
+      );
+      expect(rebreathEntry?.label).toBe("Respiratory auscultation without and with rebreathing bag");
+      expect(rebreathEntry?.value).toContain("rebreathing induces coughing");
+
+      // 3. Only the 3 requested respiratory items match — NOT heart rate or temperature
+      const requested = parseRequestedKeys(userText);
+      expect(requested.canonical).toContain("respiratory_rate");
+      expect(requested.canonical).toContain("rebreathing");
+      expect(requested.canonical).toContain("tracheal_auscultation");
+      expect(requested.canonical).not.toContain("heart_rate");
+      expect(requested.canonical).not.toContain("temperature");
+
+      const matchedPhys = physEntries.filter((entry) => {
+        const entryKeys = canonicalKeysForLabel(entry.label);
+        return (
+          entryKeys.some((k) => requested.canonical.includes(k)) ||
+          physicalEntryMatchesUserText(entry.label, userText, entry.value)
+        );
+      });
+      const matchedLabels = matchedPhys.map((e) => e.label);
+      expect(matchedLabels).toContain("Respiratory rate");
+      expect(matchedLabels).toContain("Tracheal auscultation");
+      expect(matchedLabels).toContain("Respiratory auscultation without and with rebreathing bag");
+      expect(matchedLabels).not.toContain("Heart rate");
+      expect(matchedLabels).not.toContain("Temperature");
+    });
+
+    it("extracts measured patient value (16) rather than reference range (8-16) from a physical exam markdown table", () => {
+      const tableText = `| Parameter | Patient Value | Reference Range |
+| --- | --- | --- |
+| Respiratory rate | 16 breaths/min | 8-16 breaths/min |
+| Heart rate | 36 bpm | 28-44 bpm |`;
+
+      const entries = extractFindingsEntries(tableText);
+      expect(entries).toEqual([
+        { label: "Respiratory rate", value: "16 breaths/min" },
+        { label: "Heart rate", value: "36 bpm" },
+      ]);
+    });
+
+    it("matches a grouped Respiratory entry when rebreathing bag or tracheal auscultation is asked, but not for bare respiratory rate", () => {
+      const groupedValue =
+        "Resting lung sounds normal; tracheal auscultation reveals mucoid rattle; rebreathing bag induces coughing.";
+
+      expect(physicalEntryMatchesUserText("Respiratory", "What is the respiratory rate?", groupedValue)).toBe(false);
+      expect(physicalEntryMatchesUserText("Respiratory", "Can you do a rebreathing bag exam?", groupedValue)).toBe(true);
+      expect(physicalEntryMatchesUserText("Respiratory", "What about tracheal auscultation?", groupedValue)).toBe(true);
+    });
+
+    it("does not trigger heart_rate when addressing Dr. Aaron by name", () => {
+      const parsed = parseRequestedKeys("Thanks Aaron, let's check the trachea.");
+      expect(parsed.canonical).toContain("tracheal_auscultation");
+      expect(parsed.canonical).not.toContain("heart_rate");
+    });
+
+    it("does not leak Total Protein or Urea/BUN when the word 'total' or 'blood' appears in conversation", () => {
+      const diagEntries = extractDiagPairs(`Total Protein: 68 g/L\nUrea (BUN): 5.2 mmol/L\nGlucose: 5.1 mmol/L`);
+      const text = "I totally agree, we should wait before taking any blood.";
+      const keys = findMatchingSynonymKeys(text, DIAG_SYNONYMS);
+      const matched = diagEntries.filter((e) => matchDiagnosticFinding(e, keys, text, false, false));
+      expect(matched).toEqual([]);
+    });
+  });
 });
