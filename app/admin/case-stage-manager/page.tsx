@@ -12,7 +12,8 @@ import {
   getDefaultStageDataPermissions,
   resolveStageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
-import { Check, Loader2, AlertCircle, Plus, ArrowUp, ArrowDown, Trash2, Sparkles, Upload } from "lucide-react";
+import { resolveStageDurationMinutes } from "@/features/stages/utils/stageTimer";
+import { Check, Clock, Loader2, AlertCircle, Plus, ArrowUp, ArrowDown, Trash2, Sparkles, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
 import {
@@ -559,6 +560,47 @@ export default function CaseStageManagerPage() {
     );
   };
 
+  const updateStageDurationMinutes = (index: number, rawValue: string) => {
+    clearSaveStatusOnEdit();
+    const trimmed = rawValue.trim();
+    const parsed = trimmed === "" ? null : Number(trimmed);
+    setStages((prev) =>
+      prev.map((stage, idx) => {
+        if (idx !== index) return stage;
+        const nextSettings = { ...(stage.settings ?? {}) };
+        if (parsed === null || !Number.isFinite(parsed) || parsed <= 0) {
+          delete nextSettings.suggested_duration_minutes;
+          delete nextSettings.time_limit_seconds;
+          delete nextSettings.duration_seconds;
+          delete nextSettings.timer_mode;
+        } else {
+          const clamped = Math.min(240, Math.round(parsed * 10) / 10);
+          nextSettings.suggested_duration_minutes = clamped;
+          nextSettings.time_limit_seconds = Math.round(clamped * 60);
+          nextSettings.timer_mode = "suggested";
+        }
+        return {
+          ...stage,
+          settings: nextSettings,
+        };
+      }),
+    );
+  };
+
+  const totalSuggestedMinutes = useMemo(() => {
+    let sum = 0;
+    let count = 0;
+    for (const s of stages) {
+      if (!s.is_active || detectStageType(s) === "recheck_transition") continue;
+      const mins = resolveStageDurationMinutes(s);
+      if (mins !== null && mins > 0) {
+        sum += mins;
+        count += 1;
+      }
+    }
+    return count > 0 ? Math.round(sum * 10) / 10 : null;
+  }, [stages]);
+
   const moveStage = (index: number, direction: -1 | 1) => {
     const target = index + direction;
     if (target < 0 || target >= stages.length) return;
@@ -971,6 +1013,17 @@ export default function CaseStageManagerPage() {
 
       {!loading && (
         <div className="space-y-4">
+          {totalSuggestedMinutes !== null && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-300/70 bg-sky-50/70 dark:border-sky-800 dark:bg-sky-950/30 px-3.5 py-2 text-xs text-sky-900 dark:text-sky-200">
+              <div className="flex items-center gap-2 font-medium">
+                <Clock className="h-4 w-4 shrink-0" />
+                <span>Total suggested pacing across active stages: <strong>{totalSuggestedMinutes} min</strong></span>
+              </div>
+              <span className="text-[11px] opacity-80">
+                Displays as &ldquo;Suggested time remaining for this stage&rdquo; and continues gently into overtime without auto-advancing.
+              </span>
+            </div>
+          )}
           {stages.map((stage, index) => (
             <div
               key={`${stage.id ?? "new"}-${index}`}
@@ -1111,45 +1164,68 @@ export default function CaseStageManagerPage() {
               {detectStageType(stage) !== "recheck_transition" && (() => {
                 const perms = resolveStageDataPermissions(stage.settings, detectStageType(stage));
                 const isFluid = perms.allowPhysical && perms.allowDiagnostics;
+                const stageMins = resolveStageDurationMinutes(stage);
                 return (
-                  <div className="rounded-lg border border-slate-300/80 bg-white/75 dark:border-slate-700 dark:bg-slate-900/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        <span>Clinical data available in this stage (via Nurse / Lab tab)</span>
-                        {isFluid && (
-                          <span className="rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 px-2 py-0.5 text-[10px] font-semibold">
-                            Fluid
-                          </span>
-                        )}
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_auto]">
+                    <div className="rounded-lg border border-slate-300/80 bg-white/75 dark:border-slate-700 dark:bg-slate-900/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          <span>Clinical data available in this stage (via Nurse / Lab tab)</span>
+                          {isFluid && (
+                            <span className="rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 px-2 py-0.5 text-[10px] font-semibold">
+                              Fluid
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Controls which Result Panel findings the Nurse or Lab Tech can release when the student asks during this stage.
+                        </p>
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Controls which Result Panel findings the Nurse or Lab Tech can release when the student asks during this stage.
-                      </p>
+                      <div className="flex flex-wrap items-center gap-4 text-xs font-medium">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={perms.allowPhysical}
+                            onChange={(e) =>
+                              updateStageDataPermission(index, "allow_physical", e.target.checked)
+                            }
+                            className="h-4 w-4 rounded border-slate-400 accent-primary"
+                          />
+                          <span>Physical exam available</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={perms.allowDiagnostics}
+                            onChange={(e) =>
+                              updateStageDataPermission(index, "allow_diagnostics", e.target.checked)
+                            }
+                            className="h-4 w-4 rounded border-slate-400 accent-primary"
+                          />
+                          <span>Labs &amp; diagnostics available</span>
+                        </label>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-4 text-xs font-medium">
-                      <label className="flex items-center gap-1.5 cursor-pointer">
+
+                    <label className="rounded-lg border border-slate-300/80 bg-white/75 dark:border-slate-700 dark:bg-slate-900/60 px-3 py-2.5 flex flex-col justify-center gap-1 text-xs min-w-[200px]">
+                      <span className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                        <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+                        Suggested time (min)
+                      </span>
+                      <div className="flex items-center gap-2">
                         <input
-                          type="checkbox"
-                          checked={perms.allowPhysical}
-                          onChange={(e) =>
-                            updateStageDataPermission(index, "allow_physical", e.target.checked)
-                          }
-                          className="h-4 w-4 rounded border-slate-400 accent-primary"
+                          type="number"
+                          min={0}
+                          max={240}
+                          step={1}
+                          placeholder="No timer"
+                          value={stageMins ?? ""}
+                          onChange={(e) => updateStageDurationMinutes(index, e.target.value)}
+                          className="w-24 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         />
-                        <span>Physical exam available</span>
-                      </label>
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={perms.allowDiagnostics}
-                          onChange={(e) =>
-                            updateStageDataPermission(index, "allow_diagnostics", e.target.checked)
-                          }
-                          className="h-4 w-4 rounded border-slate-400 accent-primary"
-                        />
-                        <span>Labs &amp; diagnostics available</span>
-                      </label>
-                    </div>
+                        <span className="text-[11px] text-muted-foreground">soft pacing</span>
+                      </div>
+                    </label>
                   </div>
                 );
               })()}

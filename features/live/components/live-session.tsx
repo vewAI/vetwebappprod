@@ -37,6 +37,11 @@ import {
   resolveVisibleLivePersonaRoles,
 } from "../utils/resolveLivePersonas";
 import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
+import {
+  formatStageTimerDisplay,
+  resolveExplicitStageDurationSeconds,
+  type StageTimerMode,
+} from "@/features/stages/utils/stageTimer";
 import { Button } from "@/components/ui/button";
 import { FileText, Download, Copy, Check, PanelLeft } from "lucide-react";
 
@@ -50,12 +55,6 @@ type LiveSessionProps = {
   initialTimeSpentSeconds?: number;
   onSessionEnd?: (messages?: Message[]) => void;
 };
-
-function formatElapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
 
 // Broad first-person transition phrasing, matched against the NEXT stage's
 // type. Covers natural variants: "I think we'll do a physical examination
@@ -234,16 +233,32 @@ export function LiveSession({
   const [isRestarting, setIsRestarting] = useState(false);
   const [showResumeBanner, setShowResumeBanner] = useState(initialMessages.length > 0);
 
-  // Timed stations: each stage gets a 90-second countdown. Pausing freezes
-  // the countdown, the ring and the total-time accumulation. At zero the
-  // stage auto-advances (the last stage ends the case).
-  // Timed stations: history collection stage gets 180 seconds; subsequent stages default to 90 seconds
-  // (unless overridden by stage.settings?.time_limit_seconds or duration_seconds).
+  // Timed stations vs suggested pacing:
+  // - On Tutor + Nurse cases (or stages with timer_mode === "suggested"):
+  //   * If the stage has an explicit suggested duration (from the uploaded doc or Stage Manager),
+  //     display "Suggested time remaining for this stage" and keep running gently into overtime
+  //     without ever auto-advancing or cutting the student off.
+  //   * If no explicit duration is configured, hide the timer completely (no artificial 90s limit).
+  // - On standard Owner + Nurse OSCE cases, preserve the 180s history / 90s stage countdown.
+  const explicitStageSeconds = useMemo(
+    () => resolveExplicitStageDurationSeconds(currentStage),
+    [currentStage],
+  );
+  const stageTimerMode: StageTimerMode = useMemo(() => {
+    if (isRecheckTransition) return "none";
+    const settings = currentStage?.settings as Record<string, unknown> | undefined;
+    const explicitSuggestedMode = settings?.timer_mode === "suggested";
+    if (isTutorNurseCase || explicitSuggestedMode) {
+      return explicitStageSeconds !== null ? "suggested" : "none";
+    }
+    return "countdown";
+  }, [isRecheckTransition, currentStage?.settings, isTutorNurseCase, explicitStageSeconds]);
+
   const getStageDuration = useCallback((stage?: typeof currentStage): number => {
     if (!stage) return 90;
+    const explicit = resolveExplicitStageDurationSeconds(stage);
+    if (explicit !== null && explicit > 0) return explicit;
     const settings = stage.settings as Record<string, unknown> | undefined;
-    const explicit = Number(settings?.time_limit_seconds ?? settings?.duration_seconds);
-    if (Number.isFinite(explicit) && explicit > 0) return explicit;
     const stageType =
       normalizeStageType(typeof settings?.stage_type === "string" ? settings.stage_type : "") ||
       inferStageTypeFromText(stage.title || "");
@@ -253,8 +268,11 @@ export function LiveSession({
 
   const [stageDuration, setStageDuration] = useState(() => getStageDuration(currentStage));
   const [stageSecondsLeft, setStageSecondsLeft] = useState(stageDuration);
-  const stageProgress = Math.max(0, Math.min(1, stageSecondsLeft / (stageDuration || 1)));
-  const countdownDisplay = formatElapsed(stageSecondsLeft);
+  const stageProgress =
+    stageTimerMode === "none"
+      ? 1
+      : Math.max(0, Math.min(1, stageSecondsLeft / (stageDuration || 1)));
+  const timerDisplay = formatStageTimerDisplay(stageSecondsLeft, stageTimerMode);
 
   useEffect(() => {
     const dur = getStageDuration(currentStage);
@@ -266,10 +284,15 @@ export function LiveSession({
     const timer = setInterval(() => {
       if (isPausedRef.current || isRecheckTransition) return; // written recheck notices have no time limit
       timeSpentRef.current += 1;
-      setStageSecondsLeft((s) => (s > 0 ? s - 1 : 0));
+      if (stageTimerMode === "suggested") {
+        // Suggested pacing timer continues running past 0 into overtime without stopping
+        setStageSecondsLeft((s) => s - 1);
+      } else if (stageTimerMode === "countdown") {
+        setStageSecondsLeft((s) => (s > 0 ? s - 1 : 0));
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [isRecheckTransition]);
+  }, [isRecheckTransition, stageTimerMode]);
 
   // P3.7: Listen for guided mode changes from other tabs/components
   useEffect(() => {
@@ -1082,7 +1105,7 @@ export function LiveSession({
   // Track whether the timer expired so handleCancelAdvance knows to force-advance.
   const timerExpiredRef = useRef(false);
   useEffect(() => {
-    if (isRecheckTransition || isTutorNurseCase) return;
+    if (stageTimerMode !== "countdown") return;
     if (stageSecondsLeft > 0) {
       autoAdvancedRef.current = false;
       timerExpiredRef.current = false;
@@ -1102,7 +1125,7 @@ export function LiveSession({
       console.log("[Session] Final stage time expired, ending session");
       void handleEndSession();
     }
-  }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, isRecheckTransition, isTutorNurseCase]);
+  }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, stageTimerMode]);
 
   // P3.6: Export handlers + click-outside close
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -1422,8 +1445,11 @@ export function LiveSession({
             canAdvance={canAdvanceEval}
             isMuted={isMuted}
             showAdvanceHint={showAdvanceHint}
-            elapsedTime={countdownDisplay}
+            elapsedTime={timerDisplay?.text}
             stageSecondsLeft={stageSecondsLeft}
+            timerMode={stageTimerMode}
+            timerLabel={timerDisplay?.label}
+            isOvertime={timerDisplay?.isOvertime}
             stageProgress={stageProgress}
             personas={personaDefs}
             onToggleMic={handleToggleMic}

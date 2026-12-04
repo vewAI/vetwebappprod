@@ -7,6 +7,8 @@ import type { LiveSessionStatus } from "../types";
 import { StageAdvanceHint } from "./stage-advance-hint";
 import { PersonaButton } from "@/features/chat/components/PersonaButton";
 
+import type { StageTimerMode } from "@/features/stages/utils/stageTimer";
+
 export type LivePersonaRoleKey = "owner" | "veterinary-nurse" | "veterinarian" | "lab-technician";
 
 export type LivePersonaDef = {
@@ -28,6 +30,9 @@ type LiveControlsProps = {
   showAdvanceHint: boolean;
   elapsedTime?: string;
   stageSecondsLeft?: number;
+  timerMode?: StageTimerMode;
+  timerLabel?: string;
+  isOvertime?: boolean;
   personas: LivePersonaDef[];
   onToggleMic: () => void;
   onSelectPersona: (roleKey: LivePersonaRoleKey) => void;
@@ -54,6 +59,9 @@ export function LiveControls({
   showAdvanceHint,
   elapsedTime,
   stageSecondsLeft,
+  timerMode = "countdown",
+  timerLabel,
+  isOvertime = false,
   personas,
   onToggleMic,
   onSelectPersona,
@@ -70,7 +78,12 @@ export function LiveControls({
   const isConnected = status === "connected";
   const isConnecting = status === "connecting";
   const canSendText = isConnected && isTextMode && textInput.trim().length > 0;
-  const isTimeLow = typeof stageSecondsLeft === "number" && stageSecondsLeft > 0 && stageSecondsLeft <= 20;
+  const isTimeLow =
+    timerMode === "countdown" &&
+    typeof stageSecondsLeft === "number" &&
+    stageSecondsLeft > 0 &&
+    stageSecondsLeft <= 20;
+  const showTimerRing = timerMode !== "none";
   const owner = personas.find((persona) => persona.roleKey === "owner");
   const vet = personas.find((persona) => persona.roleKey === "veterinarian");
   const nurse = personas.find((persona) => persona.roleKey === "veterinary-nurse");
@@ -215,25 +228,31 @@ export function LiveControls({
             {isTimeLow && (
               <span className="pointer-events-none absolute -inset-1 rounded-full border-2 border-red-500 animate-ping opacity-75" />
             )}
-            <svg viewBox="0 0 56 56" className="pointer-events-none absolute inset-0 h-14 w-14 -rotate-90" aria-hidden="true">
-              <circle cx="28" cy="28" r="25" fill="none" strokeWidth="3" className="stroke-muted" />
-              <circle
-                cx="28"
-                cy="28"
-                r="25"
-                fill="none"
-                strokeWidth={isTimeLow ? "4" : "3"}
-                strokeLinecap="round"
-                className={cn(
-                  "transition-[stroke-dashoffset] duration-1000 ease-linear",
-                  isTimeLow
-                    ? "stroke-red-500 drop-shadow-[0_0_8px_rgba(239,68,68,0.9)] animate-pulse"
-                    : "stroke-yellow-400",
-                )}
-                strokeDasharray={157.08}
-                strokeDashoffset={157.08 * (1 - (stageProgress ?? 1))}
-              />
-            </svg>
+            {showTimerRing && (
+              <svg viewBox="0 0 56 56" className="pointer-events-none absolute inset-0 h-14 w-14 -rotate-90" aria-hidden="true">
+                <circle cx="28" cy="28" r="25" fill="none" strokeWidth="3" className="stroke-muted" />
+                <circle
+                  cx="28"
+                  cy="28"
+                  r="25"
+                  fill="none"
+                  strokeWidth={isTimeLow ? "4" : "3"}
+                  strokeLinecap="round"
+                  className={cn(
+                    "transition-[stroke-dashoffset] duration-1000 ease-linear",
+                    isTimeLow
+                      ? "stroke-red-500 drop-shadow-[0_0_8px_rgba(239,68,68,0.9)] animate-pulse"
+                      : timerMode === "suggested" && isOvertime
+                        ? "stroke-amber-400"
+                        : timerMode === "suggested"
+                          ? "stroke-sky-400"
+                          : "stroke-yellow-400",
+                  )}
+                  strokeDasharray={157.08}
+                  strokeDashoffset={157.08 * (1 - (stageProgress ?? 1))}
+                />
+              </svg>
+            )}
             <Button
               variant="ghost"
               size="icon"
@@ -283,17 +302,33 @@ export function LiveControls({
           )}
         </Button>
 
-        {elapsedTime && isConnected && (
-          <span
-            className={cn(
-              "text-xs tabular-nums transition-colors duration-300",
-              isTimeLow
-                ? "text-red-500 font-bold animate-pulse scale-110 drop-shadow-[0_0_6px_rgba(239,68,68,0.8)]"
-                : "text-muted-foreground",
-            )}
-          >
-            {elapsedTime}
-          </span>
+        {timerMode !== "none" && elapsedTime && isConnected && (
+          timerMode === "suggested" ? (
+            <span
+              data-testid="suggested-stage-timer"
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs tabular-nums transition-colors duration-300",
+                isOvertime
+                  ? "border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-300 font-medium"
+                  : "border-border bg-muted/40 text-muted-foreground",
+              )}
+            >
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+              <span>{timerLabel ?? "Suggested time remaining for this stage"}:</span>
+              <strong className="font-semibold text-foreground">{elapsedTime}</strong>
+            </span>
+          ) : (
+            <span
+              className={cn(
+                "text-xs tabular-nums transition-colors duration-300",
+                isTimeLow
+                  ? "text-red-500 font-bold animate-pulse scale-110 drop-shadow-[0_0_6px_rgba(239,68,68,0.8)]"
+                  : "text-muted-foreground",
+              )}
+            >
+              {elapsedTime}
+            </span>
+          )
         )}
 
         <div className="relative">

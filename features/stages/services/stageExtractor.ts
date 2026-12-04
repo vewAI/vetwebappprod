@@ -3,6 +3,11 @@ import {
   getCasePersonaInstructions,
   getCaseSelectedPersonaRoles,
 } from "@/features/cases/utils/casePersonaFields";
+import {
+  extractSuggestedDurationsByTitle,
+  matchSuggestedMinutesForStage,
+  parseStageDurationMinutesFromText,
+} from "@/features/stages/utils/stageTimer";
 
 export type ExtractedStageType =
   | "history"
@@ -164,6 +169,7 @@ export function normalizeExtractedStages(
   rawStages: unknown[],
   selectedPersonaRoles?: readonly string[],
   personaDisplayNames?: Partial<Record<ExtractedStagePersonaRole, string>>,
+  sourceTimingEntries: ReadonlyArray<{ title: string; minutes: number }> = [],
 ): ExtractedCaseStage[] {
   const normalized: ExtractedCaseStage[] = [];
 
@@ -202,6 +208,37 @@ export function normalizeExtractedStages(
       // so students can iterate between Tutor and Nurse within any stage.
       stageSettings.allow_physical = true;
       stageSettings.allow_diagnostics = true;
+    }
+
+    // Preserve explicit per-stage suggested duration from LLM output, heading, or document timing table
+    if (stageType !== "recheck_transition") {
+      const explicitMins = Number(
+        obj.suggested_duration_minutes ??
+          obj.duration_minutes ??
+          (obj.settings && typeof obj.settings === "object"
+            ? (obj.settings as Record<string, unknown>).suggested_duration_minutes
+            : undefined),
+      );
+      const explicitSecs = Number(
+        obj.time_limit_seconds ??
+          (obj.settings && typeof obj.settings === "object"
+            ? (obj.settings as Record<string, unknown>).time_limit_seconds
+            : undefined),
+      );
+      const resolvedMinutes =
+        Number.isFinite(explicitMins) && explicitMins > 0 && explicitMins <= 240
+          ? explicitMins
+          : Number.isFinite(explicitSecs) && explicitSecs > 0
+            ? Math.round((explicitSecs / 60) * 10) / 10
+            : parseStageDurationMinutesFromText(title) ??
+              parseStageDurationMinutesFromText(description) ??
+              matchSuggestedMinutesForStage(title, sourceTimingEntries);
+
+      if (resolvedMinutes !== null && resolvedMinutes > 0) {
+        stageSettings.suggested_duration_minutes = resolvedMinutes;
+        stageSettings.time_limit_seconds = Math.round(resolvedMinutes * 60);
+        stageSettings.timer_mode = "suggested";
+      }
     }
 
     normalized.push({
@@ -283,7 +320,8 @@ export function extractStagesDeterministically(
     };
   });
 
-  return normalizeExtractedStages(rawStages, selectedPersonaRoles, personaDisplayNames);
+  const sourceTimingEntries = extractSuggestedDurationsByTitle(text);
+  return normalizeExtractedStages(rawStages, selectedPersonaRoles, personaDisplayNames, sourceTimingEntries);
 }
 
 function asNonEmptyString(value: unknown): string {
@@ -421,8 +459,9 @@ export async function extractStagesFromSourceText(params: {
     "3. PRESERVE AUTHOR INSTRUCTIONS IN `stage_prompt`: For each stage, put the document's specific questions, tutor prompts, clinical reasoning targets, or disclosure boundaries for that stage into `stage_prompt` (2-6 concise, actionable sentences). Never invent clinical values not in the source.",
     "4. LEARNER-FACING `description`: Write 1-2 clear sentences telling the student what to accomplish in this stage (without giving away the diagnosis).",
     "5. RECHECK TRANSITIONS: Only use `stage_type: 'recheck_transition'` when the document explicitly includes a time jump (e.g. hours/days later) between two clinical encounters, and never as the first or last stage.",
-    "6. Allowed `stage_type` values: 'history', 'physical', 'diagnostic', 'laboratory', 'treatment', 'communication', 'recheck_transition', 'custom'.",
-    "7. Allowed `persona_role_key` values: " +
+    "6. STAGE TIMINGS: If the document specifies a suggested duration in minutes for a stage (e.g. 'History and examination — 6 min', 'Tracheal wash — 5 min'), capture that exact number in `suggested_duration_minutes`. Otherwise set `suggested_duration_minutes` to null.",
+    "7. Allowed `stage_type` values: 'history', 'physical', 'diagnostic', 'laboratory', 'treatment', 'communication', 'recheck_transition', 'custom'.",
+    "8. Allowed `persona_role_key` values: " +
       (allowedRoles.length > 0
         ? allowedRoles.join(", ")
         : "'owner', 'veterinary-nurse', 'veterinarian', 'lab-technician'"),
@@ -451,6 +490,7 @@ export async function extractStagesFromSourceText(params: {
                 : "owner | veterinary-nurse | veterinarian | lab-technician",
             role_label: "Display label for the active persona in this stage",
             stage_prompt: "Stage-specific instructions, probing questions, or guidance from the document for this stage's persona",
+            suggested_duration_minutes: "Optional number of minutes specified in the document for this stage (e.g. 6), or null if unspecified",
             transition_message: "Only for recheck_transition stages, otherwise null",
           },
         ],
@@ -473,7 +513,13 @@ export async function extractStagesFromSourceText(params: {
     });
 
     const rawList = Array.isArray(parsed?.stages) ? parsed.stages : [];
-    const stages = normalizeExtractedStages(rawList, selectedPersonaRoles, personaDisplayNames);
+    const sourceTimingEntries = extractSuggestedDurationsByTitle(trimmedSource);
+    const stages = normalizeExtractedStages(
+      rawList,
+      selectedPersonaRoles,
+      personaDisplayNames,
+      sourceTimingEntries,
+    );
     if (stages.length > 0) {
       return {
         stages,
