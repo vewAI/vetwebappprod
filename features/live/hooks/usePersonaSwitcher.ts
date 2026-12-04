@@ -7,6 +7,10 @@ import type { PersonaEntry } from "@/features/chat/hooks/usePersonaDirectory";
 import { GEMINI_VOICE_MAP, type PersonaInstruction } from "../types";
 import { buildPersonaSystemInstruction } from "../services/systemInstructionBuilder";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
+import {
+  hasNurseOrLabPartnerForTutor,
+  resolveEffectiveStagePersonaRole,
+} from "../utils/resolveLivePersonas";
 import { formatSpeciesKnowledgePrompt, extractSpecializationFromMetadata } from "@/features/personas/services/speciesKnowledgeFormatter";
 
 /**
@@ -30,8 +34,12 @@ export function usePersonaSwitcher(
     if (!stage) return null;
     if (isRecheckTransitionStage(stage)) return null;
 
-    // Follow the stage by default, unless the user manually selects a persona.
-    const personaRoleKey = overrideRoleKey ?? resolveLivePersonaRoleKey(stage);
+    // Follow the stage by default (respecting the case's selected personas),
+    // unless the user manually selects a persona tab/icon.
+    const stageRoleKey = resolveLivePersonaRoleKey(stage);
+    const personaRoleKey =
+      overrideRoleKey ??
+      resolveEffectiveStagePersonaRole(stageRoleKey, caseItem.selectedPersonaRoles);
 
     // Get persona data from directory
     const personaEntry = personaDirectory[personaRoleKey];
@@ -49,6 +57,12 @@ export function usePersonaSwitcher(
             ? caseItem.personaInstructions?.["lab-technician"]
             : undefined;
 
+    // Detect whether a Nurse or Lab Tech is available in a separate tab alongside the Tutor
+    const hasClinicalDataTeam = hasNurseOrLabPartnerForTutor({
+      selectedPersonaRoles: caseItem.selectedPersonaRoles,
+      personaDirectoryKeys: Object.keys(personaDirectory),
+    });
+
     // Extract and format species-specific knowledge for nurse/lab personas
     let speciesKnowledge: string | undefined;
     if ((personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") && personaEntry?.metadata) {
@@ -64,6 +78,7 @@ export function usePersonaSwitcher(
       personaRoleKey,
       ownerBackground,
       personaCaseInstructions,
+      hasClinicalDataTeam,
       persona: personaEntry
         ? {
             displayName: personaEntry.displayName,

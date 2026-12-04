@@ -32,6 +32,10 @@ import {
 import { buildConversationContext } from "../utils/conversationContext";
 import { normalizeStageType, inferStageTypeFromText, resolveLiveStageType } from "../utils/normalizeStageType";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
+import {
+  resolveEffectiveStagePersonaRole,
+  resolveVisibleLivePersonaRoles,
+} from "../utils/resolveLivePersonas";
 import { Button } from "@/components/ui/button";
 import { FileText, Download, Copy, Check, PanelLeft } from "lucide-react";
 
@@ -154,7 +158,10 @@ export function LiveSession({
       : null;
   const [showAdvanceHint, setShowAdvanceHint] = useState(false);
 
-  const defaultStagePersonaRole = resolveLivePersonaRoleKey(currentStage);
+  const defaultStagePersonaRole = resolveEffectiveStagePersonaRole(
+    resolveLivePersonaRoleKey(currentStage),
+    caseItem.selectedPersonaRoles,
+  );
   const activePersonaKey = (activePersonaRole ?? defaultStagePersonaRole ?? "owner") as AllowedChatPersonaKey;
 
   const hasLabStage = useMemo(() => {
@@ -168,54 +175,41 @@ export function LiveSession({
     });
   }, [progress.stages]);
 
-  const extendedTabs: PersonaTabDef[] = useMemo(() => {
+  const visiblePersonaRoles = useMemo(() => {
     const stageRoles = new Set(progress.stages.map((s) => resolveLivePersonaRoleKey(s)));
+    return resolveVisibleLivePersonaRoles({
+      selectedPersonaRoles: caseItem.selectedPersonaRoles,
+      stageRoles,
+      personaDirectoryKeys: Object.keys(personaDirectory),
+      activePersonaKey,
+      hasLabStage,
+    });
+  }, [
+    caseItem.selectedPersonaRoles,
+    progress.stages,
+    personaDirectory,
+    activePersonaKey,
+    hasLabStage,
+  ]);
+
+  const extendedTabs: PersonaTabDef[] = useMemo(() => {
+    const labelMap: Record<LivePersonaRoleKey, string> = {
+      owner: "OWNER",
+      "veterinary-nurse": "NURSE",
+      veterinarian: "VET",
+      "lab-technician": "LAB",
+    };
     const activeIsVet =
       activePersonaKey === "veterinarian" || String(activePersonaKey).startsWith("veterinarian-");
-    const hasVet =
-      activeIsVet ||
-      Array.from(stageRoles).some((r) => r === "veterinarian" || r.startsWith("veterinarian-"));
-    const hasOwner =
-      stageRoles.has("owner") ||
-      Boolean(personaDirectory["owner"]) ||
-      activePersonaKey === "owner";
-    const hasNurse =
-      stageRoles.has("veterinary-nurse") ||
-      Boolean(personaDirectory["veterinary-nurse"]) ||
-      activePersonaKey === "veterinary-nurse";
 
-    const tabs: PersonaTabDef[] = [];
-    if (hasOwner || (!hasVet && !hasLabStage)) {
-      tabs.push({
-        key: "owner",
-        label: "OWNER",
-        isSpeaking: live.isSpeaking && activePersonaKey === "owner",
-      });
-    }
-    if (hasNurse || (!hasVet && !hasLabStage)) {
-      tabs.push({
-        key: "veterinary-nurse",
-        label: "NURSE",
-        isSpeaking: live.isSpeaking && activePersonaKey === "veterinary-nurse",
-      });
-    }
-    if (hasVet) {
-      tabs.push({
-        key: "veterinarian",
-        label: "VET",
-        isSpeaking: live.isSpeaking && activeIsVet,
-      });
-    }
-    if (hasLabStage) {
-      tabs.push({
-        key: "lab-technician",
-        label: "LAB",
-        isSpeaking: live.isSpeaking && activePersonaKey === "lab-technician",
-      });
-    }
-
-    return tabs;
-  }, [activePersonaKey, live.isSpeaking, hasLabStage, progress.stages, personaDirectory]);
+    return visiblePersonaRoles.map((roleKey) => ({
+      key: roleKey,
+      label: labelMap[roleKey],
+      isSpeaking:
+        live.isSpeaking &&
+        (roleKey === "veterinarian" ? activeIsVet : activePersonaKey === roleKey),
+    }));
+  }, [visiblePersonaRoles, activePersonaKey, live.isSpeaking]);
 
   // P3.8: Session timer
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -320,7 +314,13 @@ export function LiveSession({
     if (signature === findingsSignatureRef.current) return;
     const currentStage = progress.stages[progress.currentStageIndex];
     const normalizedCurrentStageType = resolveLiveStageType(currentStage);
-    if (normalizedCurrentStageType === "history") {
+    const isNonOwnerTutorTeamCase = Boolean(
+      caseItem.selectedPersonaRoles &&
+        caseItem.selectedPersonaRoles.length > 0 &&
+        !caseItem.selectedPersonaRoles.includes("owner") &&
+        caseItem.selectedPersonaRoles.includes("veterinarian"),
+    );
+    if (normalizedCurrentStageType === "history" && !isNonOwnerTutorTeamCase) {
       findingsSignatureRef.current = signature;
       return;
     }
@@ -329,14 +329,22 @@ export function LiveSession({
     findingsTimerRef.current = setTimeout(async () => {
       findingsSignatureRef.current = signature;
       try {
-        // Only evaluate user requests sent in the CURRENT stage to clinical staff.
-        // Never pull messages from prior stages or questions directed to the owner.
+        // Only evaluate user requests sent in the CURRENT stage to clinical data staff
+        // (Nurse / Lab Tech). Never pull questions directed to the Owner or Veterinary Tutor,
+        // so conceptual discussion with the Tutor never auto-populates the Result Panel.
         const stageUserMessages = msgs
-          .filter((m) => m.role === "user" && m.stageIndex === progress.currentStageIndex && m.personaRoleKey !== "owner")
+          .filter((m) => {
+            if (m.role !== "user" || m.stageIndex !== progress.currentStageIndex) return false;
+            const rk = String(m.personaRoleKey ?? "");
+            if (rk === "owner" || rk === "veterinarian" || rk.startsWith("veterinarian-")) {
+              return false;
+            }
+            return true;
+          })
           .map((m) => m.content)
           .filter(Boolean);
 
-        // If the student has not asked anything in this stage yet, the Result Panel must stay completely empty.
+        // If the student has not asked clinical staff anything in this stage yet, keep Result Panel empty.
         if (stageUserMessages.length === 0) {
           return;
         }
@@ -355,6 +363,7 @@ export function LiveSession({
             userText,
             assistantText: lastAssistant?.content ?? "",
             stageType: normalizedCurrentStageType,
+            personaRoleKey: activePersonaKey,
           }),
         });
         if (!res.ok) {
@@ -1072,22 +1081,25 @@ export function LiveSession({
     setTimeout(() => setCopied(false), 2000);
   }, [live.messages]);
 
-  // Persona defs for the bottom switch area (old TTS/STT interface look)
+  // Persona defs for the bottom switch area (reflects the case's selected personas)
   const personaDefs: LivePersonaDef[] = useMemo(() => {
     const active = persona?.roleKey;
-    const def = (roleKey: LivePersonaRoleKey, label: string, fallbackText: string): LivePersonaDef => ({
+    const activeIsVet = active === "veterinarian" || String(active ?? "").startsWith("veterinarian-");
+    const metaMap: Record<LivePersonaRoleKey, { label: string; fallbackText: string }> = {
+      owner: { label: "OWNER", fallbackText: "OWN" },
+      "veterinary-nurse": { label: "NURSE", fallbackText: "NUR" },
+      veterinarian: { label: "VET", fallbackText: "VET" },
+      "lab-technician": { label: "LAB", fallbackText: "LAB" },
+    };
+
+    return visiblePersonaRoles.map((roleKey) => ({
       roleKey,
-      label,
+      label: metaMap[roleKey].label,
       portraitUrl: personaDirectory[roleKey]?.portraitUrl,
-      fallbackText,
-      isActive: active === roleKey,
-    });
-    return [
-      def("owner", "OWNER", "OWN"),
-      def("veterinary-nurse", "NURSE", "NUR"),
-      def("lab-technician", "LAB", "LAB"),
-    ];
-  }, [persona?.roleKey, personaDirectory]);
+      fallbackText: metaMap[roleKey].fallbackText,
+      isActive: roleKey === "veterinarian" ? activeIsVet : active === roleKey,
+    }));
+  }, [persona?.roleKey, personaDirectory, visiblePersonaRoles]);
 
   const handleSelectPersona = useCallback(
     (roleKey: LivePersonaRoleKey) => {

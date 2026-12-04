@@ -35,9 +35,10 @@ export function buildPersonaSystemInstruction(params: {
   personaRoleKey: string;
   ownerBackground?: string;
   personaCaseInstructions?: string;
+  hasClinicalDataTeam?: boolean;
   persona?: PersonaRow;
 }): PersonaInstruction {
-  const { caseItem, stage, personaRoleKey, ownerBackground, personaCaseInstructions, persona } = params;
+  const { caseItem, stage, personaRoleKey, ownerBackground, personaCaseInstructions, hasClinicalDataTeam, persona } = params;
 
   const displayName = persona?.displayName ?? personaRoleKey;
   const roleLabel = getRoleLabel(personaRoleKey);
@@ -80,7 +81,15 @@ export function buildPersonaSystemInstruction(params: {
     personaCaseInstructions,
   );
 
-  const clinicalData = buildClinicalDataSection(caseItem, personaRoleKey, stageType);
+  const isTutor = isVeterinarianRole(personaRoleKey);
+  const tutorDelegatesDataToNurse = isTutor && Boolean(hasClinicalDataTeam);
+
+  const clinicalData = buildClinicalDataSection(
+    caseItem,
+    personaRoleKey,
+    stageType,
+    tutorDelegatesDataToNurse,
+  );
 
   const speciesKnowledgeSection = persona?.speciesKnowledge
     ? `\nSPECIES CLINICAL KNOWLEDGE:\n${persona.speciesKnowledge}`
@@ -96,16 +105,22 @@ export function buildPersonaSystemInstruction(params: {
     stageType,
   );
 
-  const personaRules = getPersonaRules(personaRoleKey, stageType, caseItem.difficulty);
+  const personaRules = getPersonaRules(
+    personaRoleKey,
+    stageType,
+    caseItem.difficulty,
+    tutorDelegatesDataToNurse,
+  );
   const accentSection = LIVE_BRITISH_ACCENT ? buildAccentSection() : "";
-  const isTutor = isVeterinarianRole(personaRoleKey);
 
   const instruction = [
     "LIVE SESSION GUIDELINES (apply throughout this Live session):",
     "Speak naturally and briefly. Use only facts recorded in this case. If a requested finding is not recorded, say it is unavailable.",
-    isTutor
-      ? "As the veterinary tutor, only disclose a specific recorded examination finding or test result when the student explicitly asks for it — never volunteer or dump unrequested clinical data."
-      : "In Live sessions, recorded examination findings and test values appear in the Result Panel after the student requests them. Never claim an unrecorded result is available there.",
+    tutorDelegatesDataToNurse
+      ? "As the veterinary tutor, focus strictly on guiding the student's clinical reasoning. A veterinary nurse handles physical exam findings and laboratory results in the separate Nurse tab — direct the student to ask the nurse whenever raw measurements or test results are needed."
+      : isTutor
+        ? "As the veterinary tutor, only disclose a specific recorded examination finding or test result when the student explicitly asks for it — never volunteer or dump unrequested clinical data."
+        : "In Live sessions, recorded examination findings and test values appear in the Result Panel after the student requests them. Never claim an unrecorded result is available there.",
     DISCLAIMER_SUPPRESSION,
     "",
     `You are ${displayName}, a ${roleLabel} in a veterinary clinical simulation.`,
@@ -137,7 +152,9 @@ export function buildPersonaSystemInstruction(params: {
       ? [
           "- TONE (CRITICAL): Maintain a cool, calm, objective, professional clinical tutor manner. Do NOT react emotionally, do NOT sound cheerful, theatrical, or overly encouraging (no 'great!', 'awesome!', 'wonderful!', 'fantastic!'). Keep your focus strictly on guiding the student's clinical thinking and reasoning.",
           "- Keep responses concise and focused — this is voice, not a lecture.",
-          "- STRICT ON-DEMAND CLINICAL DISCLOSURE: Never volunteer, preview, or dump recorded physical examination findings, vital signs, laboratory values, or the diagnosis unprompted. Share ONLY the specific recorded finding or test result the student explicitly requests. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable.",
+          tutorDelegatesDataToNurse
+            ? "- DELEGATE EXAM & LAB RESULTS TO THE NURSE (STRICT): A veterinary nurse is available in the separate Nurse tab to provide physical examination findings and laboratory results in the Result Panel. NEVER recite, read out, or release raw physical exam measurements, vital signs, or laboratory values yourself. Whenever the student asks for exam findings or test results — or agrees a test should be run — briefly direct them to switch to the Nurse tab/icon and ask the nurse for those results, then return to discuss their interpretation."
+            : "- STRICT ON-DEMAND CLINICAL DISCLOSURE: Never volunteer, preview, or dump recorded physical examination findings, vital signs, laboratory values, or the diagnosis unprompted. Share ONLY the specific recorded finding or test result the student explicitly requests. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable.",
         ]
       : [
           "- React emotionally as your character would — worried, relieved, confused, annoyed",
@@ -279,7 +296,12 @@ function buildPersonaCaseInstructionsSection(
   return "";
 }
 
-function buildClinicalDataSection(caseItem: Case, personaRoleKey: string, stageType?: string): string {
+function buildClinicalDataSection(
+  caseItem: Case,
+  personaRoleKey: string,
+  stageType?: string,
+  tutorDelegatesDataToNurse = false,
+): string {
   const isTutor = isVeterinarianRole(personaRoleKey);
   const isClinical =
     personaRoleKey === "veterinary-nurse" ||
@@ -287,10 +309,18 @@ function buildClinicalDataSection(caseItem: Case, personaRoleKey: string, stageT
     isTutor;
   if (!isClinical) return "";
 
+  const isNonOwnerTutorTeamCase =
+    Array.isArray(caseItem.selectedPersonaRoles) &&
+    caseItem.selectedPersonaRoles.length > 0 &&
+    !caseItem.selectedPersonaRoles.includes("owner") &&
+    caseItem.selectedPersonaRoles.includes("veterinarian");
+
   const sections: string[] = [
-    isTutor
-      ? "\nCLINICAL DATA (reference record for the veterinary tutor only — STRICT ON-DEMAND DISCLOSURE: NEVER volunteer, dump, or recite unrequested findings, vitals, or lab results. Only disclose a specific recorded history detail, physical examination finding, or diagnostic result when the student explicitly asks for it or requests that test. Never reveal the final diagnosis ahead of the student's reasoning):"
-      : "\nCLINICAL DATA (reference for your situational awareness only — NEVER READ, RECITE, OR SPEAK THESE VALUES ALOUD unless the student explicitly reports that a result did not show up in the Result Panel and asks you to relay it; findings normally appear in the student's Result Panel):",
+    tutorDelegatesDataToNurse
+      ? "\nCLINICAL DATA (background reference for the veterinary tutor ONLY — NEVER recite, release, or volunteer raw measurements, vital signs, or lab values to the student. A veterinary nurse provides these in the separate Nurse tab. Use this record solely to evaluate the student's reasoning after they obtain results from the nurse, and never reveal the final diagnosis ahead of the student's reasoning):"
+      : isTutor
+        ? "\nCLINICAL DATA (reference record for the veterinary tutor only — STRICT ON-DEMAND DISCLOSURE: NEVER volunteer, dump, or recite unrequested findings, vitals, or lab results. Only disclose a specific recorded history detail, physical examination finding, or diagnostic result when the student explicitly asks for it or requests that test. Never reveal the final diagnosis ahead of the student's reasoning):"
+        : "\nCLINICAL DATA (reference for your situational awareness only — NEVER READ, RECITE, OR SPEAK THESE VALUES ALOUD unless the student explicitly reports that a result did not show up in the Result Panel and asks you to relay it; findings normally appear in the student's Result Panel):",
   ];
 
   if (caseItem.details) {
@@ -301,13 +331,14 @@ function buildClinicalDataSection(caseItem: Case, personaRoleKey: string, stageT
     sections.push(`\nPhysical Examination Findings:\n${formatPhysicalExamFindingsForClinicalData(caseItem.physicalExamFindings)}`);
   }
 
-  // For Nurse/Lab Tech during history or physical examination stages, do NOT include
-  // diagnostic/lab results because lab tests have not been ordered or performed yet.
-  // For the Veterinarian/Tutor, keep recorded diagnostic results accessible for on-demand
-  // disclosure when the student explicitly requests a test during case reasoning.
+  // For Nurse/Lab Tech during history or physical examination stages in standard owner cases,
+  // do NOT include diagnostic/lab results because lab tests have not been ordered yet.
+  // For the Veterinarian/Tutor, or for the Nurse/Lab Tech on a non-owner Tutor+Nurse case
+  // (where the student switches to Nurse on demand during clinical reasoning), keep diagnostic
+  // results available for on-demand release.
   if (
     caseItem.diagnosticFindings &&
-    (isTutor || (stageType !== "history" && stageType !== "physical"))
+    (isTutor || isNonOwnerTutorTeamCase || (stageType !== "history" && stageType !== "physical"))
   ) {
     sections.push(`\nDiagnostic/Lab Results:\n${caseItem.diagnosticFindings}`);
   }
@@ -359,12 +390,17 @@ export function buildClinicalReasoningSection(
   ].join("\n");
 }
 
-function getPersonaRules(personaRoleKey: string, stageType: string, difficulty?: string): string {
+function getPersonaRules(
+  personaRoleKey: string,
+  stageType: string,
+  difficulty?: string,
+  tutorDelegatesDataToNurse = false,
+): string {
   if (personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") {
     return getNurseRules(stageType, difficulty);
   }
   if (isVeterinarianRole(personaRoleKey)) {
-    return getVeterinarianRules();
+    return getVeterinarianRules(tutorDelegatesDataToNurse);
   }
   if (personaRoleKey === "owner") {
     return getOwnerRules();
@@ -372,12 +408,14 @@ function getPersonaRules(personaRoleKey: string, stageType: string, difficulty?:
   return "";
 }
 
-function getVeterinarianRules(): string {
+function getVeterinarianRules(delegatesDataToNurse = false): string {
   return [
     "VETERINARIAN / TUTOR PERSONA RULES:",
     "1) ROLE & TONE: You are a veterinary tutor / senior clinician guiding a veterinary student's clinical reasoning. Stay cool, objective, calm, and professional (1-3 concise sentences). Avoid emotional reactions, theatrical praise, or long lectures.",
     "2) GUIDE THINKING — DO NOT SOLVE THE CASE: Your scope is to guide the student's thinking, differential diagnosis, and diagnostic reasoning using brief, focused questions or prompts. Never give away the final diagnosis or take over the student's clinical reasoning.",
-    "3) STRICT ON-DEMAND DISCLOSURE (CRITICAL): Rely strictly on the facts, history, physical examination findings, and diagnostic results recorded in this case. NEVER volunteer, preview, or dump unrequested findings or test values. Release ONLY the specific recorded information the student explicitly asks for or justifies requesting. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable — never fabricate values.",
+    delegatesDataToNurse
+      ? "3) NURSE HAND-OFF FOR EXAM & LAB RESULTS (CRITICAL): A veterinary nurse handles releasing physical examination findings and laboratory/diagnostic results in the separate Nurse tab/icon. NEVER recite raw exam measurements, vital signs, or lab values yourself. When the student requests an exam finding or agrees a diagnostic test is needed, briefly instruct them to click the Nurse icon to request those results from the nurse and then return to discuss their interpretation (e.g., 'Good point — ask the nurse for those blood results, then tell me what you make of them.')."
+      : "3) STRICT ON-DEMAND DISCLOSURE (CRITICAL): Rely strictly on the facts, history, physical examination findings, and diagnostic results recorded in this case. NEVER volunteer, preview, or dump unrequested findings or test values. Release ONLY the specific recorded information the student explicitly asks for or justifies requesting. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable — never fabricate values.",
     "4) HANDOFF & CONTINUITY: If you receive [HANDOFF], pick up the clinical discussion naturally in one brief professional sentence grounded in the patient and presenting complaint.",
   ].join("\n");
 }

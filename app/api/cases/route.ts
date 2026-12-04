@@ -382,14 +382,14 @@ export async function POST(req: Request) {
         customPersonas,
       });
 
-      // If this case explicitly omits Owner & Nurse (e.g. a Veterinarian-only case),
-      // seed a starter stage in case_stages so Live and Stage Manager open directly with that persona
-      // instead of falling back to hardcoded Owner/Nurse stages.
+      // If this case explicitly omits Owner (e.g. a Veterinarian-only or Tutor + Nurse case),
+      // seed a starter stage in case_stages so Live and Stage Manager open directly with the
+      // Veterinarian/primary persona instead of falling back to hardcoded Owner stages.
       if (
         selectedRoles &&
         selectedRoles.length > 0 &&
         !selectedRoles.includes("owner") &&
-        !selectedRoles.includes("veterinary-nurse")
+        (selectedRoles.includes("veterinarian") || !selectedRoles.includes("veterinary-nurse"))
       ) {
         try {
           const { data: existingStages } = await supabase
@@ -399,7 +399,9 @@ export async function POST(req: Request) {
             .limit(1);
 
           if (!existingStages || existingStages.length === 0) {
-            const primaryRole = selectedRoles[0];
+            const primaryRole = selectedRoles.includes("veterinarian")
+              ? "veterinarian"
+              : selectedRoles[0];
             const primaryCustom = customPersonas.find((cp) => cp.roleKey === primaryRole);
             const roleLabel =
               primaryCustom?.displayName ||
@@ -603,9 +605,12 @@ export async function PUT(req: Request) {
             customPersonas,
           });
 
-          // If this case now omits Owner & Nurse (e.g. converted to Vet-only) and has no stages yet,
-          // seed a starter stage assigned to the selected persona.
-          if (!selectedRoles.includes("owner") && !selectedRoles.includes("veterinary-nurse")) {
+          // If this case now omits Owner (e.g. converted to Tutor-only or Tutor + Nurse) and has no stages yet,
+          // seed a starter stage assigned to the Veterinarian / primary selected persona.
+          if (
+            !selectedRoles.includes("owner") &&
+            (selectedRoles.includes("veterinarian") || !selectedRoles.includes("veterinary-nurse"))
+          ) {
             const { data: existingStages } = await personaDb
               .from("case_stages")
               .select("id")
@@ -613,7 +618,9 @@ export async function PUT(req: Request) {
               .limit(1);
 
             if (!existingStages || existingStages.length === 0) {
-              const primaryRole = selectedRoles[0];
+              const primaryRole = selectedRoles.includes("veterinarian")
+                ? "veterinarian"
+                : selectedRoles[0];
               const primaryCustom = customPersonas.find((cp) => cp.roleKey === primaryRole);
               const roleLabel =
                 primaryCustom?.displayName ||

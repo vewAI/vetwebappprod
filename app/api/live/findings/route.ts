@@ -114,6 +114,7 @@ import {
   getPanelAnalytesFromBundles,
   getDefaultBundledTests,
 } from "@/features/personas/utils/bundledTests";
+import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
 
 // Diagnostic/lab synonym groups — specific test modalities and panels.
 // Generic "labs" is intentionally excluded so asking "what labs do we have?"
@@ -962,6 +963,7 @@ export async function POST(request: Request) {
     const userText = typeof body?.userText === "string" ? body.userText.slice(0, 2000) : "";
     const assistantText = typeof body?.assistantText === "string" ? body.assistantText.slice(0, 4000) : "";
     const stageType = typeof body?.stageType === "string" ? body.stageType.slice(0, 60) : "";
+    const personaRoleKey = typeof body?.personaRoleKey === "string" ? body.personaRoleKey.slice(0, 60) : "";
     if (!caseId || (!userText.trim() && !assistantText.trim())) {
       return NextResponse.json({ error: "caseId and userText or assistantText are required" }, { status: 400 });
     }
@@ -969,12 +971,21 @@ export async function POST(request: Request) {
     const { supabase } = auth;
     const { data: caseRow, error } = await supabase
       .from("cases")
-      .select("id, title, physical_exam_findings, diagnostic_findings, details, description, condition, species")
+      .select("id, title, physical_exam_findings, diagnostic_findings, details, description, condition, species, settings")
       .eq("id", caseId)
       .maybeSingle();
     if (error || !caseRow) {
       return NextResponse.json({ error: "Case not found" }, { status: 404 });
     }
+
+    const selectedRoles = getCaseSelectedPersonaRoles((caseRow as Record<string, unknown>).settings);
+    const isNonOwnerTutorTeamNurseRequest = Boolean(
+      selectedRoles &&
+        selectedRoles.length > 0 &&
+        !selectedRoles.includes("owner") &&
+        selectedRoles.includes("veterinarian") &&
+        (personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician"),
+    );
 
     let physText = typeof caseRow.physical_exam_findings === "string" ? caseRow.physical_exam_findings : "";
     let diagText = typeof caseRow.diagnostic_findings === "string" ? caseRow.diagnostic_findings : "";
@@ -1021,7 +1032,7 @@ export async function POST(request: Request) {
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
 
     const physEntries = extractFindingsEntries(physText);
-    const physAllowed = stageAllowsReveal("physical", stageType);
+    const physAllowed = isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("physical", stageType);
 
     if (physAllowed && (requestedCanonical.size > 0 || userText.trim())) {
       for (const entry of physEntries) {
@@ -1101,7 +1112,7 @@ export async function POST(request: Request) {
     // student explicitly requested (once the laboratory phase is reached).
     // Interpretive content is stripped — conclusions are the student's job.
     // Entries come back individually so the panel can render them as a table.
-    const diagAllowed = stageAllowsReveal("diagnostic", stageType);
+    const diagAllowed = isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("diagnostic", stageType);
     const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
 
     if (diagAllowed && diagEntries.length > 0) {

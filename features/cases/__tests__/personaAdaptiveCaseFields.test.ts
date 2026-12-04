@@ -9,6 +9,11 @@ import {
 } from "@/features/cases/utils/casePersonaFields";
 import { prepareCaseSettings } from "@/features/cases/utils/caseAuthorship";
 import { buildPersonaSystemInstruction } from "@/features/live/services/systemInstructionBuilder";
+import {
+  hasNurseOrLabPartnerForTutor,
+  resolveEffectiveStagePersonaRole,
+  resolveVisibleLivePersonaRoles,
+} from "@/features/live/utils/resolveLivePersonas";
 import { getLiveFeedbackPrompt } from "@/features/role-info/db-role-info";
 import { DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
 import type { Case } from "@/features/case-selection/models/case";
@@ -213,5 +218,77 @@ describe("tutor-aware Live feedback prompt", () => {
 
     expect(prompt).toContain("Calgary-Cambridge");
     expect(prompt).toContain("VOICE-TO-VOICE COMMUNICATION ASSESSMENT");
+  });
+});
+
+describe("Tutor + Nurse (no Owner) tab isolation and delegation", () => {
+  it("shows only VET and NURSE tabs/buttons and starts on VET even if legacy stages say owner", () => {
+    const selected = ["veterinarian", "veterinary-nurse"];
+
+    const visible = resolveVisibleLivePersonaRoles({
+      selectedPersonaRoles: selected,
+      stageRoles: new Set(["owner", "veterinary-nurse"]),
+      personaDirectoryKeys: ["veterinarian", "veterinary-nurse"],
+      activePersonaKey: "veterinarian",
+      hasLabStage: false,
+    });
+
+    expect(visible).toEqual(["veterinarian", "veterinary-nurse"]);
+    expect(resolveEffectiveStagePersonaRole("owner", selected)).toBe("veterinarian");
+    expect(
+      hasNurseOrLabPartnerForTutor({
+        selectedPersonaRoles: selected,
+        personaDirectoryKeys: ["veterinarian", "veterinary-nurse"],
+      }),
+    ).toBe(true);
+  });
+
+  it("instructs the veterinary tutor to delegate raw exam/lab requests to the Nurse tab when Nurse is present", () => {
+    const caseItem: Case = {
+      id: "coughing-horse",
+      title: "Coughing Warmblood Gelding",
+      description: "12yo Warmblood with cough.",
+      species: "Equine",
+      condition: "Equine asthma",
+      category: "Internal Medicine",
+      difficulty: "Medium",
+      estimatedTime: 20,
+      imageUrl: "",
+      physicalExamFindings: "HR 36 bpm, RR 16 bpm",
+      diagnosticFindings: "BAL cytology: 28% neutrophils",
+      selectedPersonaRoles: ["veterinarian", "veterinary-nurse"],
+    };
+
+    const stage: Stage = {
+      id: "stage-1",
+      title: "Clinical Consultation",
+      description: "Discuss the coughing horse.",
+      role: "Veterinarian",
+      completed: false,
+    };
+
+    const tutorPrompt = buildPersonaSystemInstruction({
+      caseItem,
+      stage,
+      personaRoleKey: "veterinarian",
+      hasClinicalDataTeam: true,
+      persona: { displayName: "Aaron Smith", sex: "male" },
+    });
+
+    expect(tutorPrompt.systemInstruction).toContain(DISCLAIMER_SUPPRESSION);
+    expect(tutorPrompt.systemInstruction).toContain("DELEGATE EXAM & LAB RESULTS TO THE NURSE (STRICT)");
+    expect(tutorPrompt.systemInstruction).toContain("NURSE HAND-OFF FOR EXAM & LAB RESULTS (CRITICAL)");
+
+    // Nurse on the same non-owner Tutor+Nurse case keeps access to both physical exam & diagnostic results
+    const nursePrompt = buildPersonaSystemInstruction({
+      caseItem,
+      stage: { ...stage, title: "History Taking", role: "Veterinary Nurse" },
+      personaRoleKey: "veterinary-nurse",
+      persona: { displayName: "Sarah Mitchell", sex: "female" },
+    });
+
+    expect(nursePrompt.systemInstruction).toContain(DISCLAIMER_SUPPRESSION);
+    expect(nursePrompt.systemInstruction).toContain("HR 36 bpm");
+    expect(nursePrompt.systemInstruction).toContain("BAL cytology: 28% neutrophils");
   });
 });

@@ -7,7 +7,7 @@ import type { LiveSessionStatus } from "../types";
 import { StageAdvanceHint } from "./stage-advance-hint";
 import { PersonaButton } from "@/features/chat/components/PersonaButton";
 
-export type LivePersonaRoleKey = "owner" | "veterinary-nurse" | "lab-technician";
+export type LivePersonaRoleKey = "owner" | "veterinary-nurse" | "veterinarian" | "lab-technician";
 
 export type LivePersonaDef = {
   roleKey: LivePersonaRoleKey;
