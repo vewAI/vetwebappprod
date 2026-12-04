@@ -187,9 +187,9 @@ const metaList: CaseFieldMeta[] = [
   },
   {
     key: "image_url",
-    label: "Hero image URL",
+    label: "Case cover picture (Hero image URL)",
     placeholder: "https://...",
-    help: "Optional image displayed on case cards. Upload or paste a direct image URL.",
+    help: "Front cover picture shown at the top of the case and on case selection cards. Edit it via the pencil icon on the picture above, upload a file, paste a direct link, or click Auto-generate.",
   },
   {
     key: "findings_release_strategy",

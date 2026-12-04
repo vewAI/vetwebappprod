@@ -1,12 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-// ImageUploader intentionally not used here to allow manual image_url input in edit mode.
+import { CaseHeroImage } from "@/features/cases/components/CaseHeroImage";
 import axios from "axios";
 import { caseFieldMeta, orderedCaseFieldKeys, type CaseFieldKey } from "@/features/cases/fieldMeta";
 import { isCaseFieldAutomatable } from "@/features/prompts/services/casePromptAutomation";
@@ -83,6 +82,7 @@ export default function CaseViewerClient() {
   const [publishing, setPublishing] = useState(false);
   const [publishModal, setPublishModal] = useState<"publish" | "unpublish" | null>(null);
   const [formState, setFormState] = useState<CaseRecord | null>(null);
+  const [coverModalOpen, setCoverModalOpen] = useState(false);
   const [expandedField, setExpandedField] = useState<CaseFieldKey | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
@@ -989,21 +989,19 @@ export default function CaseViewerClient() {
   return (
     <div className="container mx-auto px-4 pb-8">
       {viewerHeader}
-      {/* Show image if available */}
-      {imageUrl && (
-        <div className="mx-auto mb-4 max-w-[300px] rounded bg-gray-100">
-          <div className="relative w-full overflow-hidden" style={{ aspectRatio: "4 / 3" }}>
-            <Image
-              src={imageUrl}
-              alt={`Case ${formatValue(formState?.["id"])} image`}
-              fill
-              className="object-contain object-center"
-              sizes="300px"
-              unoptimized
-            />
-          </div>
-        </div>
-      )}
+      {/* Case cover picture (with edit pencil icon overlay in edit mode) */}
+      <CaseHeroImage
+        caseId={caseIdValue}
+        imageUrl={imageUrl}
+        editable={editable}
+        onChangeUrl={(nextUrl) => updateField("image_url", nextUrl)}
+        onAutoGenerate={() => handleAutoGenerateImage()}
+        autoGenerating={Boolean(automationState["image_url"]?.loading)}
+        autoGenerateMessage={automationState["image_url"]?.message ?? null}
+        autoGenerateError={automationState["image_url"]?.error ?? null}
+        modalOpen={coverModalOpen}
+        onModalOpenChange={setCoverModalOpen}
+      />
       <div className="sticky top-20 z-30 -mx-4 mb-4 bg-background/90 backdrop-blur-sm p-4 flex justify-between items-center">
         <div className="flex items-center gap-3">
           <Badge
@@ -1348,6 +1346,15 @@ export default function CaseViewerClient() {
                       aria-describedby={helpId}
                       className={inputFieldClass}
                     />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setCoverModalOpen(true)}
+                      disabled={!editable}
+                    >
+                      Upload / Edit
+                    </Button>
                     <Button
                       type="button"
                       size="sm"
