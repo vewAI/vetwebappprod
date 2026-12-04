@@ -62,10 +62,23 @@ export async function applySpecializedNurse(supabase: SupabaseClient, caseId: st
     // continue with upsert (best-effort)
   }
 
-  // Respect truly manual edits by professors, but NOT the old generic Martin Lambert placeholder
-  // and NOT personas missing species specialization metadata
-  const hasSpecialization = Boolean((existing?.metadata as Record<string, unknown> | null)?.nurseSpecialization);
-  if (existing && existing.generated_by === "manual" && existing.display_name !== "Martin Lambert" && hasSpecialization) {
+  // Respect truly manual edits by professors ONLY when the nurse already belongs to the
+  // matching species specialization. Always replace legacy generic placeholders (e.g. Martin
+  // Lambert, unspecialized pool names) or nurses belonging to a different species.
+  const existingSpec = (existing?.metadata as Record<string, unknown> | null)?.nurseSpecialization as
+    | Record<string, unknown>
+    | undefined;
+  const existingSpecSpecies =
+    typeof existingSpec?.speciesKey === "string" ? existingSpec.speciesKey.trim().toLowerCase() : "";
+  const matchesTargetSpecies = Boolean(
+    existingSpec && existingSpecSpecies && existingSpecSpecies === nurse.speciesKey.trim().toLowerCase(),
+  );
+  if (
+    existing &&
+    existing.generated_by === "manual" &&
+    existing.display_name !== "Martin Lambert" &&
+    matchesTargetSpecies
+  ) {
     return;
   }
 

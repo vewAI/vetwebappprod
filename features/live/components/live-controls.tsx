@@ -72,9 +72,11 @@ export function LiveControls({
   const canSendText = isConnected && isTextMode && textInput.trim().length > 0;
   const isTimeLow = typeof stageSecondsLeft === "number" && stageSecondsLeft > 0 && stageSecondsLeft <= 20;
   const owner = personas.find((persona) => persona.roleKey === "owner");
+  const vet = personas.find((persona) => persona.roleKey === "veterinarian");
   const nurse = personas.find((persona) => persona.roleKey === "veterinary-nurse");
   const lab = personas.find((persona) => persona.roleKey === "lab-technician");
-  const rightPersonas = lab?.isActive ? [nurse, lab] : [nurse];
+  const leftPersonas = [owner, vet].filter((p): p is LivePersonaDef => Boolean(p));
+  const rightPersonas = [nurse, lab].filter((p): p is LivePersonaDef => Boolean(p));
 
   return (
     <div className="flex shrink-0 flex-col items-center gap-2 px-3 pb-2 pt-1 sm:px-4">
@@ -119,18 +121,23 @@ export function LiveControls({
 
       {/* Legacy-style persona switcher around the central microphone. */}
       <div className="flex w-full max-w-3xl items-center justify-center gap-1.5 sm:gap-4">
-        {owner && (
-          <PersonaButton
-            roleKey="owner"
-            label={owner.label}
-            portraitUrl={owner.portraitUrl}
-            fallbackText={owner.fallbackText}
-            isActive={owner.isActive}
-            onClick={() => onSelectPersona("owner")}
-            testId="live-persona-owner"
-            align="end"
-            compact
-          />
+        {leftPersonas.length > 0 && (
+          <div className="flex items-center gap-2 sm:gap-3">
+            {leftPersonas.map((persona) => (
+              <PersonaButton
+                key={persona.roleKey}
+                roleKey={persona.roleKey}
+                label={persona.label}
+                portraitUrl={persona.portraitUrl}
+                fallbackText={persona.fallbackText}
+                isActive={persona.isActive}
+                onClick={() => onSelectPersona(persona.roleKey)}
+                testId={`live-persona-${persona.roleKey}`}
+                align="end"
+                compact
+              />
+            ))}
+          </div>
         )}
 
         <div className="flex shrink-0 flex-col items-center gap-2">

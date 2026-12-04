@@ -185,9 +185,13 @@ export async function ensureCasePersonas(
   // Attempt to apply a species-specialized nurse ONLY when veterinary-nurse is selected for this case.
   if (allowedRoles.has("veterinary-nurse")) {
     try {
-      const species = String(caseBody?.["species"] ?? "");
-      if (species) {
-        await applySpecializedNurse(supabase, caseId, species);
+      const speciesCandidate =
+        String(caseBody?.["species"] ?? "").trim() ||
+        String(caseBody?.["category"] ?? "").trim() ||
+        String(caseBody?.["title"] ?? "").trim() ||
+        String(caseBody?.["description"] ?? "").trim();
+      if (speciesCandidate) {
+        await applySpecializedNurse(supabase, caseId, speciesCandidate);
       }
     } catch (e) {
       console.warn("Failed to apply specialized nurse", e);

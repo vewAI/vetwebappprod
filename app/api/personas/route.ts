@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { requireUser } from "@/app/api/_lib/auth";
+import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
 
 export async function GET(request: NextRequest) {
   const auth = await requireUser(request);
@@ -8,6 +9,7 @@ export async function GET(request: NextRequest) {
     return auth.error;
   }
   const { supabase } = auth;
+  const adminDb = auth.adminSupabase ?? supabase;
   const caseId = request.nextUrl.searchParams.get("caseId");
   if (!caseId) {
     return NextResponse.json(
@@ -19,7 +21,7 @@ export async function GET(request: NextRequest) {
   console.log(`[personas GET] Loading personas for caseId="${caseId}"`);
   
   try {
-    const { data, error } = await supabase
+    const { data, error } = await adminDb
       .from("case_personas")
       .select(
         "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
@@ -38,67 +40,76 @@ export async function GET(request: NextRequest) {
     console.log(`[personas GET] Loaded ${data?.length ?? 0} personas for caseId="${caseId}"`, 
       data?.map(p => ({ roleKey: p.role_key, displayName: p.display_name, sex: p.sex, hasMetadata: !!p.metadata })));
 
-    // Reassign older unspecialized nurses (e.g. legacy Martin Lambert or missing species specialization)
-    const nursePersona = (data ?? []).find((p) => p.role_key === "veterinary-nurse");
-    const isUnspecializedNurse =
-      !nursePersona ||
-      nursePersona.display_name === "Martin Lambert" ||
-      !(nursePersona.metadata as Record<string, unknown> | null)?.nurseSpecialization;
+    let basePersonas = data ?? [];
 
-    if (isUnspecializedNurse) {
-      try {
-        const { data: caseRow } = await supabase
-          .from("cases")
-          .select("id, species, category, title, description, settings")
-          .eq("id", caseId)
-          .maybeSingle();
+    // Reassign missing, unspecialized, or wrong-species nurses (e.g. legacy Martin Lambert,
+    // unspecialized pool names like Isabella Chen, or a canine nurse on an equine case).
+    try {
+      const { data: caseRow } = await adminDb
+        .from("cases")
+        .select("id, species, category, title, description, settings")
+        .eq("id", caseId)
+        .maybeSingle();
 
-        const caseSettings =
-          caseRow?.settings && typeof caseRow.settings === "object" && !Array.isArray(caseRow.settings)
-            ? (caseRow.settings as Record<string, unknown>)
-            : null;
-        const configuredRoles = Array.isArray(caseSettings?.selected_persona_roles)
-          ? (caseSettings.selected_persona_roles as string[])
+      const caseSettings =
+        caseRow?.settings && typeof caseRow.settings === "object" && !Array.isArray(caseRow.settings)
+          ? (caseRow.settings as Record<string, unknown>)
           : null;
-        const nurseExcludedByCase = Boolean(
-          configuredRoles && configuredRoles.length > 0 && !configuredRoles.includes("veterinary-nurse")
+      const configuredRoles = Array.isArray(caseSettings?.selected_persona_roles)
+        ? (caseSettings.selected_persona_roles as string[])
+        : null;
+      const nurseExcludedByCase = Boolean(
+        configuredRoles && configuredRoles.length > 0 && !configuredRoles.includes("veterinary-nurse")
+      );
+
+      const candidateSpecies =
+        (caseRow?.species as string | null) ||
+        (caseRow?.category as string | null) ||
+        caseRow?.title ||
+        caseRow?.description;
+
+      const expectedSpeciesKey = normalizeSpeciesKey(candidateSpecies);
+      const nursePersona = basePersonas.find((p) => p.role_key === "veterinary-nurse");
+      const currentSpec = (nursePersona?.metadata as Record<string, unknown> | null)
+        ?.nurseSpecialization as Record<string, unknown> | undefined;
+      const currentSpecKey =
+        typeof currentSpec?.speciesKey === "string" ? currentSpec.speciesKey.trim().toLowerCase() : "";
+
+      const needsSpecializedNurse =
+        !nurseExcludedByCase &&
+        Boolean(candidateSpecies) &&
+        (!nursePersona ||
+          nursePersona.display_name === "Martin Lambert" ||
+          !currentSpec ||
+          (Boolean(expectedSpeciesKey) && currentSpecKey !== expectedSpeciesKey));
+
+      if (needsSpecializedNurse && candidateSpecies) {
+        const { applySpecializedNurse } = await import(
+          "@/features/personas/services/nurseSpecializationService"
         );
+        await applySpecializedNurse(adminDb, caseId, candidateSpecies);
 
-        const candidateSpecies =
-          (caseRow?.species as string | null) ||
-          (caseRow?.category as string | null) ||
-          caseRow?.title ||
-          caseRow?.description;
+        const { data: refetched } = await adminDb
+          .from("case_personas")
+          .select(
+            "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
+          )
+          .eq("case_id", caseId)
+          .order("role_key", { ascending: true });
 
-        if (!nurseExcludedByCase && candidateSpecies) {
-          const { applySpecializedNurse } = await import(
-            "@/features/personas/services/nurseSpecializationService"
-          );
-          await applySpecializedNurse(supabase, caseId, candidateSpecies);
-
-          const { data: refetched } = await supabase
-            .from("case_personas")
-            .select(
-              "id, case_id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at, sex"
-            )
-            .eq("case_id", caseId)
-            .order("role_key", { ascending: true });
-
-          if (refetched && refetched.length > 0) {
-            return NextResponse.json({ personas: refetched });
-          }
+        if (refetched && refetched.length > 0) {
+          basePersonas = refetched;
         }
-      } catch (autoAssignErr) {
-        console.warn("[personas GET] Auto-assigning specialized nurse failed non-blocking", autoAssignErr);
       }
+    } catch (autoAssignErr) {
+      console.warn("[personas GET] Auto-assigning specialized nurse failed non-blocking", autoAssignErr);
     }
-    
-    const basePersonas = data ?? [];
+
     // Include custom reusable personas from global_personas (e.g. Veterinarians like Aaron Smith)
-    // so stages assigned to custom persona classes resolve cleanly without affecting case owner/nurse.
+    // so stages assigned to custom persona classes resolve cleanly without overwriting case-owned rows.
     let combinedPersonas = [...basePersonas];
     try {
-      const { data: globalCustom } = await supabase
+      const { data: globalCustom } = await adminDb
         .from("global_personas")
         .select(
           "id, role_key, display_name, status, image_url, prompt, behavior_prompt, metadata, generated_by, last_generated_at, updated_at"
@@ -107,9 +118,15 @@ export async function GET(request: NextRequest) {
 
       if (globalCustom && globalCustom.length > 0) {
         const existingKeys = new Set(basePersonas.map((p) => p.role_key));
+        const hasCaseOwnedVet = basePersonas.some(
+          (p) => typeof p.role_key === "string" && (p.role_key === "veterinarian" || p.role_key.startsWith("veterinarian-")),
+        );
         for (const gp of globalCustom) {
           if (!gp.role_key || existingKeys.has(gp.role_key)) continue;
           if (gp.role_key === "owner" || gp.role_key === "veterinary-nurse") continue;
+          if (hasCaseOwnedVet && (gp.role_key === "veterinarian" || gp.role_key.startsWith("veterinarian-"))) {
+            continue;
+          }
           const gpMeta = (gp.metadata ?? {}) as Record<string, unknown>;
           const gpIdentity = (gpMeta.identity ?? {}) as Record<string, unknown>;
           const resolvedSex =

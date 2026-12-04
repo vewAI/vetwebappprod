@@ -181,15 +181,16 @@ export function usePersonaDirectory(caseId: string): UsePersonaDirectoryResult {
             normalizeSex(typeof metadata?.sex === "string" ? (metadata.sex as string) : undefined) ??
             normalizeSex(typeof identity?.sex === "string" ? identity.sex : undefined);
 
-          // Merge with existing entry - prefer values that exist
+          // Merge with existing entry - prefer the first (case-owned) entry's values,
+          // filling in only missing fields from subsequent fallback rows.
           const existing = next[normalizedKey];
           const mergedEntry: PersonaEntry = {
-            displayName: candidateDisplayName ?? existing?.displayName,
-            portraitUrl: candidatePortraitUrl ?? existing?.portraitUrl,
-            voiceId: candidateVoiceId ?? existing?.voiceId,
-            sex: candidateSex ?? existing?.sex,
-            behaviorPrompt: (typeof row?.behavior_prompt === "string" ? row.behavior_prompt : undefined) ?? existing?.behaviorPrompt,
-            metadata: metadata ?? existing?.metadata,
+            displayName: existing?.displayName ?? candidateDisplayName,
+            portraitUrl: existing?.portraitUrl ?? candidatePortraitUrl,
+            voiceId: existing?.voiceId ?? candidateVoiceId,
+            sex: existing?.sex ?? candidateSex,
+            behaviorPrompt: existing?.behaviorPrompt ?? (typeof row?.behavior_prompt === "string" ? row.behavior_prompt : undefined),
+            metadata: existing?.metadata ?? metadata,
           };
           next[normalizedKey] = mergedEntry;
           // Also index by exact custom role_key (e.g. "veterinarian-aaron-smith") when distinct
