@@ -1,0 +1,322 @@
+/**
+ * Pure client-safe helpers for:
+ *  1) Checking whether a stage expects the student to collect results from the
+ *     Nurse / Lab Tech before the Veterinary Tutor proposes clicking Next Stage.
+ *  2) Passing exam parameters / diagnostic tests already discussed with the
+ *     Veterinary Tutor directly to the Nurse when the student manually switches
+ *     to the Nurse tab (without needing to repeat the request).
+ */
+
+import type { Message } from "@/features/chat/models/chat";
+import type { HeldWorkupItem } from "./clinicalWorkupGuard";
+import { classifyFindingPanel } from "./resultPanelGrouping";
+
+function isVeterinarianRoleKey(roleKey?: string | null): boolean {
+  return Boolean(roleKey && (roleKey === "veterinarian" || roleKey.startsWith("veterinarian-")));
+}
+
+const SPECIFIC_TEST_STAGE_RE =
+  /\b(?:exam(?:ination)?|physical|vital\s+signs?|auscultat|ha?ematology|cbc\b|biochemistry|blood\s*(?:work|test|results?)|investigat|diagnostic|lab(?:oratory)?|fa?ecal\s+(?:worm\s+)?egg|fwec\b|fec\b|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|\bbal\b|endoscop|radiograph|x\s*-?\s*ray|ultrasound|urinalysis|blood\s+gas|cytology|coagulation|ecg\b|ekg\b|pcr\b|culture|biopsy|abdominocentesis|thoracocentesis|arthrocentesis|centesis)\b/i;
+
+const PURE_DISCUSSION_STAGE_RE =
+  /\b(?:immunology|host[–-]parasite|case\s+summary|summary|follow[–-]?up|wrap[–-]?up|debrief|reflection|treatment\s+plan|management\s+plan|client\s+communication|owner\s+communication|discharge|prognosis|biosecurity|prevention|prophylaxis|differentials?\s+only|discussion\s+only|review\s+and\s+follow)\b/i;
+
+/**
+ * Returns true when the current stage expects the student to retrieve at least
+ * one physical exam or diagnostic result from the Nurse / Lab Tech before the
+ * Veterinary Tutor should recommend moving to Next Stage.
+ *
+ * Pure conceptual/summary stages (e.g. "Host–parasite immunology", "Case summary
+ * and follow-up", treatment orders, owner communication) return false so the
+ * tutor can still propose advancing once discussion points are covered.
+ */
+export function doesStageExpectNurseResults(params: {
+  stageTitle?: string | null;
+  stageDescription?: string | null;
+  stageType?: string | null;
+  allowPhysical: boolean;
+  allowDiagnostics: boolean;
+  hasClinicalDataTeam: boolean;
+}): boolean {
+  if (!params.hasClinicalDataTeam) return false;
+  if (!params.allowPhysical && !params.allowDiagnostics) return false;
+
+  const st = String(params.stageType ?? "").trim().toLowerCase();
+  if (st === "communication" || st === "recheck_transition" || st === "treatment") {
+    return false;
+  }
+
+  const title = String(params.stageTitle ?? "").trim();
+  const hasExplicitTestInTitle = SPECIFIC_TEST_STAGE_RE.test(title);
+  if (PURE_DISCUSSION_STAGE_RE.test(title) && !hasExplicitTestInTitle) {
+    return false;
+  }
+
+  // History-only stages only expect nurse results if the title explicitly pairs
+  // history with examination (e.g. "History and examination").
+  if (st === "history" && !hasExplicitTestInTitle) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Checks whether the student has already received relevant results from the
+ * nurse during the current stage.
+ */
+export function hasReceivedStageResultsFromNurse(params: {
+  revealedFindings: ReadonlyArray<{ source: "physical" | "diagnostic"; stageIndex?: number }>;
+  currentStageIndex: number;
+  allowPhysical: boolean;
+  allowDiagnostics: boolean;
+  stageTitle?: string | null;
+}): boolean {
+  const inThisStage = params.revealedFindings.filter(
+    (f) => f.stageIndex === params.currentStageIndex,
+  );
+  if (inThisStage.length === 0) return false;
+
+  // On an exam-only stage, any physical exam finding obtained in this stage satisfies the gate.
+  if (params.allowPhysical && !params.allowDiagnostics) {
+    return inThisStage.some((f) => f.source === "physical");
+  }
+
+  // On a diagnostic/lab stage (e.g. "Initial investigations", "FWEC", "Baermann",
+  // "Tracheal wash", "BAL"), prefer seeing at least one diagnostic result in this
+  // stage unless the stage title itself is purely an examination stage.
+  const title = String(params.stageTitle ?? "");
+  const isExamTitled = /\b(?:exam(?:ination)?|physical|vital\s+signs?)\b/i.test(title);
+  const isDiagTitled =
+    /\b(?:investigat|ha?ematology|cbc\b|biochemistry|blood|fa?ecal|fwec|baermann|trach(?:eal)?\s+wash|bronchoalveolar|\bbal\b|endoscop|radiograph|ultrasound|urinalysis|lab|diagnostic|cytology|pcr|culture|biopsy)\b/i.test(
+      title,
+    );
+
+  if (params.allowDiagnostics && isDiagTitled && !isExamTitled) {
+    return inThisStage.some((f) => f.source === "diagnostic");
+  }
+
+  return inThisStage.length > 0;
+}
+
+const NEGATED_OR_DEFERRED_CLAUSE_RE =
+  /\b(?:don'?t|do\s+not|wouldn'?t|would\s+not|shouldn'?t|should\s+not|won'?t|will\s+not|not\s+(?:yet|now|doing|run(?:ning)?|order(?:ing)?|perform(?:ing)?|need(?:ed)?)|no\s+need\s+(?:for|to)|hold\s+off(?:\s+on)?|skip|avoid|defer|delay|postpone|wait\s+(?:on|before|until)|later\s+(?:we\s+(?:could|might|can)|on)|rather\s+than|instead\s+of|without\s+(?:doing|running|needing)|before\s+(?:we\s+)?(?:jump(?:ing)?\s+to|do(?:ing)?|run(?:ning)?|consider(?:ing)?|perform(?:ing)?)|rule\s+out\s+with)\b/i;
+
+const DEFINITIONAL_QUESTION_RE =
+  /^(?:why\s+(?:would|do|does|is|are)|how\s+(?:does|do|is|are)|what\s+(?:is|are)\s+(?:a|an)\s+|explain\s+(?:what|how)|tell\s+me\s+about\s+the\s+(?:mechanism|life\s+cycle|pathophysiology|immunology))\b/i;
+
+const SHORT_AGREEMENT_RE =
+  /^(?:(?:yes|yeah|yep|yup|ok|okay|sure|great|perfect|good|good\s+idea|sounds\s+good|agreed|let'?s\s+do\s+(?:that|those|it|them)|will\s+do|i'?ll\s+(?:ask|check|go\s+ask|request)(?:\s+(?:the\s+nurse|her|him|sarah))?(?:\s+(?:for\s+)?(?:that|those|them|it))?|thanks?|thank\s+you|right|fine|alright|please)[\s.,!?]*)+$/i;
+
+function stripNegatedClauses(rawText: string): string {
+  // Split into clauses on sentence punctuation and contrast/deferral conjunctions
+  const clauses = rawText
+    .replace(/\b(rather\s+than|instead\s+of|as\s+opposed\s+to)\b[^.,;!?]*/gi, " ")
+    .replace(/\bbefore\s+(?:we\s+)?(?:jump(?:ing)?\s+to|do(?:ing)?|run(?:ning)?|perform(?:ing)?|order(?:ing)?)\b[^.,;!?]*/gi, " ")
+    .split(/(?:[.!?;]+|\s*,\s*(?=(?:but|however|not|don'?t|though|although|skip|hold\s+off|wait|except)\b)|\s+\bbut\b\s+)/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const kept: string[] = [];
+  for (const clause of clauses) {
+    if (NEGATED_OR_DEFERRED_CLAUSE_RE.test(clause)) continue;
+    if (DEFINITIONAL_QUESTION_RE.test(clause)) continue;
+    kept.push(clause);
+  }
+  return kept.join(", ").trim();
+}
+
+function extractNurseDirectiveFromTutorReply(tutorText: string): string {
+  if (!tutorText || typeof tutorText !== "string") return "";
+  // Only pull an explicit positive handoff clause ("ask the nurse for ...",
+  // "request ... from the nurse", "check ... with the nurse").
+  const match =
+    tutorText.match(
+      /\b(?:ask|click(?:\s+on)?|switch\s+to)\s+(?:the\s+)?nurse(?:\s+(?:to|for|to\s+run|to\s+check|to\s+provide|to\s+give\s+you))?\s+(?:for\s+)?([^.!?]{3,140})/i,
+    ) ??
+    tutorText.match(
+      /\b(?:request|collect|get|obtain|check)\s+(?:the\s+)?([^.!?]{3,120}?)\s+from\s+(?:the\s+)?nurse\b/i,
+    );
+  if (!match?.[1]) return "";
+  const candidate = match[1]
+    .replace(/\b(?:and\s+then|then\s+(?:return|come\s+back|tell|let|we'?ll)|so\s+we\s+can)\b.*$/i, "")
+    .trim();
+  if (!candidate || /\b(?:those|them|that|these|it|results?|findings?)\s*$/i.test(candidate) && candidate.split(/\s+/).length <= 3) {
+    return "";
+  }
+  return stripNegatedClauses(candidate);
+}
+
+/**
+ * Extracts a clean, non-negated query of tests / exam parameters that the
+ * student recently discussed with the Veterinary Tutor in the current stage
+ * and has NOT yet handed over to the Nurse.
+ */
+export function extractPendingVetRequestQuery(params: {
+  messages: ReadonlyArray<Message>;
+  currentStageIndex: number;
+  alreadyHandedOverIds: ReadonlySet<string>;
+}): { query: string; consumedMessageIds: string[] } {
+  const { messages, currentStageIndex, alreadyHandedOverIds } = params;
+  const stageMsgs = messages.filter(
+    (m) =>
+      m.stageIndex === currentStageIndex &&
+      typeof m.content === "string" &&
+      m.content.trim().length > 0 &&
+      !m.content.startsWith("[SYS_TRIGGER]") &&
+      !m.content.startsWith("[HANDOFF]"),
+  );
+
+  // Only inspect VET messages AFTER the student's most recent message to clinical staff
+  // in this stage, so older pre-visit VET discussion isn't re-forwarded endlessly.
+  let startIdx = 0;
+  for (let i = stageMsgs.length - 1; i >= 0; i--) {
+    const m = stageMsgs[i];
+    const rk = String(m.personaRoleKey ?? "");
+    if (m.role === "user" && (rk === "veterinary-nurse" || rk === "lab-technician")) {
+      startIdx = i + 1;
+      break;
+    }
+  }
+
+  const recentSlice = stageMsgs.slice(startIdx);
+  const consumedMessageIds: string[] = [];
+  const cleanedUserParts: string[] = [];
+  let sawShortAgreement = false;
+  let lastVetAssistantBeforeAgreement = "";
+
+  for (let i = 0; i < recentSlice.length; i++) {
+    const m = recentSlice[i];
+    if (m.role !== "user" || !isVeterinarianRoleKey(m.personaRoleKey)) continue;
+    if (alreadyHandedOverIds.has(m.id)) continue;
+    consumedMessageIds.push(m.id);
+
+    const text = m.content.trim();
+    if (SHORT_AGREEMENT_RE.test(text)) {
+      sawShortAgreement = true;
+      for (let j = i - 1; j >= 0; j--) {
+        const prev = recentSlice[j];
+        if (prev.role !== "user" && isVeterinarianRoleKey(prev.personaRoleKey)) {
+          lastVetAssistantBeforeAgreement = prev.content.trim();
+          break;
+        }
+      }
+      continue;
+    }
+
+    const cleaned = stripNegatedClauses(text);
+    if (cleaned) cleanedUserParts.push(cleaned);
+  }
+
+  // If the student only gave a short confirmation ("Yes, let's do that") after
+  // Dr. Aaron explicitly asked them to request a named test from the nurse,
+  // carry that directive forward too.
+  if (cleanedUserParts.length === 0 && sawShortAgreement && lastVetAssistantBeforeAgreement) {
+    const directive = extractNurseDirectiveFromTutorReply(lastVetAssistantBeforeAgreement);
+    if (directive) {
+      cleanedUserParts.push(directive);
+    }
+  }
+
+  return {
+    query: cleanedUserParts.join(", ").slice(-1000).trim(),
+    consumedMessageIds,
+  };
+}
+
+/**
+ * Summarizes newly handed-over findings into clean, human-speakable panel/test
+ * names (collapsing multi-analyte CBC/biochemistry runs into "Haematology" /
+ * "Biochemistry" instead of reading 25 individual analyte names aloud).
+ */
+export function summarizeHandoverPanelLabels(
+  items: ReadonlyArray<{
+    label: string;
+    source: "physical" | "diagnostic";
+    category?: string;
+    panelId?: string;
+    panelTitle?: string;
+  }>,
+): string[] {
+  const byPanel = new Map<string, { title: string; order: number; labels: string[]; source: "physical" | "diagnostic" }>();
+
+  for (const it of items) {
+    const classified =
+      it.panelId && it.panelTitle
+        ? { id: it.panelId, title: it.panelTitle, order: classifyFindingPanel(it).order }
+        : classifyFindingPanel(it);
+    let bucket = byPanel.get(classified.id);
+    if (!bucket) {
+      bucket = { title: classified.title, order: classified.order, labels: [], source: it.source };
+      byPanel.set(classified.id, bucket);
+    }
+    if (!bucket.labels.includes(it.label)) {
+      bucket.labels.push(it.label);
+    }
+  }
+
+  const ordered = Array.from(byPanel.entries()).sort((a, b) => a[1].order - b[1].order);
+  const names: string[] = [];
+  for (const [id, bucket] of ordered) {
+    if (id === "physical") {
+      if (bucket.labels.length <= 4) {
+        names.push(...bucket.labels);
+      } else {
+        names.push("the requested physical examination parameters");
+      }
+      continue;
+    }
+    if (
+      (id === "haematology" || id === "biochemistry" || id === "coagulation" || id === "blood_gas" || id === "urinalysis") &&
+      bucket.labels.length <= 2
+    ) {
+      names.push(...bucket.labels);
+      continue;
+    }
+    names.push(bucket.title);
+  }
+  return names;
+}
+
+function formatNaturalList(items: ReadonlyArray<string>): string {
+  const unique = Array.from(new Set(items.map((s) => s.trim()).filter(Boolean)));
+  if (unique.length === 0) return "the requested tests";
+  if (unique.length === 1) return unique[0];
+  if (unique.length === 2) return `${unique[0]} and ${unique[1]}`;
+  return `${unique.slice(0, -1).join(", ")}, and ${unique[unique.length - 1]}`;
+}
+
+/**
+ * Builds the hidden `[SYS_TRIGGER]` instructing the Nurse to acknowledge the
+ * test(s) automatically forwarded from the student's discussion with the Tutor.
+ */
+export function buildNurseHandoverAnnouncementTrigger(params: {
+  tutorDisplayName?: string | null;
+  releasedItems: ReadonlyArray<{
+    label: string;
+    source: "physical" | "diagnostic";
+    category?: string;
+    panelId?: string;
+    panelTitle?: string;
+  }>;
+  heldItems?: ReadonlyArray<HeldWorkupItem>;
+}): string | null {
+  const tutor = (params.tutorDisplayName ?? "").trim() || "the veterinarian";
+  const released = params.releasedItems;
+  const held = params.heldItems ?? [];
+
+  if (released.length === 0 && held.length === 0) return null;
+
+  if (released.length > 0) {
+    const listText = formatNaturalList(summarizeHandoverPanelLabels(released));
+    const heldClause =
+      held.length > 0
+        ? ` Also briefly mention in a short second clause that ${formatNaturalList(held.map((h) => h.label))} is currently held pending earlier baseline checks (${held[0].missingSteps.join(", ")}) unless they prefer to click Release anyway.`
+        : "";
+    return `[SYS_TRIGGER] The student has just switched to you after discussing tests with ${tutor}. The system has ALREADY placed the results for ${listText} into the Result Panel. Reply in ONE brief, natural, professional sentence following this phrasing: "As discussed with ${tutor}, these are the results for ${listText}, which you can find in the Result Panel."${heldClause} Do NOT recite individual numbers, values, or abnormalities aloud, and do NOT ask what they think of the results.`;
+  }
+
+  const heldList = formatNaturalList(held.map((h) => h.label));
+  const missing = held[0]?.missingSteps?.join(", ") || "baseline physical examination and simpler first-opinion tests";
+  return `[SYS_TRIGGER] The student discussed ${heldList} with ${tutor} and just switched to you, so the system held ${heldList} pending earlier first-opinion baseline checks (${missing}). Reply in ONE brief, polite sentence noting that you saw ${heldList} mentioned with ${tutor}, asking whether they'd like to start with ${missing} first or click Release anyway to proceed.`;
+}

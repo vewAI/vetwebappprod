@@ -31,6 +31,12 @@ import {
   copyTranscriptToClipboard,
 } from "../services/transcriptExport";
 import { buildConversationContext, buildTutorStageBriefingTrigger } from "../utils/conversationContext";
+import {
+  buildNurseHandoverAnnouncementTrigger,
+  doesStageExpectNurseResults,
+  extractPendingVetRequestQuery,
+  hasReceivedStageResultsFromNurse,
+} from "../utils/nurseHandover";
 import { normalizeStageType, inferStageTypeFromText, resolveLiveStageType } from "../utils/normalizeStageType";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
@@ -243,6 +249,39 @@ export function LiveSession({
   const lastUserMessageTimeRef = useRef(Date.now());
   const isViewingVet =
     activePersonaKey === "veterinarian" || String(activePersonaKey ?? "").startsWith("veterinarian-");
+  const isViewingClinicalStaff =
+    activePersonaKey === "veterinary-nurse" || activePersonaKey === "lab-technician";
+  const hasClinicalDataTeam =
+    visiblePersonaRoles.includes("veterinary-nurse") ||
+    visiblePersonaRoles.includes("lab-technician");
+  const tutorDisplayName = useMemo(() => {
+    const direct = personaDirectory["veterinarian"]?.displayName;
+    if (direct && direct.trim()) return direct.trim();
+    const altKey = Object.keys(personaDirectory).find((k) => k.startsWith("veterinarian-"));
+    return (altKey ? personaDirectory[altKey]?.displayName?.trim() : "") || "the veterinarian";
+  }, [personaDirectory]);
+  const currentStagePermissions = useMemo(
+    () =>
+      resolveStageDataPermissions(
+        currentStage?.settings,
+        resolveLiveStageType(currentStage),
+        { isNonOwnerTutorCase: isNonOwnerTutorTeamRoles(caseItem.selectedPersonaRoles) },
+      ),
+    [currentStage, caseItem.selectedPersonaRoles],
+  );
+  const stageExpectsNurseResults = useMemo(
+    () =>
+      doesStageExpectNurseResults({
+        stageTitle: currentStage?.title,
+        stageDescription: currentStage?.description,
+        stageType: resolveLiveStageType(currentStage),
+        allowPhysical: currentStagePermissions.allowPhysical,
+        allowDiagnostics: currentStagePermissions.allowDiagnostics,
+        hasClinicalDataTeam,
+      }),
+    [currentStage, currentStagePermissions, hasClinicalDataTeam],
+  );
+  const awaitingNurseResultsRef = useRef(false);
 
   // F5.4: Mobile drawer for the case progress sidebar (desktop keeps it fixed).
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -345,6 +384,7 @@ export function LiveSession({
       stageDurationSeconds: stageTimerMode === "none" ? null : stageDurationRef.current,
       sessionElapsedSeconds: sessionElapsedRef.current,
       totalCaseSeconds,
+      awaitingNurseResults: awaitingNurseResultsRef.current,
     });
   }, [
     currentStage?.title,
@@ -434,6 +474,49 @@ export function LiveSession({
   const revealedFindingsRef = useRef<RevealedFinding[]>([]);
   revealedFindingsRef.current = revealedFindings;
 
+  const hasStageResultsFromNurse = useMemo(
+    () =>
+      hasReceivedStageResultsFromNurse({
+        revealedFindings,
+        currentStageIndex: progress.currentStageIndex,
+        allowPhysical: currentStagePermissions.allowPhysical,
+        allowDiagnostics: currentStagePermissions.allowDiagnostics,
+        stageTitle: currentStage?.title,
+      }),
+    [
+      revealedFindings,
+      progress.currentStageIndex,
+      currentStagePermissions.allowPhysical,
+      currentStagePermissions.allowDiagnostics,
+      currentStage?.title,
+    ],
+  );
+  const awaitingNurseResults = stageExpectsNurseResults && !hasStageResultsFromNurse;
+  awaitingNurseResultsRef.current = awaitingNurseResults;
+
+  // Track which VET-directed user messages have already been handed over to the Nurse
+  // so clicking Nurse auto-populates tests discussed with the Tutor without repeating them.
+  const handedOverVetMsgIdsRef = useRef<Set<string>>(
+    new Set(
+      initialMessages
+        .filter(
+          (m) =>
+            m.role === "user" &&
+            (m.personaRoleKey === "veterinarian" ||
+              String(m.personaRoleKey ?? "").startsWith("veterinarian-")),
+        )
+        .map((m) => m.id),
+    ),
+  );
+  const lastHandoverQueryByStageRef = useRef<Map<number, string>>(new Map());
+  const pendingNurseAnnouncementRef = useRef<{
+    stageIndex: number;
+    personaRoleKey: string;
+    triggerText: string;
+    userCountAtQueue: number;
+  } | null>(null);
+  const [pendingNurseAnnouncementNonce, setPendingNurseAnnouncementNonce] = useState(0);
+
   const allStageTitles = useMemo(
     () => progress.stages.map((s) => s.title || "").filter(Boolean),
     [progress.stages],
@@ -500,7 +583,11 @@ export function LiveSession({
     );
     const stageAllowsAnyData =
       stagePermissions.allowPhysical || stagePermissions.allowDiagnostics;
-    if (!stageAllowsAnyData || stageClinicalMsgs.length === 0) {
+    const handoverQueryForOverride =
+      overriddenWorkupKeys.length > 0
+        ? lastHandoverQueryByStageRef.current.get(progress.currentStageIndex) ?? ""
+        : "";
+    if (!stageAllowsAnyData || (stageClinicalMsgs.length === 0 && !handoverQueryForOverride)) {
       findingsSignatureRef.current = signature;
       return;
     }
@@ -509,7 +596,7 @@ export function LiveSession({
     const lastClinicalMsg = stageClinicalMsgs[stageClinicalMsgs.length - 1];
     // Derive role from the clinical message itself (not a stale activePersonaKey closure)
     // so switching back to the Veterinary Tutor during the 180ms debounce never drops the lookup.
-    const requestRoleKey = lastClinicalMsg.personaRoleKey || activePersonaKeyRef.current;
+    const requestRoleKey = lastClinicalMsg?.personaRoleKey || activePersonaKeyRef.current;
 
     // Collect consecutive clinical user utterances in the latest request burst
     // (e.g. voice pauses split across two adjacent user bubbles before the nurse replies).
@@ -535,12 +622,16 @@ export function LiveSession({
       try {
         // Keep the most recent 1800 chars so late requests in long multi-loop fluid stages
         // are never truncated (earlier revealed findings remain accumulated in state).
-        const userText = stageClinicalMsgs
-          .map((m) => m.content.trim())
+        const userText = [
+          handoverQueryForOverride,
+          ...stageClinicalMsgs.map((m) => m.content.trim()),
+        ]
           .filter(Boolean)
           .join(", ")
           .slice(-1800);
-        const latestUserText = latestBurst.join(", ").slice(-900);
+        const latestUserText = (
+          latestBurst.length > 0 ? latestBurst.join(", ") : handoverQueryForOverride
+        ).slice(-900);
 
         const accessToken = await getAccessToken().catch(() => null);
         const res = await fetch("/api/live/findings", {
@@ -626,7 +717,7 @@ export function LiveSession({
               const existingIdx = byKey.get(it.key);
               if (existingIdx === undefined) {
                 byKey.set(it.key, next.length);
-                next.push({ ...it, revealedAt: now });
+                next.push({ ...it, revealedAt: now, stageIndex: progress.currentStageIndex });
                 changed = true;
               } else {
                 const cur = next[existingIdx];
@@ -1496,6 +1587,12 @@ export function LiveSession({
     }
 
     if (pacingMilestone === "elapsed") {
+      // Do NOT propose moving to Next Stage until required results from the nurse
+      // have been received in this stage (manual Next Stage button stays clickable).
+      if (awaitingNurseResults) {
+        setStageTimeReachedHint(false);
+        return;
+      }
       setStageTimeReachedHint(true);
       if (elapsedHintShownStageRef.current !== stageIdx) {
         elapsedHintShownStageRef.current = stageIdx;
@@ -1508,6 +1605,7 @@ export function LiveSession({
   }, [
     stageTimerMode,
     pacingMilestone,
+    awaitingNurseResults,
     progress.currentStageIndex,
     live,
     isViewingVet,
@@ -1528,6 +1626,7 @@ export function LiveSession({
         live.status !== "connected" ||
         isPausedRef.current ||
         !isViewingVet ||
+        awaitingNurseResultsRef.current ||
         live.isSpeaking ||
         Boolean(live.pendingInput) ||
         (!micEnabledRef.current && !isTextModeRef.current) ||
@@ -1664,6 +1763,196 @@ export function LiveSession({
     currentStage,
     explicitStageSeconds,
     caseItem.difficulty,
+  ]);
+
+  // Automatic Vet -> Nurse test handover: when the student manually clicks the Nurse
+  // (or Lab Tech) after discussing exam parameters / diagnostic tests with Dr. Aaron,
+  // immediately populate those tests in the Result Panel (~1 ms fast path) and queue
+  // ONE natural Nurse confirmation so the student never has to repeat the test names.
+  useEffect(() => {
+    if (!isViewingClinicalStaff) {
+      pendingNurseAnnouncementRef.current = null;
+      return;
+    }
+    if (!visiblePersonaRoles.includes("veterinarian")) return;
+    const stageAllowsAnyData =
+      currentStagePermissions.allowPhysical || currentStagePermissions.allowDiagnostics;
+    if (!stageAllowsAnyData) return;
+
+    const stageIdx = progress.currentStageIndex;
+    const targetRoleKey = activePersonaKey;
+    const { query, consumedMessageIds } = extractPendingVetRequestQuery({
+      messages: live.messages,
+      currentStageIndex: stageIdx,
+      alreadyHandedOverIds: handedOverVetMsgIdsRef.current,
+    });
+    if (consumedMessageIds.length === 0) return;
+
+    for (const id of consumedMessageIds) {
+      handedOverVetMsgIdsRef.current.add(id);
+    }
+    if (!query) return;
+
+    const prevSaved = lastHandoverQueryByStageRef.current.get(stageIdx);
+    const mergedQuery = prevSaved ? `${prevSaved}, ${query}`.slice(-1200) : query;
+    lastHandoverQueryByStageRef.current.set(stageIdx, mergedQuery);
+
+    const userCountAtSwitch = userCountRef.current;
+
+    void (async () => {
+      try {
+        const accessToken = await getAccessToken().catch(() => null);
+        const res = await fetch("/api/live/findings", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({
+            caseId: caseItem.id,
+            userText: query,
+            latestUserText: query,
+            stageType: resolveLiveStageType(currentStage),
+            stageId: currentStage?.id ?? "",
+            stageIndex: stageIdx,
+            stageTitle: currentStage?.title ?? "",
+            allStageTitles,
+            personaRoleKey: targetRoleKey,
+            enforceWorkupOrder: true,
+            isTutorHandover: true,
+            overriddenWorkupKeys,
+            revealedFindings: revealedFindingsRef.current.map((f) => ({
+              key: f.key,
+              label: f.label,
+              source: f.source,
+            })),
+          }),
+        });
+        // Discard only if the user already switched to a different stage
+        if (prevStageIndexRef.current !== stageIdx || !res.ok) return;
+        const data = await res.json();
+        if (prevStageIndexRef.current !== stageIdx) return;
+
+        const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
+        const rawHeld: HeldWorkupItem[] = Array.isArray(data.heldForWorkup)
+          ? data.heldForWorkup.filter(
+              (h: unknown): h is HeldWorkupItem =>
+                Boolean(h) &&
+                typeof h === "object" &&
+                typeof (h as HeldWorkupItem).key === "string" &&
+                typeof (h as HeldWorkupItem).label === "string",
+            )
+          : [];
+
+        const knownKeys = new Set(revealedFindingsRef.current.map((f) => f.key));
+        const freshItems = items.filter((it) => it?.key && !knownKeys.has(it.key));
+
+        if (freshItems.length > 0) {
+          const now = Date.now();
+          setRevealedFindings((prev) => {
+            const existing = new Set(prev.map((f) => f.key));
+            const toAdd = freshItems
+              .filter((it) => !existing.has(it.key))
+              .map((it) => ({ ...it, revealedAt: now, stageIndex: stageIdx }));
+            return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+          });
+        }
+        if (rawHeld.length > 0) {
+          setHeldForWorkup((prev) => {
+            const existing = new Set(prev.map((h) => h.key));
+            const next = [...prev];
+            for (const h of rawHeld) {
+              if (!existing.has(h.key)) next.push(h);
+            }
+            return next;
+          });
+        }
+
+        const triggerText = buildNurseHandoverAnnouncementTrigger({
+          tutorDisplayName,
+          releasedItems: freshItems,
+          heldItems: rawHeld,
+        });
+        if (triggerText && activePersonaKeyRef.current === targetRoleKey) {
+          pendingNurseAnnouncementRef.current = {
+            stageIndex: stageIdx,
+            personaRoleKey: targetRoleKey,
+            triggerText,
+            userCountAtQueue: userCountAtSwitch,
+          };
+          setPendingNurseAnnouncementNonce((n) => n + 1);
+        }
+      } catch {
+        // Non-blocking: student can still ask the nurse normally if the lookup fails
+      }
+    })();
+  }, [
+    isViewingClinicalStaff,
+    activePersonaKey,
+    visiblePersonaRoles,
+    currentStagePermissions.allowPhysical,
+    currentStagePermissions.allowDiagnostics,
+    progress.currentStageIndex,
+    currentStage,
+    caseItem.id,
+    allStageTitles,
+    overriddenWorkupKeys,
+    tutorDisplayName,
+    live.messages,
+  ]);
+
+  // Deliver the queued Nurse handover announcement once Gemini Live has finished
+  // connecting/switching to the Nurse voice, without interrupting pauses or speech.
+  useEffect(() => {
+    const pending = pendingNurseAnnouncementRef.current;
+    if (!pending) return;
+    if (
+      !isViewingClinicalStaff ||
+      pending.stageIndex !== progress.currentStageIndex ||
+      live.status !== "connected" ||
+      !persona ||
+      persona.roleKey !== pending.personaRoleKey ||
+      isPaused ||
+      live.isSpeaking ||
+      Boolean(live.pendingInput)
+    ) {
+      return;
+    }
+
+    const expectedKey = `${persona.roleKey}:${pending.stageIndex}`;
+    const timer = setTimeout(() => {
+      const current = pendingNurseAnnouncementRef.current;
+      if (!current || current.stageIndex !== progress.currentStageIndex) return;
+      if (
+        live.status !== "connected" ||
+        isPausedRef.current ||
+        (!micEnabledRef.current && !isTextModeRef.current) ||
+        live.isSpeaking ||
+        Boolean(live.pendingInput) ||
+        switchedPersonaRoleRef.current !== expectedKey
+      ) {
+        return;
+      }
+      // If the student already started speaking directly to the nurse, drop the auto-line
+      // so Sarah answers their live question directly (results are already in the panel).
+      if (userCountRef.current !== current.userCountAtQueue) {
+        pendingNurseAnnouncementRef.current = null;
+        return;
+      }
+      pendingNurseAnnouncementRef.current = null;
+      live.sendText(current.triggerText);
+    }, 650);
+
+    return () => clearTimeout(timer);
+  }, [
+    pendingNurseAnnouncementNonce,
+    isViewingClinicalStaff,
+    progress.currentStageIndex,
+    live,
+    persona,
+    isPaused,
+    isTextMode,
+    mic.isRecording,
   ]);
 
   // P3.6: Export handlers + click-outside close

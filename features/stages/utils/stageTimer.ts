@@ -471,6 +471,8 @@ export function formatPacingStatusForPrompt(params: {
   stageDurationSeconds: number | null;
   sessionElapsedSeconds: number;
   totalCaseSeconds?: number | null;
+  /** True on data-gathering stages when no results have been obtained from the nurse yet. */
+  awaitingNurseResults?: boolean;
 }): string {
   const sessionText = formatElapsedClock(params.sessionElapsedSeconds);
   const totalText =
@@ -480,6 +482,7 @@ export function formatPacingStatusForPrompt(params: {
   const nextAction = params.nextStageTitle
     ? `Next Stage ("${params.nextStageTitle}")`
     : "End Session (this is the final stage)";
+  const waitingOnNurse = params.awaitingNurseResults === true;
 
   if (
     typeof params.stageSecondsLeft === "number" &&
@@ -491,14 +494,20 @@ export function formatPacingStatusForPrompt(params: {
       params.stageSecondsLeft >= 0
         ? `${formatMmSs(params.stageSecondsLeft)} remaining of ${formatMmSs(params.stageDurationSeconds)} suggested`
         : `${formatMmSs(params.stageSecondsLeft)} over the ${formatMmSs(params.stageDurationSeconds)} suggested time`;
-    const cue =
-      milestone === "elapsed"
+    const cue = waitingOnNurse
+      ? milestone === "ok"
+        ? "WAIT — the student has NOT received this stage's results from the nurse yet. Do NOT propose clicking Next Stage yet; direct them to click the Nurse to collect and review the results with you first."
+        : "Suggested stage time is nearly up/elapsed, BUT the student has NOT received this stage's results from the nurse yet. Do NOT propose clicking Next Stage yet — briefly remind them to click the Nurse to review the results first."
+      : milestone === "elapsed"
         ? `Suggested stage time has elapsed — calmly recommend clicking ${nextAction} when natural.`
         : milestone === "approaching"
           ? `Suggested stage time is almost up — begin wrapping up and let the student know they can click ${nextAction} soon.`
-          : `If the student has already covered all main points of this stage early, proactively recommend clicking ${nextAction}.`;
+          : `If the student has already covered all main points of this stage early (including reviewing this stage's results from the nurse), proactively recommend clicking ${nextAction}.`;
     return `[PACING STATUS — Current stage "${params.stageTitle}": ${stageTiming}. Overall session wall-clock time (including pauses/group discussion): ${sessionText}${totalText}. ${cue}]`;
   }
 
-  return `[PACING STATUS — Current stage "${params.stageTitle}" (no fixed stage timer). Overall session wall-clock time: ${sessionText}${totalText}. Once the main points of this stage are covered, proactively recommend clicking ${nextAction}.]`;
+  const untimedCue = waitingOnNurse
+    ? "WAIT — the student has NOT received this stage's results from the nurse yet. Do NOT propose clicking Next Stage yet; guide them to click the Nurse to collect the results first."
+    : `Once the main points of this stage are covered, proactively recommend clicking ${nextAction}.`;
+  return `[PACING STATUS — Current stage "${params.stageTitle}" (no fixed stage timer). Overall session wall-clock time: ${sessionText}${totalText}. ${untimedCue}]`;
 }

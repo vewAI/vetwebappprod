@@ -17,6 +17,8 @@ export type RevealedFinding = {
   value: string;
   source: "physical" | "diagnostic";
   revealedAt: number;
+  /** Stage index during which this finding was first released. */
+  stageIndex?: number;
   category?: string;
   panelId?: string;
   panelTitle?: string;

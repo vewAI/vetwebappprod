@@ -1829,6 +1829,7 @@ export async function POST(request: Request) {
     const stageId = typeof body?.stageId === "string" ? body.stageId.trim().slice(0, 120) : "";
     const personaRoleKey = typeof body?.personaRoleKey === "string" ? body.personaRoleKey.slice(0, 60) : "";
     const enforceWorkupOrder = body?.enforceWorkupOrder === true;
+    const isTutorHandover = body?.isTutorHandover === true;
     const stageIndex =
       typeof body?.stageIndex === "number" && Number.isFinite(body.stageIndex)
         ? Math.max(0, Math.floor(body.stageIndex))
@@ -2064,7 +2065,7 @@ export async function POST(request: Request) {
       const detNotRecorded: string[] = [];
       const detSeen = new Set<string>();
 
-      if (physAllowed && (requestedCanonical.size > 0 || activeQuery)) {
+      if (physAllowed && (requestedCanonical.size > 0 || (!isTutorHandover && activeQuery))) {
         for (const entry of physEntries) {
           if (isGarbageEntry(entry.label, entry.value)) continue;
           const entryKeys = canonicalKeysForLabel(entry.label);
@@ -2110,8 +2111,9 @@ export async function POST(request: Request) {
       if (diagAllowed && diagEntries.length > 0 && activeQuery) {
         const isAll = isAllLabsRequest(activeQuery);
         const isAvail = isAvailabilityInquiry(activeQuery);
-        const shouldEvaluateUserRequest =
-          isAll || isBloodwork || userDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
+        const shouldEvaluateUserRequest = isTutorHandover
+          ? isBloodwork || userDiagKeys.size > 0
+          : isAll || isBloodwork || userDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
 
         if (shouldEvaluateUserRequest) {
           for (const entry of diagEntries) {
@@ -2145,7 +2147,7 @@ export async function POST(request: Request) {
     // (e.g. Stage 1 "History and examination" configured with allow_diagnostics: false) so the
     // UI displays a clear stage notice instead of a silently empty Result Panel.
     const blockedByStage: string[] = [];
-    if (!diagAllowed && (userDiagKeys.size > 0 || isBloodwork)) {
+    if (!isTutorHandover && !diagAllowed && (userDiagKeys.size > 0 || isBloodwork)) {
       if (isBloodwork) blockedByStage.push("Bloodwork (haematology / biochemistry)");
       for (const dk of userDiagKeys) {
         blockedByStage.push(DIAG_DISPLAY_LABELS[dk] ?? capitalizeLabel(dk.replace(/_/g, " ")));
@@ -2167,7 +2169,10 @@ export async function POST(request: Request) {
         }
       }
     }
+    // Skip semantic LLM on automatic Vet->Nurse handover so conceptual tutor chat
+    // resolves in ~1 ms deterministically without latency or accidental prose hits.
     const needsSemantic =
+      !isTutorHandover &&
       Boolean(semanticQuery) &&
       !isPureAvailability &&
       shouldRunSemanticFindingsFallback({
@@ -2380,9 +2385,13 @@ export async function POST(request: Request) {
         notRecorded: remainingNotRecorded,
       })
     );
+    // On automatic Vet->Nurse handover, suppress generic/incidental notRecorded noise
+    // (students can still request bespoke parameters directly from the nurse).
+    const responseNotRecorded = isTutorHandover ? [] : remainingNotRecorded;
+
     return NextResponse.json({
       items: finalItems,
-      notRecorded: remainingNotRecorded,
+      notRecorded: responseNotRecorded,
       heldForWorkup,
       blockedByStage,
       debug: {
