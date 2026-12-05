@@ -33,6 +33,12 @@ type LiveControlsProps = {
   timerMode?: StageTimerMode;
   timerLabel?: string;
   isOvertime?: boolean;
+  isTimeApproaching?: boolean;
+  stageTimeReachedHint?: boolean;
+  /** Overall continuous wall-clock session time (ticks even while paused or mic is off). */
+  sessionElapsedText?: string;
+  /** Optional planned total duration across all stages (e.g. "45:00"). */
+  sessionTotalText?: string;
   personas: LivePersonaDef[];
   onToggleMic: () => void;
   onSelectPersona: (roleKey: LivePersonaRoleKey) => void;
@@ -62,6 +68,10 @@ export function LiveControls({
   timerMode = "countdown",
   timerLabel,
   isOvertime = false,
+  isTimeApproaching = false,
+  stageTimeReachedHint = false,
+  sessionElapsedText,
+  sessionTotalText,
   personas,
   onToggleMic,
   onSelectPersona,
@@ -242,7 +252,7 @@ export function LiveControls({
                     "transition-[stroke-dashoffset] duration-1000 ease-linear",
                     isTimeLow
                       ? "stroke-red-500 drop-shadow-[0_0_8px_rgba(239,68,68,0.9)] animate-pulse"
-                      : timerMode === "suggested" && isOvertime
+                      : timerMode === "suggested" && (isOvertime || isTimeApproaching)
                         ? "stroke-amber-400"
                         : timerMode === "suggested"
                           ? "stroke-sky-400"
@@ -302,15 +312,31 @@ export function LiveControls({
           )}
         </Button>
 
-        {timerMode !== "none" && elapsedTime && isConnected && (
+        {sessionElapsedText && (
+          <span
+            data-testid="session-wall-timer"
+            title="Total case time (keeps counting during pauses and group discussion)"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-3 py-1 text-xs tabular-nums text-muted-foreground"
+          >
+            <Clock className="h-3.5 w-3.5 shrink-0" />
+            <span>Session:</span>
+            <strong className="font-semibold text-foreground">{sessionElapsedText}</strong>
+            {sessionTotalText && <span className="text-muted-foreground">/ {sessionTotalText}</span>}
+          </span>
+        )}
+
+        {timerMode !== "none" && elapsedTime && (timerMode === "suggested" || isConnected) && (
           timerMode === "suggested" ? (
             <span
               data-testid="suggested-stage-timer"
+              title="Suggested countdown for the current stage (keeps counting during pauses and group discussion)"
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs tabular-nums transition-colors duration-300",
                 isOvertime
-                  ? "border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-300 font-medium"
-                  : "border-border bg-muted/40 text-muted-foreground",
+                  ? "border-amber-400/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium"
+                  : isTimeApproaching
+                    ? "border-amber-400/50 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : "border-border bg-muted/40 text-muted-foreground",
               )}
             >
               <Clock className="h-3.5 w-3.5 shrink-0" />
@@ -341,6 +367,8 @@ export function LiveControls({
             className={cn(
               "gap-2 rounded-full px-4",
               "border-yellow-400/50 text-yellow-400 hover:bg-yellow-400/10",
+              stageTimeReachedHint &&
+                "border-amber-400 bg-amber-500/15 text-amber-600 dark:text-amber-300 ring-2 ring-amber-400/40",
               showAdvanceHint && "animate-pulse",
             )}
           >

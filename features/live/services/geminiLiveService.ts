@@ -285,6 +285,26 @@ export class GeminiLiveService {
     });
   }
 
+  sendPacingUpdate(note: string): void {
+    if (!this.session || !note.trim()) return;
+
+    // Silent timing update: turnComplete: false ensures the model does NOT interrupt
+    // or speak until the student finishes their next turn.
+    this.session.sendClientContent({
+      turns: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: `[PACING UPDATE — do NOT speak this note aloud or interrupt; factor it naturally into your next reply]\n${note}`,
+            },
+          ],
+        },
+      ],
+      turnComplete: false,
+    });
+  }
+
   interrupt(): void {
     if (!this.session) return;
 

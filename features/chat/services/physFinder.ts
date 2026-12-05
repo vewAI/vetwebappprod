@@ -69,8 +69,6 @@ const ALIAS_MAP: Record<string, string[]> = {
     "lungs",
     "lung sounds",
     "lung auscultation",
-    "heart sounds",
-    "cardiac auscultation",
     "respiratory auscultation",
     "thoracic auscultation",
     "pulmonary",
@@ -78,6 +76,70 @@ const ALIAS_MAP: Record<string, string[]> = {
     "chest auscultation",
     "chest sounds",
     "airway auscultation",
+  ],
+  cardiac_auscultation: [
+    "cardiac auscultation",
+    "heart auscultation",
+    "heart sounds",
+    "cardiac sounds",
+    "murmur",
+    "murmurs",
+    "arrhythmia",
+    "arrhythmias",
+    "cardiovascular",
+  ],
+  thoracic_percussion: [
+    "thoracic percussion",
+    "chest percussion",
+    "lung percussion",
+    "pleural percussion",
+  ],
+  respiratory_effort: [
+    "respiratory effort",
+    "breathing effort",
+    "abdominal effort",
+    "heave line",
+    "nostril flare",
+    "dyspnoea",
+    "dyspnea",
+    "breathing pattern",
+  ],
+  body_condition: [
+    "body condition",
+    "body condition score",
+    "bcs",
+    "body weight",
+  ],
+  jugular_refill: [
+    "jugular refill",
+    "jugular fill",
+    "jugular vein",
+    "jugular veins",
+    "jugular pulse",
+  ],
+  gait: [
+    "gait",
+    "lameness",
+    "locomotion",
+    "hoof testers",
+    "hoof tester",
+  ],
+  larynx: [
+    "larynx",
+    "laryngeal palpation",
+    "guttural pouch palpation",
+    "thyroid",
+    "parotid",
+  ],
+  spo2: [
+    "spo2",
+    "oxygen saturation",
+    "pulse ox",
+    "pulse oximetry",
+  ],
+  urine_output: [
+    "urine output",
+    "urination",
   ],
   tracheal_auscultation: [
     "tracheal auscultation",
@@ -332,8 +394,46 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("nasal_discharge")) canonical.push("nasal_discharge");
   }
 
-  if (/\b(?:respiratory|thoracic|lung|pulmonary|chest|airway)\s+(?:auscultat\w*|sounds?|percuss\w*)\b/i.test(normText)) {
+  if (/\b(?:respiratory|thoracic|lung|pulmonary|chest|airway)\s+(?:auscultat\w*|sounds?)\b/i.test(normText)) {
     if (!canonical.includes("thoracic_auscultation")) canonical.push("thoracic_auscultation");
+  }
+
+  if (/\b(?:cardiac|heart)\s+(?:auscultat\w*|sounds?)|\bmurmurs?\b|\barrhythmias?\b|\bcardiovascular(?:\s+exam\w*)?\b/i.test(normText)) {
+    if (!canonical.includes("cardiac_auscultation")) canonical.push("cardiac_auscultation");
+  }
+
+  if (/\b(?:thoracic|chest|lung|pleural)\s+percuss\w*\b/i.test(normText)) {
+    if (!canonical.includes("thoracic_percussion")) canonical.push("thoracic_percussion");
+  }
+
+  if (/\b(?:respiratory|breathing|abdominal)\s+effort\b|\bheave\s+line\b|\bnostril\s+flar\w*\b|\bdyspno?ea\b|\bbreathing\s+pattern\b/i.test(normText)) {
+    if (!canonical.includes("respiratory_effort")) canonical.push("respiratory_effort");
+  }
+
+  if (/\bbody\s+condition(?:\s+score)?\b|\bbcs\b|\bbody\s+weight\b/i.test(normText)) {
+    if (!canonical.includes("body_condition")) canonical.push("body_condition");
+  }
+
+  const hasJugularPulsePhrase = /\bjugular\s+(?:refill|fill|veins?|pulse|distension)\b/i.test(normText);
+  if (hasJugularPulsePhrase) {
+    if (!canonical.includes("jugular_refill")) canonical.push("jugular_refill");
+  }
+
+  if (/\b(?:gait|lameness|locomotion|hoof\s+testers?)\b/i.test(normText)) {
+    if (!canonical.includes("gait")) canonical.push("gait");
+  }
+
+  if (/\b(?:larynx|laryngeal\s+palpat\w*|guttural\s+pouch\s+palpat\w*|thyroid|parotid)\b/i.test(normText)) {
+    if (!canonical.includes("larynx")) canonical.push("larynx");
+  }
+
+  const hasPulseOxPhrase = /\b(?:spo2|oxygen\s+saturation|pulse\s+ox(?:imetr\w*)?)\b/i.test(normText);
+  if (hasPulseOxPhrase) {
+    if (!canonical.includes("spo2")) canonical.push("spo2");
+  }
+
+  if (/\b(?:urine\s+output|urination)\b/i.test(normText)) {
+    if (!canonical.includes("urine_output")) canonical.push("urine_output");
   }
 
   if (/\b(?:blood\s+pressure)\b/i.test(normText)) {
@@ -391,8 +491,12 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     }
     if (TOKEN_TO_CANONICAL[plain]) {
       const c = TOKEN_TO_CANONICAL[plain];
-      // If user said "digital pulse", do not map the bare token "pulse" to generic peripheral pulse
-      if (c === "pulse" && hasDigitalPulsePhrase && !hasPeripheralPulsePhrase) {
+      // If user said "digital pulse", "jugular pulse", or "pulse ox(imetry)", do not map bare "pulse" to peripheral pulse
+      if (
+        c === "pulse" &&
+        (hasDigitalPulsePhrase || hasJugularPulsePhrase || hasPulseOxPhrase) &&
+        !hasPeripheralPulsePhrase
+      ) {
         continue;
       }
       // If user said "sinus percussion" / "thoracic percussion", do not leak abdominal percussion
@@ -564,8 +668,6 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
     "lungs",
     "lung sounds",
     "lung auscultation",
-    "heart sounds",
-    "cardiac auscultation",
     "respiratory auscultation",
     "thoracic auscultation",
     "pulmonary",
@@ -573,6 +675,70 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
     "chest auscultation",
     "chest sounds",
     "airway auscultation",
+  ],
+  cardiac_auscultation: [
+    "cardiac auscultation",
+    "heart auscultation",
+    "heart sounds",
+    "cardiac sounds",
+    "murmur",
+    "murmurs",
+    "arrhythmia",
+    "arrhythmias",
+    "cardiovascular",
+  ],
+  thoracic_percussion: [
+    "thoracic percussion",
+    "chest percussion",
+    "lung percussion",
+    "pleural percussion",
+  ],
+  respiratory_effort: [
+    "respiratory effort",
+    "breathing effort",
+    "abdominal effort",
+    "heave line",
+    "nostril flare",
+    "dyspnoea",
+    "dyspnea",
+    "breathing pattern",
+  ],
+  body_condition: [
+    "body condition",
+    "body condition score",
+    "bcs",
+    "body weight",
+  ],
+  jugular_refill: [
+    "jugular refill",
+    "jugular fill",
+    "jugular vein",
+    "jugular veins",
+    "jugular pulse",
+  ],
+  gait: [
+    "gait",
+    "lameness",
+    "locomotion",
+    "hoof testers",
+    "hoof tester",
+  ],
+  larynx: [
+    "larynx",
+    "laryngeal palpation",
+    "guttural pouch palpation",
+    "thyroid",
+    "parotid",
+  ],
+  spo2: [
+    "spo2",
+    "oxygen saturation",
+    "pulse ox",
+    "pulse oximetry",
+  ],
+  urine_output: [
+    "urine output",
+    "urination",
   ],
   tracheal_auscultation: [
     "tracheal auscultation",

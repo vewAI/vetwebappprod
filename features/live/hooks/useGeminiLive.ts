@@ -28,6 +28,7 @@ export type UseGeminiLiveResult = {
   sendText: (text: string) => void;
   switchPersona: (persona: PersonaInstruction, conversationContext?: string) => void;
   sendContext: (context: string) => void;
+  sendPacingUpdate: (note: string) => void;
   interrupt: () => void;
   setOnAudio: (cb: ((chunk: ArrayBuffer) => void) | null) => void;
   setOnInterrupted: (cb: (() => void) | null) => void;
@@ -560,6 +561,10 @@ export function useGeminiLive(
     serviceRef.current?.sendConversationContext(context);
   }, []);
 
+  const sendPacingUpdate = useCallback((note: string) => {
+    serviceRef.current?.sendPacingUpdate(note);
+  }, []);
+
   const interrupt = useCallback(() => {
     serviceRef.current?.interrupt();
     if (personaRef.current && pendingAssistantRef.current) {
@@ -611,6 +616,7 @@ export function useGeminiLive(
     sendText,
     switchPersona,
     sendContext,
+    sendPacingUpdate,
     interrupt,
     setOnAudio,
     setOnInterrupted,

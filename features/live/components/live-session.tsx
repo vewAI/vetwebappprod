@@ -42,8 +42,12 @@ import {
   resolveStageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
 import {
+  formatElapsedClock,
+  formatPacingStatusForPrompt,
   formatStageTimerDisplay,
+  getStagePacingMilestone,
   resolveExplicitStageDurationSeconds,
+  resolveTotalCaseDurationSeconds,
   type StageTimerMode,
 } from "@/features/stages/utils/stageTimer";
 import { Button } from "@/components/ui/button";
@@ -227,10 +231,17 @@ export function LiveSession({
     }));
   }, [visiblePersonaRoles, activePersonaKey, live.isSpeaking]);
 
-  // P3.8: Session timer
+  // P3.8: Continuous wall-clock session timer (keeps counting through pauses and
+  // mic-off colleague discussions so overall case pacing reflects real time spent).
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const timeSpentRef = useRef(initialTimeSpentSeconds);
+  const initialElapsedSafe = Math.max(0, Math.floor(initialTimeSpentSeconds));
+  const sessionWallStartRef = useRef(Date.now() - initialElapsedSafe * 1000);
+  const [sessionElapsedSeconds, setSessionElapsedSeconds] = useState(initialElapsedSafe);
+  const sessionElapsedRef = useRef(initialElapsedSafe);
+  const timeSpentRef = useRef(initialElapsedSafe);
   const lastUserMessageTimeRef = useRef(Date.now());
+  const isViewingVet =
+    activePersonaKey === "veterinarian" || String(activePersonaKey ?? "").startsWith("veterinarian-");
 
   // F5.4: Mobile drawer for the case progress sidebar (desktop keeps it fixed).
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -272,31 +283,92 @@ export function LiveSession({
     return 90;
   }, []);
 
+  const totalCaseSeconds = useMemo(
+    () => resolveTotalCaseDurationSeconds(progress.stages),
+    [progress.stages],
+  );
   const [stageDuration, setStageDuration] = useState(() => getStageDuration(currentStage));
   const [stageSecondsLeft, setStageSecondsLeft] = useState(stageDuration);
+  const [stageTimeReachedHint, setStageTimeReachedHint] = useState(false);
+  const stageWallStartRef = useRef(Date.now());
+  const stageDurationRef = useRef(stageDuration);
+  const stageSecondsLeftRef = useRef(stageSecondsLeft);
+  const prevTimedStageRef = useRef<{ index: number; duration: number }>({
+    index: progress.currentStageIndex,
+    duration: stageDuration,
+  });
+
   const stageProgress =
     stageTimerMode === "none"
       ? 1
       : Math.max(0, Math.min(1, stageSecondsLeft / (stageDuration || 1)));
   const timerDisplay = formatStageTimerDisplay(stageSecondsLeft, stageTimerMode);
+  const pacingMilestone =
+    stageTimerMode === "suggested"
+      ? getStagePacingMilestone(stageSecondsLeft, stageDuration)
+      : "ok";
+  const isTimeApproaching = stageTimerMode === "suggested" && pacingMilestone === "approaching";
+  const sessionElapsedText = formatElapsedClock(sessionElapsedSeconds);
+  const sessionTotalText =
+    totalCaseSeconds !== null ? formatElapsedClock(totalCaseSeconds) : undefined;
+
+  const buildCurrentPacingStatus = useCallback(() => {
+    return formatPacingStatusForPrompt({
+      stageTitle: currentStage?.title || `Stage ${progress.currentStageIndex + 1}`,
+      nextStageTitle: nextStage?.title ?? null,
+      stageSecondsLeft: stageTimerMode === "none" ? null : stageSecondsLeftRef.current,
+      stageDurationSeconds: stageTimerMode === "none" ? null : stageDurationRef.current,
+      sessionElapsedSeconds: sessionElapsedRef.current,
+      totalCaseSeconds,
+    });
+  }, [
+    currentStage?.title,
+    progress.currentStageIndex,
+    nextStage?.title,
+    stageTimerMode,
+    totalCaseSeconds,
+  ]);
 
   useEffect(() => {
     const dur = getStageDuration(currentStage);
+    const prev = prevTimedStageRef.current;
+    if (prev.index === progress.currentStageIndex && prev.duration === dur) return;
+    prevTimedStageRef.current = { index: progress.currentStageIndex, duration: dur };
+    stageDurationRef.current = dur;
+    stageWallStartRef.current = Date.now();
+    stageSecondsLeftRef.current = dur;
     setStageDuration(dur);
     setStageSecondsLeft(dur);
+    setStageTimeReachedHint(false);
   }, [progress.currentStageIndex, currentStage, getStageDuration]);
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      if (isPausedRef.current || isRecheckTransition) return; // written recheck notices have no time limit
-      timeSpentRef.current += 1;
+    const syncTimers = () => {
+      const now = Date.now();
+      // Overall wall-clock time keeps ticking during pauses, breaks, and mic-off group discussions.
+      const elapsed = Math.max(0, Math.floor((now - sessionWallStartRef.current) / 1000));
+      timeSpentRef.current = elapsed;
+      sessionElapsedRef.current = elapsed;
+      setSessionElapsedSeconds((prev) => (prev === elapsed ? prev : elapsed));
+
+      if (isRecheckTransition) return; // written recheck notices have no stage time limit
+
       if (stageTimerMode === "suggested") {
-        // Suggested pacing timer continues running past 0 into overtime without stopping
-        setStageSecondsLeft((s) => s - 1);
-      } else if (stageTimerMode === "countdown") {
-        setStageSecondsLeft((s) => (s > 0 ? s - 1 : 0));
+        // Suggested stage pacing uses real wall-clock elapsed time so it stays accurate
+        // across pauses, mic-off discussions, and throttled background tabs, running into overtime.
+        const stageElapsed = Math.floor((now - stageWallStartRef.current) / 1000);
+        const nextLeft = stageDurationRef.current - stageElapsed;
+        stageSecondsLeftRef.current = nextLeft;
+        setStageSecondsLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+      } else if (stageTimerMode === "countdown" && !isPausedRef.current) {
+        setStageSecondsLeft((s) => {
+          const nextLeft = s > 0 ? s - 1 : 0;
+          stageSecondsLeftRef.current = nextLeft;
+          return nextLeft;
+        });
       }
-    }, 1000);
+    };
+    const timer = setInterval(syncTimers, 1000);
     return () => clearInterval(timer);
   }, [isRecheckTransition, stageTimerMode]);
 
@@ -411,7 +483,7 @@ export function LiveSession({
     const lastAssistant = [...msgs].reverse().find((m) => m.role !== "user");
     const lastClinicalMsg = stageClinicalMsgs[stageClinicalMsgs.length - 1];
     // Derive role from the clinical message itself (not a stale activePersonaKey closure)
-    // so switching back to the Veterinary Tutor during the 600ms debounce never drops the lookup.
+    // so switching back to the Veterinary Tutor during the 180ms debounce never drops the lookup.
     const requestRoleKey = lastClinicalMsg.personaRoleKey || activePersonaKeyRef.current;
 
     // Collect consecutive clinical user utterances in the latest request burst
@@ -558,7 +630,7 @@ export function LiveSession({
 
     findingsTimerRef.current = setTimeout(() => {
       void executeLookup(0);
-    }, 600);
+    }, 180);
 
     return () => {
       if (findingsTimerRef.current) clearTimeout(findingsTimerRef.current);
@@ -733,6 +805,7 @@ export function LiveSession({
               revealedFindings: revealedFindingsRef.current,
               currentStageIndex: progress.currentStageIndex,
               allStageTitles,
+              pacingStatus: buildCurrentPacingStatus(),
             }),
           );
         } else if (persona.roleKey === "owner") {
@@ -825,6 +898,7 @@ export function LiveSession({
               revealedFindings: revealedFindingsRef.current,
               currentStageIndex: progress.currentStageIndex,
               allStageTitles,
+              pacingStatus: buildCurrentPacingStatus(),
             }),
           );
         } else if (persona.roleKey === "owner") {
@@ -910,6 +984,7 @@ export function LiveSession({
           revealedFindings: revealedFindingsRef.current,
           currentStageIndex: progress.currentStageIndex,
           allStageTitles,
+          pacingStatus: buildCurrentPacingStatus(),
         }),
       );
 
@@ -1321,6 +1396,109 @@ export function LiveSession({
     }
   }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, stageTimerMode]);
 
+  // Suggested-pacing Tutor guidance: never auto-advance or talk during pauses / mic-off
+  // group discussions. Approaching sends a silent note (turnComplete: false); elapsed
+  // highlights Next Stage immediately and queues ONE gentle Tutor voice suggestion once
+  // the student is actively connected with Dr. Aaron and idle between turns.
+  const approachingSentStageRef = useRef<number | null>(null);
+  const elapsedHintShownStageRef = useRef<number | null>(null);
+  const elapsedTriggeredStageRef = useRef<number | null>(null);
+  const pendingElapsedPromptStageRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (
+      pendingElapsedPromptStageRef.current !== null &&
+      pendingElapsedPromptStageRef.current !== progress.currentStageIndex
+    ) {
+      pendingElapsedPromptStageRef.current = null;
+    }
+  }, [progress.currentStageIndex]);
+
+  useEffect(() => {
+    if (stageTimerMode !== "suggested") return;
+    const stageIdx = progress.currentStageIndex;
+
+    if (
+      pacingMilestone === "approaching" &&
+      approachingSentStageRef.current !== stageIdx &&
+      live.status === "connected" &&
+      isViewingVet
+    ) {
+      approachingSentStageRef.current = stageIdx;
+      live.sendPacingUpdate(buildCurrentPacingStatus());
+      return;
+    }
+
+    if (pacingMilestone === "elapsed") {
+      setStageTimeReachedHint(true);
+      if (elapsedHintShownStageRef.current !== stageIdx) {
+        elapsedHintShownStageRef.current = stageIdx;
+        setShowAdvanceHint(true);
+      }
+      if (elapsedTriggeredStageRef.current !== stageIdx) {
+        pendingElapsedPromptStageRef.current = stageIdx;
+      }
+    }
+  }, [
+    stageTimerMode,
+    pacingMilestone,
+    progress.currentStageIndex,
+    live,
+    isViewingVet,
+    buildCurrentPacingStatus,
+  ]);
+
+  useEffect(() => {
+    if (stageTimerMode !== "suggested" || !stageTimeReachedHint) return;
+    const stageIdx = progress.currentStageIndex;
+
+    const tryDeliverElapsedSuggestion = () => {
+      if (pendingElapsedPromptStageRef.current !== stageIdx) return;
+      if (elapsedTriggeredStageRef.current === stageIdx) {
+        pendingElapsedPromptStageRef.current = null;
+        return;
+      }
+      if (
+        live.status !== "connected" ||
+        isPausedRef.current ||
+        !isViewingVet ||
+        live.isSpeaking ||
+        Boolean(live.pendingInput) ||
+        (!micEnabledRef.current && !isTextModeRef.current) ||
+        live.messages.length === 0
+      ) {
+        return;
+      }
+      if (Date.now() - lastUserMessageTimeRef.current < 4000) return;
+
+      elapsedTriggeredStageRef.current = stageIdx;
+      pendingElapsedPromptStageRef.current = null;
+
+      const stageTitle = currentStage?.title || `Stage ${stageIdx + 1}`;
+      const clockText = sessionTotalText
+        ? `${formatElapsedClock(sessionElapsedRef.current)} / ${sessionTotalText}`
+        : formatElapsedClock(sessionElapsedRef.current);
+      const triggerText = nextStage
+        ? `[SYS_TRIGGER] Suggested time for "${stageTitle}" has been reached (overall case time: ${clockText}). In ONE brief, calm, supportive sentence, let the student know we've reached the suggested time for this stage and recommend clicking Next Stage to move on to "${nextStage.title}" whenever they are ready (or wrapping up one quick final thought first). Never claim the system advances automatically.`
+        : `[SYS_TRIGGER] Suggested time for the final stage "${stageTitle}" has been reached (overall case time: ${clockText}). In ONE brief, calm, supportive sentence, let the student know we've reached the suggested time and recommend clicking End Session whenever they are ready to conclude and review feedback.`;
+      live.sendText(triggerText);
+    };
+
+    tryDeliverElapsedSuggestion();
+    const checkTimer = setInterval(tryDeliverElapsedSuggestion, 1000);
+    return () => clearInterval(checkTimer);
+  }, [
+    stageTimerMode,
+    stageTimeReachedHint,
+    progress.currentStageIndex,
+    live,
+    isViewingVet,
+    isPaused,
+    currentStage?.title,
+    nextStage,
+    sessionTotalText,
+  ]);
+
   // P3.6: Export handlers + click-outside close
   const exportMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1650,6 +1828,10 @@ export function LiveSession({
             timerMode={stageTimerMode}
             timerLabel={timerDisplay?.label}
             isOvertime={timerDisplay?.isOvertime}
+            isTimeApproaching={isTimeApproaching}
+            stageTimeReachedHint={stageTimeReachedHint}
+            sessionElapsedText={sessionElapsedText}
+            sessionTotalText={sessionTotalText}
             stageProgress={stageProgress}
             personas={personaDefs}
             onToggleMic={handleToggleMic}

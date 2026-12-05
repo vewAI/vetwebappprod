@@ -1488,6 +1488,15 @@ const CANONICAL_DISPLAY_LABELS: Record<string, string> = {
   eyes: "Ophthalmic examination",
   skin: "Skin & coat",
   oral: "Oral examination",
+  cardiac_auscultation: "Cardiac auscultation",
+  thoracic_percussion: "Thoracic percussion",
+  respiratory_effort: "Respiratory effort",
+  body_condition: "Body condition score",
+  jugular_refill: "Jugular refill",
+  gait: "Gait / lameness",
+  larynx: "Laryngeal / throat palpation",
+  spo2: "Oxygen saturation (SpO2)",
+  urine_output: "Urine output",
 };
 
 const DIAG_DISPLAY_LABELS: Record<string, string> = {
@@ -1514,7 +1523,18 @@ async function loadNurseReferenceProfile(
 ): Promise<NurseReferenceProfile | null> {
   const client = db as { from?: (table: string) => any } | null;
 
-  // 1. Prefer the case's own assigned veterinary-nurse persona snapshot if present
+  // Start from the canonical default species seed (when available for this species),
+  // then overlay case_personas snapshot, then overlay live nurse_specializations
+  // so admin-saved ranges ALWAYS win while newly added standard analytes (e.g. Albumin,
+  // Globulin, Eosinophils) still resolve cleanly within species normal limits.
+  const seed = speciesKey ? getDefaultNurseSpecialization(speciesKey) : null;
+  let vitalRanges: Record<string, string> = seed ? { ...seed.vital_reference_ranges } : {};
+  let labRanges: Record<string, string> = seed ? { ...seed.lab_reference_ranges } : {};
+  let bundledTests: Record<string, string[]> | null =
+    (seed?.metadata?.bundled_tests as Record<string, string[]> | undefined) ?? null;
+  let resolvedSpecies: string | null = seed?.species_key ?? speciesKey;
+  let foundAny = Boolean(seed);
+
   if (client && typeof client.from === "function") {
     try {
       const { data: personaRow } = await client
@@ -1526,37 +1546,40 @@ async function loadNurseReferenceProfile(
       const spec = extractSpecializationFromMetadata(
         (personaRow as { metadata?: Record<string, unknown> | null } | null)?.metadata,
       );
-      const hasRanges = Boolean(
-        (spec?.vitalReferenceRanges && Object.keys(spec.vitalReferenceRanges).length > 0) ||
-          (spec?.labReferenceRanges && Object.keys(spec.labReferenceRanges).length > 0),
-      );
-      if (spec && hasRanges) {
-        return {
-          speciesKey: spec.speciesKey ?? speciesKey,
-          vitalReferenceRanges: spec.vitalReferenceRanges ?? null,
-          labReferenceRanges: spec.labReferenceRanges ?? null,
-          bundledTests: spec.bundledTests ?? null,
-        };
+      if (spec) {
+        if (spec.vitalReferenceRanges && Object.keys(spec.vitalReferenceRanges).length > 0) {
+          vitalRanges = { ...vitalRanges, ...spec.vitalReferenceRanges };
+          foundAny = true;
+        }
+        if (spec.labReferenceRanges && Object.keys(spec.labReferenceRanges).length > 0) {
+          labRanges = { ...labRanges, ...spec.labReferenceRanges };
+          foundAny = true;
+        }
+        if (spec.bundledTests && Object.keys(spec.bundledTests).length > 0) {
+          bundledTests = spec.bundledTests;
+        }
+        if (spec.speciesKey) resolvedSpecies = spec.speciesKey;
       }
     } catch {
       // Non-blocking fallback when case_personas query isn't supported in minimal mocks
     }
 
-    // 2. Live species specialization record (`nurse_specializations`, configured by admins)
     if (speciesKey) {
       try {
         const nurse = await getNurseForSpecies(client as any, speciesKey);
-        const hasRanges = Boolean(
-          (nurse?.vitalReferenceRanges && Object.keys(nurse.vitalReferenceRanges).length > 0) ||
-            (nurse?.labReferenceRanges && Object.keys(nurse.labReferenceRanges).length > 0),
-        );
-        if (nurse && hasRanges) {
-          return {
-            speciesKey: nurse.speciesKey ?? speciesKey,
-            vitalReferenceRanges: nurse.vitalReferenceRanges ?? null,
-            labReferenceRanges: nurse.labReferenceRanges ?? null,
-            bundledTests: nurse.bundledTests ?? null,
-          };
+        if (nurse) {
+          if (nurse.vitalReferenceRanges && Object.keys(nurse.vitalReferenceRanges).length > 0) {
+            vitalRanges = { ...vitalRanges, ...nurse.vitalReferenceRanges };
+            foundAny = true;
+          }
+          if (nurse.labReferenceRanges && Object.keys(nurse.labReferenceRanges).length > 0) {
+            labRanges = { ...labRanges, ...nurse.labReferenceRanges };
+            foundAny = true;
+          }
+          if (nurse.bundledTests && Object.keys(nurse.bundledTests).length > 0) {
+            bundledTests = nurse.bundledTests;
+          }
+          if (nurse.speciesKey) resolvedSpecies = nurse.speciesKey;
         }
       } catch {
         // Non-blocking fallback
@@ -1564,21 +1587,78 @@ async function loadNurseReferenceProfile(
     }
   }
 
-  // 3. Canonical default species seed (e.g. equine Sarah Mitchell) when species is known
-  if (speciesKey) {
-    const seed = getDefaultNurseSpecialization(speciesKey);
-    if (seed) {
-      return {
-        speciesKey: seed.species_key,
-        vitalReferenceRanges: seed.vital_reference_ranges,
-        labReferenceRanges: seed.lab_reference_ranges,
-        bundledTests:
-          (seed.metadata?.bundled_tests as Record<string, string[]> | undefined) ?? null,
-      };
+  if (!foundAny) return null;
+  return {
+    speciesKey: resolvedSpecies,
+    vitalReferenceRanges: Object.keys(vitalRanges).length > 0 ? vitalRanges : null,
+    labReferenceRanges: Object.keys(labRanges).length > 0 ? labRanges : null,
+    bundledTests,
+  };
+}
+
+const CONVERSATIONAL_ONLY_RE =
+  /^(?:(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|ok|okay|yes|no|sure|please|go\s+ahead|great|perfect|awesome|cheers|recorded|sarah|amanda|nurse|doctor|i\s+want\s+to\s+know|can\s+you\s+(?:tell|give|show|check)\s+me|let'?s\s+(?:start|begin)|um+|uh+|er+|ah+|sorry|pardon|repeat|read\s+(?:it|that|them)\s+(?:out|aloud)|it'?s?\s+not\s+(?:showing|there|in\s+the\s+panel))[\s.,!?]*)+$/i;
+
+/**
+ * Decides whether a request actually needs the ~1-3 s LLM semantic matcher,
+ * allowing standard English exam/lab queries to return immediately (~1 ms)
+ * via our deterministic parser + species normal-range simulator.
+ */
+export function shouldRunSemanticFindingsFallback(params: {
+  queryText: string;
+  detItemCount: number;
+  requestedPhysCount: number;
+  requestedDiagCount: number;
+  isBloodwork: boolean;
+  unmatchedLabels: readonly string[];
+  detailsText: string;
+}): boolean {
+  const q = params.queryText.trim();
+  if (!q || CONVERSATIONAL_ONLY_RE.test(q)) return false;
+
+  const hasAnyDeterministicIntent =
+    params.detItemCount > 0 ||
+    params.requestedPhysCount > 0 ||
+    params.requestedDiagCount > 0 ||
+    params.isBloodwork;
+
+  // 1. Nothing recognized deterministically — only call fast semantic matcher if
+  //    the query contains at least one meaningful >=4-char clinical/ASR word.
+  if (!hasAnyDeterministicIntent) {
+    const stripped = q
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !GENERIC_CLINICAL_STOPWORDS.has(w) && !GENERIC_EXAM_WORDS.has(w));
+    return stripped.length > 0;
+  }
+
+  // 2. If a requested parameter wasn't captured deterministically, only invoke
+  //    the LLM when a keyword stem of that parameter ACTUALLY exists inside
+  //    `detailsText` (e.g. unlabelled free-form prose paragraph). If the stem
+  //    doesn't appear anywhere in `detailsText`, skip LLM and simulate normal in 1 ms!
+  if (params.unmatchedLabels.length > 0 && params.detailsText.trim().length > 0) {
+    const lowDetails = params.detailsText
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+    for (const label of params.unmatchedLabels) {
+      const stems = label
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z\s]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !GENERIC_EXAM_WORDS.has(w) && !GENERIC_CLINICAL_STOPWORDS.has(w));
+      if (stems.some((st) => lowDetails.includes(st.slice(0, Math.min(st.length, 6))))) {
+        return true;
+      }
     }
   }
 
-  return null;
+  return false;
 }
 
 function stringifyCaseDetails(raw: unknown): string {
@@ -1932,14 +2012,40 @@ export async function POST(request: Request) {
       }
     }
 
-    // ── Layer 2: Strictly-grounded semantic matcher (handles arbitrary case doc
-    //    formats AND live voice ASR glitches) merged with Layer 1 safety net ──
+    // ── Deterministic-First Fast Path + Fast Capped Semantic Fallback (<= 3 s) ──
+    // Run the LLM ONLY when deterministic matching missed a garbled ASR phrase or
+    // an unlabelled prose finding whose keyword stem appears inside `detailsText`.
+    // Otherwise return immediately (~1 ms match + normal-range simulation)!
+    const unmatchedDiagForCheck: string[] = [];
+    if (diagAllowed && userDiagKeys.size > 0) {
+      for (const dk of userDiagKeys) {
+        const already = detItems.some(
+          (it) => it.source === "diagnostic" && findMatchingSynonymKeys(it.label, DIAG_SYNONYMS).has(dk),
+        );
+        if (!already) {
+          unmatchedDiagForCheck.push(DIAG_DISPLAY_LABELS[dk] ?? dk.replace(/_/g, " "));
+        }
+      }
+    }
+    const needsSemantic =
+      Boolean(semanticQuery) &&
+      !isPureAvailability &&
+      shouldRunSemanticFindingsFallback({
+        queryText: semanticQuery,
+        detItemCount: detItems.length,
+        requestedPhysCount: requestedCanonical.size,
+        requestedDiagCount: userDiagKeys.size,
+        isBloodwork,
+        unmatchedLabels: [...detNotRecorded, ...unmatchedDiagForCheck],
+        detailsText,
+      });
+
     let usedMatcher: "semantic" | "deterministic" = "deterministic";
     const items: FindingItem[] = [];
     const seen = new Set<string>();
     const notRecorded: string[] = [];
 
-    if (semanticQuery && !isPureAvailability) {
+    if (needsSemantic) {
       const semantic = await matchFindingsSemantically({
         studentRequestText: userText.trim() || semanticQuery,
         physicalExamText: isPlaceholderPhys ? "" : rawPhysText,

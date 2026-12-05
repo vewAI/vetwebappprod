@@ -1,4 +1,4 @@
-import { generateGeminiText } from "@/app/api/_lib/gemini";
+import { getVertexAISdk } from "@/app/api/_lib/vertex";
 import { parseJsonFromLlm } from "@/app/api/case-intake/_lib/llm";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 import {
@@ -201,6 +201,87 @@ export function verifySemanticFindings(params: {
 }
 
 /**
+ * Low-latency single-shot JSON call tailored for Live Result Panel lookups.
+ * Avoids the multi-model retry + thinking cascade in `generateGeminiText`
+ * (which could stall ~20 s when `gemini-flash-latest` thought without a
+ * `thinkingBudget: 0` cap or retried 2x with backoff). Always enforces a hard
+ * 3 s budget so the Result Panel stays snappy even on garbled voice ASR.
+ */
+async function generateFastFindingsJson(opts: {
+  prompt: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  responseMimeType?: string;
+}): Promise<string> {
+  const {
+    prompt,
+    temperature = 0,
+    maxOutputTokens = 2048,
+    timeoutMs = 3000,
+    responseMimeType = "application/json",
+  } = opts;
+
+  const aiStudioKey =
+    process.env.GEMINI_API_KEY ||
+    (process.env.OPENAI_API_KEY?.startsWith("AIza") ? process.env.OPENAI_API_KEY : undefined);
+
+  // Fast direct AI Studio call first when key is present (single shot, no thinking tokens, no 2s backoff)
+  if (aiStudioKey) {
+    const res = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": aiStudioKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature,
+            maxOutputTokens,
+            responseMimeType,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+    );
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      throw new Error(`Fast Gemini 2.5 Flash failed: ${res.status} ${detail.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    const parts = data?.candidates?.[0]?.content?.parts ?? [];
+    const text = parts.map((p: { text?: string }) => p.text ?? "").join("").trim();
+    if (!text) throw new Error("Fast Gemini 2.5 Flash returned empty text");
+    return text;
+  }
+
+  // Otherwise single-shot Vertex AI call with thinkingBudget: 0 and hard timeout
+  const ai = await getVertexAISdk();
+  const model = ai.getGenerativeModel({
+    model: "gemini-2.5-flash",
+    generationConfig: {
+      temperature,
+      maxOutputTokens,
+      responseMimeType,
+      thinkingConfig: { thinkingBudget: 0 },
+    } as never,
+  });
+  const result = await Promise.race([
+    model.generateContent(prompt),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`Fast Vertex timed out after ${timeoutMs}ms`)), timeoutMs),
+    ),
+  ]);
+  const text = (result as { response?: { text?: () => string } }).response?.text?.()?.trim() ?? "";
+  if (!text) throw new Error("Fast Vertex returned empty text");
+  return text;
+}
+
+/**
  * Fast, strictly-grounded semantic finding matcher for Live sessions.
  * Handles arbitrary educator case document structures AND voice-to-text ASR errors
  * (e.g. "rebreathing back test" -> rebreathing bag test, "Ensayos percusión" -> sinus percussion)
@@ -304,12 +385,12 @@ export async function matchFindingsSemantically(params: {
   ].join("\n");
 
   try {
-    const runner = generateFn ?? generateGeminiText;
+    const runner = generateFn ?? generateFastFindingsJson;
     const rawText = await runner({
       prompt,
       temperature: 0,
-      maxOutputTokens: 3072,
-      timeoutMs: 10_000,
+      maxOutputTokens: 2048,
+      timeoutMs: 3000,
       responseMimeType: "application/json",
     });
 

@@ -90,9 +90,9 @@ export function simulateValueFromReferenceRange(rangeText: string, seed: string)
   const primary = extractPrimaryRangeClause(raw);
   const u = deterministicUnitFloat(seed);
 
-  // 1. Bounded range: e.g. "28–44 bpm", "37.2–38.2°C", "5.4–14.3 × 10⁹/L", "32–53%", "7.32–7.44"
+  // 1. Bounded range: e.g. "28–44 bpm", "37.2–38.2°C", "5.4–14.3 × 10⁹/L", "32–53%", "7.32–7.44", "-4 to +4 mmol/L"
   const bounded = primary.match(
-    /^(\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?)(.*)$/,
+    /^([+-]?\d+(?:\.\d+)?)\s*(?:[–—-]|\bto\b)\s*([+-]?\d+(?:\.\d+)?)(.*)$/i,
   );
   if (bounded) {
     const minStr = bounded[1];
@@ -183,6 +183,10 @@ const VITAL_CANONICAL_TO_NURSE_KEYS: Record<string, string[]> = {
   gut_sounds: ["gut sounds", "borborygmi", "gi sounds", "rumen motility"],
   abdomen: ["gut sounds", "borborygmi", "rumen motility", "abdomen"],
   blood_pressure: ["mean arterial pressure", "blood pressure", "map", "systolic blood pressure"],
+  body_condition: ["body condition score", "bcs", "body condition"],
+  jugular_refill: ["jugular refill", "jugular fill"],
+  spo2: ["spo2", "oxygen saturation"],
+  urine_output: ["urine output"],
 };
 
 const PHYSICAL_DISPLAY_LABELS: Record<string, string> = {
@@ -210,13 +214,31 @@ const PHYSICAL_DISPLAY_LABELS: Record<string, string> = {
   eyes: "Ophthalmic examination",
   skin: "Skin & coat",
   oral: "Oral examination",
+  cardiac_auscultation: "Cardiac auscultation",
+  thoracic_percussion: "Thoracic percussion",
+  respiratory_effort: "Respiratory effort",
+  body_condition: "Body condition score",
+  jugular_refill: "Jugular refill",
+  gait: "Gait / lameness",
+  larynx: "Laryngeal / throat palpation",
+  spo2: "Oxygen saturation (SpO2)",
+  urine_output: "Urine output",
 };
 
 const LABEL_PHRASE_TO_PHYS_CANON: Array<{ re: RegExp; key: string }> = [
   { re: /\b(?:sinus(?:es)?|paranasal|facial\s+percuss)/i, key: "sinus_percussion" },
+  { re: /\b(?:thoracic|chest|lung|pleural)\s+percuss/i, key: "thoracic_percussion" },
   { re: /\brebreath/i, key: "rebreathing" },
   { re: /\b(?:trachea|cough\s+reflex|windpipe)/i, key: "tracheal_auscultation" },
-  { re: /\b(?:thoracic|respiratory|lung|chest|pulmonary)\s+(?:auscultat|sounds?|percuss|exam)/i, key: "thoracic_auscultation" },
+  { re: /\b(?:cardiac|heart)\s+(?:auscultat|sounds?)|\bmurmurs?\b|\barrhythmia|\bcardiovascular\b/i, key: "cardiac_auscultation" },
+  { re: /\b(?:thoracic|respiratory|lung|chest|pulmonary)\s+(?:auscultat|sounds?|exam)/i, key: "thoracic_auscultation" },
+  { re: /\b(?:respiratory|breathing|abdominal)\s+effort\b|\bheave\s+line\b|\bnostril\s+flare\b|\bdyspn[oe]a\b|\bbreathing\s+pattern\b/i, key: "respiratory_effort" },
+  { re: /\bbody\s+condition|\bbcs\b|\bbody\s+weight\b/i, key: "body_condition" },
+  { re: /\bjugular\b/i, key: "jugular_refill" },
+  { re: /\bgait\b|\blameness\b|\blocomotion\b|\bhoof\s+testers?\b/i, key: "gait" },
+  { re: /\blaryn|\bguttural\s+pouch\s+palpat|\bthyroid\b|\bparotid\b/i, key: "larynx" },
+  { re: /\bspo2\b|\boxygen\s+saturation\b|\bpulse\s+ox/i, key: "spo2" },
+  { re: /\burine\s+output\b|\burination\b/i, key: "urine_output" },
   { re: /\b(?:respiratory|resp|breathing)\s+rate\b|\brr\b/i, key: "respiratory_rate" },
   { re: /\b(?:heart|cardiac)\s+rate\b|\bhr\b/i, key: "heart_rate" },
   { re: /\b(?:rectal\s+)?temp(?:erature)?\b/i, key: "temperature" },
@@ -305,6 +327,30 @@ function getQualitativePhysicalNormal(canonKey: string, speciesKey?: string | nu
       return "Healthy coat and intact skin; no alopecia, crusting, oedema, or ectoparasites";
     case "oral":
       return "Normal oral mucosa, no ulceration or abnormal odour, dentition unremarkable";
+    case "cardiac_auscultation":
+      return "Regular rhythm, clear S1/S2 heart sounds bilaterally; no murmurs or arrhythmias detected";
+    case "thoracic_percussion":
+      return "Normal resonant lung fields bilaterally; no ventral dullness or pleural fluid line";
+    case "respiratory_effort":
+      return isEquine
+        ? "Eupneic at rest with minimal thoracic excursion; no nostril flare, abdominal lift, or heave line"
+        : "Eupneic at rest with normal, unlaboured respiratory effort";
+    case "body_condition":
+      return isEquine
+        ? "5/9 (ideal; within normal limits)"
+        : "Ideal body condition (within normal limits)";
+    case "jugular_refill":
+      return "< 1 second; bilateral jugular veins distend and empty smoothly with no thrombosis";
+    case "gait":
+      return "Sound at the walk, symmetrical stride; no lameness, stiffness, or hoof tester sensitivity";
+    case "larynx":
+      return isEquine
+        ? "Symmetrical laryngeal cartilages on palpation; no palpable guttural pouch distension, swelling, or pain"
+        : "Normal laryngeal and ventral neck palpation; no swelling, pain, or mass";
+    case "spo2":
+      return "98% (ref > 95%)";
+    case "urine_output":
+      return "Normal urination pattern and volume (within normal limits)";
     default:
       return null;
   }
@@ -312,7 +358,7 @@ function getQualitativePhysicalNormal(canonKey: string, speciesKey?: string | nu
 
 /** Specialised/imaging/invasive diagnostics that should NEVER be auto-fabricated as a generic number. */
 const NON_SIMULATABLE_DIAGNOSTIC_RE =
-  /\b(?:x\s*-?\s*ray|radiograph|ultrasound|echocardiogra|sonogram|ct\b|mri\b|endoscop|bronchoscop|tracheoscop|guttural\s+pouch|gastroscop|ecg|ekg|baermann|fa?ecal\s+(?:worm\s+)?egg|fwec|fec\b|tracheal\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|\bbal\b|pcr\b|culture|sensitivity|antibiogram|biopsy|histopath|cytology|serology|elisa|coggins|necropsy|abdominocentesis|thoracocentesis|arthrocentesis|csf\b|nasogastric)\b/i;
+  /\b(?:x\s*-?\s*rays?|radiograph\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|scintigraph\w*|fluoroscop\w*|myelogram\w*|angiogra\w*|ct|mri|endoscop\w*|bronchoscop\w*|tracheoscop\w*|rhinoscop\w*|laparoscop\w*|arthroscop\w*|cystoscop\w*|gastroscop\w*|guttural\s+pouch\s+(?:endoscop\w*|wash|lavage|sampling)|ecg|ekg|baermann|fa?ecal\s+(?:worm\s+)?egg\w*|fwec|fec|tracheal\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal|balf|pcr|cultures?|sensitivit(?:y|ies)|antibiogram\w*|biops(?:y|ies)|histopath\w*|cytolog\w*|serolog\w*|elisa|coggins|necrops\w*|abdominocentesis|thoracocentesis|arthrocentesis|pericardiocentesis|centesis|csf|nasogastric|allergy\s+test\w*|skin\s+scrap\w*|fungal|bacterial|viral|microbiolog\w*|parasitolog\w*)\b/i;
 
 const LAB_ALIAS_GROUPS: string[][] = [
   ["bun", "urea", "blood urea nitrogen", "urea bun"],
@@ -696,13 +742,42 @@ export function resolveUnrecordedWithNormalSimulation(params: {
       }
     }
 
+    // Universal within-normal-limits fallback for any other explicitly requested
+    // routine physical examination maneuver or non-specialised routine lab analyte
+    // (never invent species-specific numeric HR/RR/Temp/BP when no species range exists,
+    // and never fabricate specialised imaging/endoscopy/invasive/PCR reports caught above).
+    const isCoreNumericVital =
+      physCanon === "heart_rate" ||
+      physCanon === "respiratory_rate" ||
+      physCanon === "temperature" ||
+      physCanon === "blood_pressure";
+    const looksLikePhysicalCheck =
+      Boolean(physCanon) ||
+      /\b(?:palpat\w*|auscultat\w*|percuss\w*|reflex\w*|score\w*|turgor|tone|colou?r|refill|sounds?|effort|discharge|gait|lameness|hoof|hooves|eyes?|ears?|aural|mouth|oral|coat|skin|nodes?|glands?|throat|laryn\w*|neck|joints?|limbs?|udder|tail|posture|appetite|attitude|weight|mucosa\w*|pupils?|cornea\w*|sclera\w*|conjunctiv\w*|teeth|tooth|swallow\w*|withers|back\s+exam\w*|spine|mammary|vulva|prepuce|scrot\w*|testic\w*)\b/i.test(
+        clean,
+      );
+
+    if (physAllowed && looksLikePhysicalCheck && !isCoreNumericVital) {
+      pushSimulated(clean, "Within normal limits (no abnormalities detected)", "physical", physCanon ?? undefined);
+      continue;
+    }
+
+    if (diagAllowed && !isCoreNumericVital && !looksLikePhysicalCheck) {
+      pushSimulated(clean, "Within normal limits", "diagnostic");
+      continue;
+    }
+
     // If neither physical baseline nor species lab range exists, keep transparently in notRecorded
     pushUnrecorded(clean);
   }
 
-  // 2. Group vital signs check ("physical parameters" / "vitals"): only fill missing core vitals
-  //    when a species nurse's vitalReferenceRanges are available (never invent blood_pressure unless asked).
+  // 2. Physical canonical keys check:
+  //    - For group vital signs requests ("physical parameters" / "vitals"), fill missing core vitals
+  //      when species vitalReferenceRanges exist.
+  //    - For explicit physical parameter requests (even if a semantic matcher omitted them from
+  //      unrecordedLabels), simulate each requested canonical key that isn't already covered.
   const isGroupVitals = /\b(?:vitals?|vital\s+signs?|physical\s+parameters)\b/i.test(userText);
+  const isGroupExam = /^\s*exam\s*$/i.test(userText) || /\b(?:full|complete|entire|whole|all)\s+(?:physical\s+)?exam\b/i.test(userText);
   if (physAllowed && isGroupVitals && vitalRanges && Object.keys(vitalRanges).length > 0) {
     for (const coreKey of ["temperature", "heart_rate", "respiratory_rate", "pulse"]) {
       if (!requestedPhysKeys.includes(coreKey)) continue;
@@ -716,6 +791,28 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         vitalReferenceRanges: vitalRanges,
       });
       if (sim) pushSimulated(sim.label, sim.value, "physical", coreKey);
+    }
+  } else if (physAllowed && !isGroupExam && requestedPhysKeys.length > 0) {
+    const hasSpecificAuscultation = requestedPhysKeys.some(
+      (k) =>
+        k === "thoracic_auscultation" ||
+        k === "cardiac_auscultation" ||
+        k === "tracheal_auscultation" ||
+        k === "rebreathing",
+    );
+    for (const pk of requestedPhysKeys) {
+      if (pk === "auscultation" && hasSpecificAuscultation) continue;
+      const displayLabel = PHYSICAL_DISPLAY_LABELS[pk];
+      if (!displayLabel) continue;
+      if (isFindingAlreadyCovered(displayLabel, "physical", allItems, pk)) continue;
+      const sim = simulatePhysicalNormalFinding({
+        canonKey: pk,
+        requestedLabel: displayLabel,
+        caseId,
+        speciesKey: effectiveSpecies,
+        vitalReferenceRanges: vitalRanges,
+      });
+      if (sim) pushSimulated(sim.label, sim.value, "physical", pk);
     }
   }
 

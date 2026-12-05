@@ -36,6 +36,7 @@ export function buildConversationContext(
     revealedFindings?: readonly RevealedFindingSummary[];
     currentStageIndex?: number;
     allStageTitles?: readonly string[];
+    pacingStatus?: string;
   }
 ): string {
   const viewerRoleKey = opts?.viewerRoleKey ?? null;
@@ -56,15 +57,17 @@ export function buildConversationContext(
 
   const isVet = isVeterinarianViewer(viewerRoleKey);
   const isNurse = isClinicalStaffViewer(viewerRoleKey);
-  if ((!isVet && !isNurse) || opts?.revealedFindings === undefined) {
+  const pacingStatus = isVet && opts?.pacingStatus?.trim() ? opts.pacingStatus.trim() : "";
+
+  if ((!isVet && !isNurse) || (opts?.revealedFindings === undefined && !pacingStatus)) {
     return transcript;
   }
 
-  const findings = opts.revealedFindings;
+  const findings = opts?.revealedFindings;
   const blocks: string[] = [];
   if (transcript) blocks.push(transcript);
 
-  if (isVet) {
+  if (isVet && findings !== undefined) {
     const statusBlock =
       findings.length > 0
         ? [
@@ -76,7 +79,7 @@ export function buildConversationContext(
     blocks.push(statusBlock);
   }
 
-  if (opts?.allStageTitles && opts.allStageTitles.length > 0) {
+  if (findings !== undefined && opts?.allStageTitles && opts.allStageTitles.length > 0) {
     blocks.push(
       buildWorkupProgressContext({
         revealedFindings: findings,
@@ -84,6 +87,10 @@ export function buildConversationContext(
         allStageTitles: opts.allStageTitles,
       }),
     );
+  }
+
+  if (pacingStatus) {
+    blocks.push(pacingStatus);
   }
 
   return blocks.join("\n\n");

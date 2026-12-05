@@ -169,3 +169,97 @@ export function formatStageTimerDisplay(
     isLow: secondsLeft > 0 && secondsLeft <= 20,
   };
 }
+
+export type StagePacingMilestone = "ok" | "approaching" | "elapsed";
+
+/**
+ * Formats an elapsed wall-clock duration as MM:SS (or H:MM:SS once >= 60 minutes).
+ */
+export function formatElapsedClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/**
+ * Sums explicit per-stage durations across a case's stages, returning null when
+ * no stage carries an explicit suggested/time-limit duration.
+ */
+export function resolveTotalCaseDurationSeconds(
+  stages: ReadonlyArray<StageTimerLike> | undefined | null,
+): number | null {
+  if (!Array.isArray(stages) || stages.length === 0) return null;
+  let total = 0;
+  let count = 0;
+  for (const stage of stages) {
+    const dur = resolveExplicitStageDurationSeconds(stage);
+    if (dur !== null && dur > 0) {
+      total += dur;
+      count += 1;
+    }
+  }
+  return count > 0 ? total : null;
+}
+
+/**
+ * Classifies where a student stands against a stage's suggested duration:
+ * - "elapsed": <= 0 seconds left
+ * - "approaching": <= 60 seconds left (only on stages >= 120 seconds so short stages don't alert immediately)
+ * - "ok": otherwise
+ */
+export function getStagePacingMilestone(
+  stageSecondsLeft: number,
+  stageDurationSeconds: number,
+): StagePacingMilestone {
+  if (stageSecondsLeft <= 0) return "elapsed";
+  if (stageDurationSeconds >= 120 && stageSecondsLeft <= 60) return "approaching";
+  return "ok";
+}
+
+/**
+ * Compact pacing status block injected silently into the Veterinary Tutor's context
+ * so the tutor knows real wall-clock session time and suggested stage remaining time.
+ */
+export function formatPacingStatusForPrompt(params: {
+  stageTitle: string;
+  nextStageTitle?: string | null;
+  stageSecondsLeft: number | null;
+  stageDurationSeconds: number | null;
+  sessionElapsedSeconds: number;
+  totalCaseSeconds?: number | null;
+}): string {
+  const sessionText = formatElapsedClock(params.sessionElapsedSeconds);
+  const totalText =
+    typeof params.totalCaseSeconds === "number" && params.totalCaseSeconds > 0
+      ? ` / ${formatElapsedClock(params.totalCaseSeconds)} planned total`
+      : "";
+  const nextAction = params.nextStageTitle
+    ? `Next Stage ("${params.nextStageTitle}")`
+    : "End Session (this is the final stage)";
+
+  if (
+    typeof params.stageSecondsLeft === "number" &&
+    typeof params.stageDurationSeconds === "number" &&
+    params.stageDurationSeconds > 0
+  ) {
+    const milestone = getStagePacingMilestone(params.stageSecondsLeft, params.stageDurationSeconds);
+    const stageTiming =
+      params.stageSecondsLeft >= 0
+        ? `${formatMmSs(params.stageSecondsLeft)} remaining of ${formatMmSs(params.stageDurationSeconds)} suggested`
+        : `${formatMmSs(params.stageSecondsLeft)} over the ${formatMmSs(params.stageDurationSeconds)} suggested time`;
+    const cue =
+      milestone === "elapsed"
+        ? `Suggested stage time has elapsed — calmly recommend clicking ${nextAction} when natural.`
+        : milestone === "approaching"
+          ? `Suggested stage time is almost up — begin wrapping up and let the student know they can click ${nextAction} soon.`
+          : `If the student has already covered all main points of this stage early, proactively recommend clicking ${nextAction}.`;
+    return `[PACING STATUS — Current stage "${params.stageTitle}": ${stageTiming}. Overall session wall-clock time (including pauses/group discussion): ${sessionText}${totalText}. ${cue}]`;
+  }
+
+  return `[PACING STATUS — Current stage "${params.stageTitle}" (no fixed stage timer). Overall session wall-clock time: ${sessionText}${totalText}. Once the main points of this stage are covered, proactively recommend clicking ${nextAction}.]`;
+}
