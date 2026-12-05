@@ -270,7 +270,10 @@ import {
   getDefaultBundledTests,
 } from "@/features/personas/utils/bundledTests";
 import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
-import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
+import {
+  isNonOwnerTutorTeamRoles,
+  resolveStageDataPermissions,
+} from "@/features/stages/utils/stageDataPermissions";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 import { matchFindingsSemantically } from "@/features/live/services/liveFindingsMatcher";
 import {
@@ -1677,22 +1680,17 @@ export async function POST(request: Request) {
       }
     }
 
-    const stagePermissions = resolveStageDataPermissions(stageSettings, stageType);
     const selectedRoles = getCaseSelectedPersonaRoles((caseRow as Record<string, unknown>).settings);
     const isNonOwnerTutorTeamNurseRequest = Boolean(
-      selectedRoles &&
-        selectedRoles.length > 0 &&
-        !selectedRoles.includes("owner") &&
-        selectedRoles.includes("veterinarian") &&
+      isNonOwnerTutorTeamRoles(selectedRoles) &&
         (personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician"),
     );
+    const stagePermissions = resolveStageDataPermissions(stageSettings, stageType, {
+      isNonOwnerTutorCase: isNonOwnerTutorTeamNurseRequest,
+    });
 
-    const physAllowed = stagePermissions.isExplicit
-      ? stagePermissions.allowPhysical
-      : isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("physical", stageType);
-    const diagAllowed = stagePermissions.isExplicit
-      ? stagePermissions.allowDiagnostics
-      : isNonOwnerTutorTeamNurseRequest || stageAllowsReveal("diagnostic", stageType);
+    const physAllowed = stagePermissions.allowPhysical;
+    const diagAllowed = stagePermissions.allowDiagnostics;
 
     if (!physAllowed && !diagAllowed) {
       return NextResponse.json({

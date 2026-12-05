@@ -10,6 +10,7 @@ import { RecheckPlanEditor } from "@/features/stages/components/RecheckPlanEdito
 import { newRecheckOutcome, validateRecheckOutcomes } from "@/features/stages/recheckPlan";
 import {
   getDefaultStageDataPermissions,
+  isNonOwnerTutorTeamRoles,
   resolveStageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
 import { resolveStageDurationMinutes } from "@/features/stages/utils/stageTimer";
@@ -449,9 +450,14 @@ export default function CaseStageManagerPage() {
     if (invalidStageIndex !== null) setInvalidStageIndex(null);
   };
 
-  const selectedCaseTitle = useMemo(
-    () => cases.find((caseItem) => caseItem.id === selectedCaseId)?.title || selectedCaseId,
+  const selectedCase = useMemo(
+    () => cases.find((caseItem) => caseItem.id === selectedCaseId),
     [cases, selectedCaseId],
+  );
+  const selectedCaseTitle = selectedCase?.title || selectedCaseId;
+  const isSelectedCaseNonOwnerTutor = useMemo(
+    () => isNonOwnerTutorTeamRoles(selectedCase?.selectedPersonaRoles),
+    [selectedCase?.selectedPersonaRoles],
   );
 
   const stageMetrics = useMemo(() => {
@@ -484,7 +490,9 @@ export default function CaseStageManagerPage() {
             (Array.isArray(stage.settings.recheck_outcomes) && stage.settings.recheck_outcomes.length === 0))
             ? [newRecheckOutcome()]
             : stage.settings?.recheck_outcomes;
-        const typeDefaults = getDefaultStageDataPermissions(typeId);
+        const typeDefaults = getDefaultStageDataPermissions(typeId, {
+          isNonOwnerTutorCase: isSelectedCaseNonOwnerTutor,
+        });
         const nextSettings: Record<string, unknown> = {
           ...(stage.settings ?? {}),
           stage_type: typeId,
@@ -493,10 +501,7 @@ export default function CaseStageManagerPage() {
         if (typeId === "recheck_transition") {
           delete nextSettings.allow_physical;
           delete nextSettings.allow_diagnostics;
-        } else if (
-          typeof nextSettings.allow_physical === "boolean" ||
-          typeof nextSettings.allow_diagnostics === "boolean"
-        ) {
+        } else {
           nextSettings.allow_physical = typeDefaults.allowPhysical;
           nextSettings.allow_diagnostics = typeDefaults.allowDiagnostics;
         }
@@ -529,8 +534,9 @@ export default function CaseStageManagerPage() {
           nextSettings.allow_physical = true;
           nextSettings.allow_diagnostics = true;
         } else {
-          delete nextSettings.allow_physical;
-          delete nextSettings.allow_diagnostics;
+          const osceDefaults = getDefaultStageDataPermissions(typeId);
+          nextSettings.allow_physical = osceDefaults.allowPhysical;
+          nextSettings.allow_diagnostics = osceDefaults.allowDiagnostics;
         }
         return { ...stage, settings: nextSettings };
       }),
@@ -547,7 +553,9 @@ export default function CaseStageManagerPage() {
       prev.map((stage, idx) => {
         if (idx !== index) return stage;
         const typeId = detectStageType(stage);
-        const current = resolveStageDataPermissions(stage.settings, typeId);
+        const current = resolveStageDataPermissions(stage.settings, typeId, {
+          isNonOwnerTutorCase: isSelectedCaseNonOwnerTutor,
+        });
         return {
           ...stage,
           settings: {
@@ -683,21 +691,34 @@ export default function CaseStageManagerPage() {
 
     try {
       const payload = {
-        stages: stages.map((stage) => ({
-          id: stage.id ?? null,
-          title: stage.title,
-          description: stage.description,
-          persona_role_key: stage.persona_role_key,
-          role_label: stage.role_label || null,
-          role_info_key: stage.role_info_key || null,
-          feedback_prompt_key: stage.feedback_prompt_key || null,
-          stage_prompt: stage.stage_prompt || null,
-          transition_message: stage.transition_message || null,
-          is_active: stage.is_active,
-          min_user_turns: Number(stage.min_user_turns || 0),
-          min_assistant_turns: Number(stage.min_assistant_turns || 0),
-          settings: stage.settings ?? {},
-        })),
+        stages: stages.map((stage) => {
+          const typeId = detectStageType(stage);
+          const nextSettings: Record<string, unknown> = { ...(stage.settings ?? {}) };
+          if (typeId !== "recheck_transition") {
+            // Always persist explicit booleans matching the visible checkboxes so
+            // Live never falls back to a different default than what was shown.
+            const perms = resolveStageDataPermissions(nextSettings, typeId, {
+              isNonOwnerTutorCase: isSelectedCaseNonOwnerTutor,
+            });
+            nextSettings.allow_physical = perms.allowPhysical;
+            nextSettings.allow_diagnostics = perms.allowDiagnostics;
+          }
+          return {
+            id: stage.id ?? null,
+            title: stage.title,
+            description: stage.description,
+            persona_role_key: stage.persona_role_key,
+            role_label: stage.role_label || null,
+            role_info_key: stage.role_info_key || null,
+            feedback_prompt_key: stage.feedback_prompt_key || null,
+            stage_prompt: stage.stage_prompt || null,
+            transition_message: stage.transition_message || null,
+            is_active: stage.is_active,
+            min_user_turns: Number(stage.min_user_turns || 0),
+            min_assistant_turns: Number(stage.min_assistant_turns || 0),
+            settings: nextSettings,
+          };
+        }),
       };
 
       const response = await fetch(`/api/cases/${encodeURIComponent(selectedCaseId)}/stages`, {
@@ -1146,7 +1167,7 @@ export default function CaseStageManagerPage() {
                 </label>
 
                 {detectStageType(stage) !== "recheck_transition" && <label className="text-sm">
-                  <div className="mb-1 font-medium">Who answers in this stage</div>
+                  <div className="mb-1 font-medium">Starting / lead persona</div>
                   <select
                     className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                     value={stage.persona_role_key}
@@ -1158,11 +1179,16 @@ export default function CaseStageManagerPage() {
                       </option>
                     ))}
                   </select>
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    All case personas (e.g. Nurse / Tutor) remain clickable via their avatars during this stage.
+                  </div>
                 </label>}
               </div>
 
               {detectStageType(stage) !== "recheck_transition" && (() => {
-                const perms = resolveStageDataPermissions(stage.settings, detectStageType(stage));
+                const perms = resolveStageDataPermissions(stage.settings, detectStageType(stage), {
+                  isNonOwnerTutorCase: isSelectedCaseNonOwnerTutor,
+                });
                 const isFluid = perms.allowPhysical && perms.allowDiagnostics;
                 const stageMins = resolveStageDurationMinutes(stage);
                 return (
@@ -1255,46 +1281,58 @@ export default function CaseStageManagerPage() {
                 />
               </label>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <label className="text-sm">
-                  <div className="mb-1 font-medium">Displayed role name</div>
-                  <input
-                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                    value={stage.role_label}
-                    onChange={(e) => updateStage(index, { role_label: e.target.value })}
-                  />
-                </label>
+              <label className="text-sm block max-w-sm">
+                <div className="mb-1 font-medium">Displayed role name</div>
+                <input
+                  className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  value={stage.role_label}
+                  onChange={(e) => updateStage(index, { role_label: e.target.value })}
+                />
+              </label>
 
-                <label className="text-sm">
-                  <div className="mb-1 font-medium">Interaction script</div>
-                  <select
-                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                    value={stage.role_info_key}
-                    onChange={(e) => updateStage(index, { role_info_key: e.target.value })}
-                  >
-                    {ROLE_INFO_OPTIONS.map((option) => (
-                      <option key={option.value || "none"} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              <details className="rounded-lg border border-slate-200 bg-white/60 px-3 py-2 text-sm dark:border-slate-700/80 dark:bg-slate-900/40">
+                <summary className="cursor-pointer select-none font-medium text-xs text-muted-foreground hover:text-foreground">
+                  Advanced (classic chat presets)
+                  {(stage.role_info_key || stage.feedback_prompt_key) ? " · preset selected" : ""}
+                </summary>
+                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <label className="text-sm">
+                    <div className="mb-1 font-medium">Interaction script</div>
+                    <select
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      value={stage.role_info_key}
+                      onChange={(e) => updateStage(index, { role_info_key: e.target.value })}
+                    >
+                      {ROLE_INFO_OPTIONS.map((option) => (
+                        <option key={option.value || "none"} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Optional built-in preset for classic Owner/Nurse OSCE stages. Ignored on Tutor stages — nothing to write or generate.
+                    </p>
+                  </label>
 
-                <label className="text-sm">
-                  <div className="mb-1 font-medium">Feedback rubric</div>
-                  <select
-                    className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                    value={stage.feedback_prompt_key}
-                    onChange={(e) => updateStage(index, { feedback_prompt_key: e.target.value })}
-                  >
-                    {FEEDBACK_OPTIONS.map((option) => (
-                      <option key={option.value || "none"} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+                  <label className="text-sm">
+                    <div className="mb-1 font-medium">Feedback rubric</div>
+                    <select
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      value={stage.feedback_prompt_key}
+                      onChange={(e) => updateStage(index, { feedback_prompt_key: e.target.value })}
+                    >
+                      {FEEDBACK_OPTIONS.map((option) => (
+                        <option key={option.value || "none"} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Classic text-chat only. Live voice feedback automatically uses Learning Objectives and Feedback Rubric in Review &amp; Edit Cases.
+                    </p>
+                  </label>
+                </div>
+              </details>
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <label className="text-sm">

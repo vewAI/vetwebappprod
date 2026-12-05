@@ -37,7 +37,10 @@ import {
   resolveEffectiveStagePersonaRole,
   resolveVisibleLivePersonaRoles,
 } from "../utils/resolveLivePersonas";
-import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
+import {
+  isNonOwnerTutorTeamRoles,
+  resolveStageDataPermissions,
+} from "@/features/stages/utils/stageDataPermissions";
 import {
   formatStageTimerDisplay,
   resolveExplicitStageDurationSeconds,
@@ -392,19 +395,14 @@ export function LiveSession({
 
     const currentStage = progress.stages[progress.currentStageIndex];
     const normalizedCurrentStageType = resolveLiveStageType(currentStage);
+    const isNonOwnerTutorTeamCase = isNonOwnerTutorTeamRoles(caseItem.selectedPersonaRoles);
     const stagePermissions = resolveStageDataPermissions(
       currentStage?.settings,
       normalizedCurrentStageType,
+      { isNonOwnerTutorCase: isNonOwnerTutorTeamCase },
     );
-    const isNonOwnerTutorTeamCase = Boolean(
-      caseItem.selectedPersonaRoles &&
-        caseItem.selectedPersonaRoles.length > 0 &&
-        !caseItem.selectedPersonaRoles.includes("owner") &&
-        caseItem.selectedPersonaRoles.includes("veterinarian"),
-    );
-    const stageAllowsAnyData = stagePermissions.isExplicit
-      ? stagePermissions.allowPhysical || stagePermissions.allowDiagnostics
-      : isNonOwnerTutorTeamCase || normalizedCurrentStageType !== "history";
+    const stageAllowsAnyData =
+      stagePermissions.allowPhysical || stagePermissions.allowDiagnostics;
     if (!stageAllowsAnyData || stageClinicalMsgs.length === 0) {
       findingsSignatureRef.current = signature;
       return;

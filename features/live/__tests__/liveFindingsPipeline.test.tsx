@@ -281,7 +281,7 @@ describe("Live Result Panel pipeline regression tests", () => {
           body: JSON.stringify({
             caseId: "case-minimal",
             userText: "Please check respiratory rate, sinus percussion, muscle palpation, SAA, and thoracic radiographs.",
-            stageType: "physical",
+            stageType: "laboratory",
             personaRoleKey: "veterinary-nurse",
           }),
         });

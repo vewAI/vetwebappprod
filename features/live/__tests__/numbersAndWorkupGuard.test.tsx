@@ -267,8 +267,9 @@ describe("Non-colon prose extraction, shorthand aliases & stepwise workup guard"
       adminSupabase: db,
     });
 
-    // 1. Jumping straight to trach wash & BAL in Stage 1 with zero prior workup -> HELD!
-    const heldRes = await POST(
+    // 0. On unflagged Stage 1 ("History and examination", physical), labs are OFF by default
+    //    matching the unticked Stage Manager checkbox — returns blockedByStage!
+    const stage1BlockedRes = await POST(
       new Request("http://localhost/api/live/findings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -279,6 +280,33 @@ describe("Non-colon prose extraction, shorthand aliases & stepwise workup guard"
           stageType: "physical",
           stageIndex: 0,
           stageTitle: EIGHT_STAGES[0],
+          allStageTitles: EIGHT_STAGES,
+          personaRoleKey: "veterinary-nurse",
+          enforceWorkupOrder: true,
+          revealedFindings: [],
+        }),
+      }),
+    );
+    const stage1Blocked = await stage1BlockedRes.json();
+    expect(stage1Blocked.items).toEqual([]);
+    expect(stage1Blocked.debug.diagAllowed).toBe(false);
+    expect(stage1Blocked.blockedByStage).toEqual(
+      expect.arrayContaining(["Tracheal wash", "Bronchoalveolar lavage (BAL)"]),
+    );
+
+    // 1. On Stage 2 ("Initial investigations and haematology", labs unlocked), jumping straight
+    //    to trach wash & BAL with zero prior baseline workup -> HELD with missing steps!
+    const heldRes = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-workup",
+          userText: "Let's do a trach wash and BAL please.",
+          latestUserText: "Let's do a trach wash and BAL please.",
+          stageType: "laboratory",
+          stageIndex: 1,
+          stageTitle: EIGHT_STAGES[1],
           allStageTitles: EIGHT_STAGES,
           personaRoleKey: "veterinary-nurse",
           enforceWorkupOrder: true,
@@ -304,9 +332,9 @@ describe("Non-colon prose extraction, shorthand aliases & stepwise workup guard"
           caseId: "case-workup",
           userText: "Let's do a trach wash and BAL please.",
           latestUserText: "Let's do a trach wash and BAL please.",
-          stageType: "physical",
-          stageIndex: 0,
-          stageTitle: EIGHT_STAGES[0],
+          stageType: "laboratory",
+          stageIndex: 1,
+          stageTitle: EIGHT_STAGES[1],
           allStageTitles: EIGHT_STAGES,
           personaRoleKey: "veterinary-nurse",
           enforceWorkupOrder: true,

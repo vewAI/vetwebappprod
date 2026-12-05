@@ -4,6 +4,10 @@ import {
   getCaseSelectedPersonaRoles,
 } from "@/features/cases/utils/casePersonaFields";
 import {
+  getTutorNurseStageDataPermissions,
+  isNonOwnerTutorTeamRoles,
+} from "@/features/stages/utils/stageDataPermissions";
+import {
   extractSuggestedDurationsByTitle,
   matchSuggestedMinutesForStage,
   parseStageDurationMinutesFromText,
@@ -196,18 +200,29 @@ export function normalizeExtractedStages(
 
     const rawPrompt = String(obj.stage_prompt ?? obj.stagePrompt ?? "").trim();
     const rawTransition = String(obj.transition_message ?? obj.transitionMessage ?? "").trim();
-    const isNonOwnerTutorCase =
-      Array.isArray(selectedPersonaRoles) &&
-      selectedPersonaRoles.length > 0 &&
-      !selectedPersonaRoles.includes("owner") &&
-      selectedPersonaRoles.includes("veterinarian");
+    const isNonOwnerTutorCase = isNonOwnerTutorTeamRoles(selectedPersonaRoles);
 
     const stageSettings: Record<string, unknown> = { stage_type: stageType };
     if (isNonOwnerTutorCase && stageType !== "recheck_transition") {
-      // Non-owner Tutor / Tutor+Nurse reasoning cases default to fluid exam + lab availability
-      // so students can iterate between Tutor and Nurse within any stage.
-      stageSettings.allow_physical = true;
-      stageSettings.allow_diagnostics = true;
+      // Save explicit booleans on every extracted Tutor + Nurse stage so Stage 1
+      // (History / Examination) starts exam-only (labs unticked) in multi-stage cases
+      // while Stage 2+ investigation/lab stages unlock both exam and labs.
+      const totalNonRecheck = rawStages.filter((entry) => {
+        if (!entry || typeof entry !== "object") return false;
+        const r = entry as Record<string, unknown>;
+        if (!String(r.title ?? "").trim()) return false;
+        return (
+          inferStageType(
+            r.stage_type ?? r.stageType,
+            String(r.title ?? ""),
+            String(r.description ?? ""),
+          ) !== "recheck_transition"
+        );
+      }).length;
+      const nonRecheckIndex = normalized.filter((s) => s.stage_type !== "recheck_transition").length;
+      const perms = getTutorNurseStageDataPermissions(stageType, nonRecheckIndex, totalNonRecheck, title);
+      stageSettings.allow_physical = perms.allowPhysical;
+      stageSettings.allow_diagnostics = perms.allowDiagnostics;
     }
 
     // Preserve explicit per-stage suggested duration from LLM output, heading, or document timing table

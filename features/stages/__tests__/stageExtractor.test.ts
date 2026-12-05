@@ -74,6 +74,17 @@ describe("stageExtractor", () => {
     expect(stages[1].role_label).toBe("Sarah Mitchell");
     expect(stages[2].stage_type).toBe("laboratory");
     expect(stages[3].stage_type).toBe("treatment");
+
+    // Multi-stage Tutor + Nurse defaults: History & Physical stages are exam-only (labs OFF),
+    // while Stage 3+ investigation / treatment stages unlock both exam and labs explicitly.
+    expect(stages[0].settings.allow_physical).toBe(true);
+    expect(stages[0].settings.allow_diagnostics).toBe(false);
+    expect(stages[1].settings.allow_physical).toBe(true);
+    expect(stages[1].settings.allow_diagnostics).toBe(false);
+    expect(stages[2].settings.allow_physical).toBe(true);
+    expect(stages[2].settings.allow_diagnostics).toBe(true);
+    expect(stages[3].settings.allow_physical).toBe(true);
+    expect(stages[3].settings.allow_diagnostics).toBe(true);
   });
 
   it("drops invalid leading or trailing recheck_transition stages and keeps middle ones", () => {

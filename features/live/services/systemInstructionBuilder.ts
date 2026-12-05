@@ -4,6 +4,7 @@ import { CHAT_SYSTEM_GUIDELINE, DISCLAIMER_SUPPRESSION } from "@/features/chat/p
 import { LIVE_BRITISH_ACCENT, type PersonaInstruction } from "../types";
 import { resolveLiveStageType } from "../utils/normalizeStageType";
 import {
+  isNonOwnerTutorTeamRoles,
   resolveStageDataPermissions,
   type StageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
@@ -17,6 +18,66 @@ type PersonaRow = {
   speciesKnowledge?: string;
   voiceName?: string;
 };
+
+/**
+ * Removes laboratory / diagnostic / imaging / final-diagnosis sections from
+ * free-form `cases.details` text so a Nurse or Lab Tech cannot read ahead or
+ * speak lab values aloud during an exam-only stage (`allowDiagnostics === false`).
+ */
+export function stripDiagnosticSectionsFromDetails(details: string): string {
+  if (!details || typeof details !== "string") return "";
+
+  const isResumeSafeHeading = (line: string) =>
+    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+|[1-4]\s+)?(?:signalment|presenting\s+(?:signs?|complaint)|clinical\s+history|history(?:\s+and\s+(?:clinical\s+|physical\s+)?exam(?:ination)?)?|physical\s+exam(?:ination)?|clinical\s+exam(?:ination)?|examination(?:\s+findings|\s+and\s+problem\s+list)?|vital\s+signs|respiratory\s+exam(?:ination)?|owner\s+background)\b/i.test(
+      line,
+    );
+
+  const isDiagOrSpoilerHeading = (line: string) =>
+    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+|[5-9]\s+)?(?:initial\s+investigations?|investigations?|diagnostics?|diagnostic\s+(?:findings|results|tests?|workup|imaging)|laboratory|lab\s+(?:results?|findings?|data)|blood\s*(?:work|results?|tests?)|ha?ematology|cbc\b|biochemistry|serum\s+chemistry|urinalysis|fa?ecal\s+(?:worm\s+)?egg|fwec\b|fec\b|baermann|parasite\s+life\s+cycles?|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|\bbal\b|endoscop|bronchoscop|imaging|radiograph|x\s*-?\s*ray|ultrasound|ecg\b|cytology|microbiology|pcr\b|host[–-]parasite\s+immunology|final\s+diagnosis|definitive\s+diagnosis|diagnosis\s+and\s+treatment|treatment\s+plan|case\s+summary\s+and\s+follow[–-]?up)\b/i.test(
+      line,
+    );
+
+  const lines = details.split(/\r?\n/);
+  const kept: string[] = [];
+  let skipping = false;
+  let redactedAny = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const clean = trimmed.replace(/\*\*/g, "").trim();
+    const looksLikeHeading =
+      clean.length > 0 &&
+      clean.length <= 120 &&
+      (/^#+\s*/.test(trimmed) ||
+        /^\*\*[^*]+\*\*$/.test(trimmed) ||
+        /^\d+\s+[A-Z]/.test(clean) ||
+        !clean.includes(":") ||
+        /:\s*$/.test(clean));
+
+    if (looksLikeHeading) {
+      if (isDiagOrSpoilerHeading(clean)) {
+        skipping = true;
+        redactedAny = true;
+        continue;
+      }
+      if (skipping && isResumeSafeHeading(clean)) {
+        skipping = false;
+      }
+    }
+
+    if (!skipping) {
+      kept.push(rawLine);
+    }
+  }
+
+  const result = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (redactedAny) {
+    return result
+      ? `${result}\n\n[Diagnostic/laboratory results withheld — not unlocked in this stage.]`
+      : "[Diagnostic/laboratory results withheld — not unlocked in this stage.]";
+  }
+  return result;
+}
 
 function extractOwnerHistoryFacts(details?: string): string {
   if (!details) return "";
@@ -90,7 +151,10 @@ export function buildPersonaSystemInstruction(params: {
 
   const isTutor = isVeterinarianRole(personaRoleKey);
   const tutorDelegatesDataToNurse = isTutor && Boolean(hasClinicalDataTeam);
-  const stagePermissions = resolveStageDataPermissions(stage.settings, stageType);
+  const isNonOwnerTutorCase = isNonOwnerTutorTeamRoles(caseItem.selectedPersonaRoles);
+  const stagePermissions = resolveStageDataPermissions(stage.settings, stageType, {
+    isNonOwnerTutorCase,
+  });
 
   const clinicalData = buildClinicalDataSection(
     caseItem,
@@ -336,17 +400,14 @@ function buildClinicalDataSection(
     isTutor;
   if (!isClinical) return "";
 
-  const isNonOwnerTutorTeamCase =
-    Array.isArray(caseItem.selectedPersonaRoles) &&
-    caseItem.selectedPersonaRoles.length > 0 &&
-    !caseItem.selectedPersonaRoles.includes("owner") &&
-    caseItem.selectedPersonaRoles.includes("veterinarian");
+  const isNonOwnerTutorTeamCase = isNonOwnerTutorTeamRoles(caseItem.selectedPersonaRoles);
+  const resolvedPerms =
+    stagePermissions ??
+    resolveStageDataPermissions(undefined, stageType ?? "", {
+      isNonOwnerTutorCase: isNonOwnerTutorTeamCase,
+    });
 
-  const allowDiagnostics = isTutor
-    ? true
-    : stagePermissions?.isExplicit
-      ? stagePermissions.allowDiagnostics
-      : isNonOwnerTutorTeamCase || (stageType !== "history" && stageType !== "physical");
+  const allowDiagnostics = isTutor ? true : resolvedPerms.allowDiagnostics;
 
   const sections: string[] = [
     tutorDelegatesDataToNurse
@@ -357,7 +418,13 @@ function buildClinicalDataSection(
   ];
 
   if (caseItem.details) {
-    sections.push(`\nCase Details (fallback when specific findings are unavailable):\n${caseItem.details}`);
+    const safeDetails =
+      !isTutor && !allowDiagnostics
+        ? stripDiagnosticSectionsFromDetails(caseItem.details)
+        : caseItem.details;
+    if (safeDetails) {
+      sections.push(`\nCase Details (fallback when specific findings are unavailable):\n${safeDetails}`);
+    }
   }
 
   if (caseItem.physicalExamFindings && !isPlaceholderCaseFieldValue(caseItem.physicalExamFindings)) {
@@ -495,21 +562,21 @@ function getNurseRules(
   );
 
   const labsUnlockedInStage = Boolean(
-    stagePermissions?.isExplicit ? stagePermissions.allowDiagnostics : stageType === "laboratory",
+    stagePermissions ? stagePermissions.allowDiagnostics : stageType === "laboratory",
   );
   const physicalUnlockedInStage = Boolean(
-    stagePermissions?.isExplicit ? stagePermissions.allowPhysical : stageType === "physical",
+    stagePermissions ? stagePermissions.allowPhysical : stageType === "physical",
   );
 
   if (physicalUnlockedInStage && labsUnlockedInStage) {
     rules.push(
       "14) FLUID STAGE DATA RELEASE: Both physical examination findings and laboratory/diagnostic results are unlocked in this stage. Release ONLY the specific recorded examination parameter or laboratory test the student explicitly requests into the Result Panel, keeping verbal confirmations ultra-short ('Recorded.', 'Results released.') and never volunteering unrequested findings or interpreting results."
     );
-  } else if (stageType === "physical" && !labsUnlockedInStage) {
+  } else if (physicalUnlockedInStage && !labsUnlockedInStage) {
     rules.push(
-      "14) STAGE BOUNDARY - NO LABS YET (CRITICAL): In this Physical Examination stage, laboratory tests and diagnostics have NOT been run or ordered yet. You ONLY have physical examination findings.",
-      "15) If the student asks about lab tests, bloodwork, imaging, or diagnostics: clarify that lab tests have not been ordered or performed yet and will be planned in the next stage. NEVER say lab results are in the panel during the physical exam stage, because none exist yet.",
-      "16) In the Physical Examination stage, do NOT speak findings, vitals, diagnostic interpretations, or treatment recommendations aloud. Direct the student to the results panel."
+      "14) STAGE BOUNDARY - NO LABS YET (CRITICAL): In this stage, ONLY physical examination findings are unlocked — laboratory tests, bloodwork, imaging, faecal tests, tracheal wash, BAL, and other diagnostics have NOT been run or ordered yet.",
+      "15) If the student asks for lab tests, bloodwork, imaging, or invasive/diagnostic procedures: do NOT read out, simulate, or invent any diagnostic results, and NEVER say they are in the panel. Reply calmly in one concise sentence, e.g. 'We could run those tests once we move to investigations, Doctor — at this stage, shouldn't we finish our physical examination and less invasive baseline checks first?'",
+      "16) In this examination stage, do NOT speak findings, vitals, diagnostic interpretations, or treatment recommendations aloud (except relaying a specific unlocked physical exam finding if the student reports it failed to show up in the panel). Direct the student to the Result Panel."
     );
   }
 

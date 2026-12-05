@@ -279,16 +279,35 @@ describe("Tutor + Nurse (no Owner) tab isolation and delegation", () => {
     expect(tutorPrompt.systemInstruction).toContain("DELEGATE EXAM & LAB RESULTS TO THE NURSE (STRICT)");
     expect(tutorPrompt.systemInstruction).toContain("NURSE HAND-OFF FOR EXAM & LAB RESULTS (CRITICAL)");
 
-    // Nurse on the same non-owner Tutor+Nurse case keeps access to both physical exam & diagnostic results
-    const nursePrompt = buildPersonaSystemInstruction({
+    // On a History/Examination stage with no explicit allow_diagnostics flag, the Nurse
+    // exposes physical exam findings ONLY (matching Stage Manager's unticked Labs box).
+    const nurseExamStagePrompt = buildPersonaSystemInstruction({
       caseItem,
       stage: { ...stage, title: "History Taking", role: "Veterinary Nurse" },
       personaRoleKey: "veterinary-nurse",
       persona: { displayName: "Sarah Mitchell", sex: "female" },
     });
 
-    expect(nursePrompt.systemInstruction).toContain(DISCLAIMER_SUPPRESSION);
-    expect(nursePrompt.systemInstruction).toContain("HR 36 bpm");
-    expect(nursePrompt.systemInstruction).toContain("BAL cytology: 28% neutrophils");
+    expect(nurseExamStagePrompt.systemInstruction).toContain(DISCLAIMER_SUPPRESSION);
+    expect(nurseExamStagePrompt.systemInstruction).toContain("HR 36 bpm");
+    expect(nurseExamStagePrompt.systemInstruction).not.toContain("BAL cytology: 28% neutrophils");
+
+    // Once on a Stage 2+ laboratory/diagnostic stage (or with allow_diagnostics: true),
+    // the Nurse gets access to both physical exam & diagnostic results.
+    const nurseLabStagePrompt = buildPersonaSystemInstruction({
+      caseItem,
+      stage: {
+        ...stage,
+        title: "Initial investigations and haematology",
+        role: "Veterinary Nurse",
+        settings: { stage_type: "laboratory", allow_physical: true, allow_diagnostics: true },
+      },
+      personaRoleKey: "veterinary-nurse",
+      persona: { displayName: "Sarah Mitchell", sex: "female" },
+    });
+
+    expect(nurseLabStagePrompt.systemInstruction).toContain(DISCLAIMER_SUPPRESSION);
+    expect(nurseLabStagePrompt.systemInstruction).toContain("HR 36 bpm");
+    expect(nurseLabStagePrompt.systemInstruction).toContain("BAL cytology: 28% neutrophils");
   });
 });
