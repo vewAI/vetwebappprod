@@ -13,6 +13,7 @@ import type { Case } from "@/features/case-selection/models/case";
 import type { Stage } from "@/features/stages/types";
 import { LiveSession } from "@/features/live/components/live-session";
 import { LiveFollowView } from "@/features/live/components/live-follow-view";
+import type { RevealedFinding } from "@/features/live/components/test-results-panel";
 import type { Message } from "@/features/chat/models/chat";
 import { CompletionDialog } from "@/features/feedback/components/completion-dialog";
 import { completeAttempt } from "@/features/attempts/services/attemptMutationService";
@@ -161,10 +162,22 @@ export default function LiveSessionPage() {
   }, [caseId, user, urlAttemptId, urlSessionId, testMode]);
 
   // Handle session end — generate communication feedback and show dialog
-  const handleSessionEnd = async (messages?: Message[]) => {
+  const handleSessionEnd = async (
+    messages?: Message[],
+    meta?: { revealedFindings?: RevealedFinding[] },
+  ) => {
     setShowCompletionDialog(true);
     setIsGeneratingFeedback(true);
     setFinalMessages(messages ?? []);
+
+    const compactFindings = Array.isArray(meta?.revealedFindings)
+      ? meta.revealedFindings.slice(0, 150).map((f) => ({
+          label: f.label,
+          source: f.source,
+          ...(f.panelTitle ? { panelTitle: f.panelTitle } : {}),
+          ...(typeof f.stageIndex === "number" ? { stageIndex: f.stageIndex } : {}),
+        }))
+      : [];
 
     try {
       if (messages && messages.length > 0 && session?.attemptId) {
@@ -181,7 +194,12 @@ export default function LiveSessionPage() {
               "Content-Type": "application/json",
               ...(token ? { Authorization: `Bearer ${token}` } : {}),
             },
-            body: JSON.stringify({ caseId, attemptId: session.attemptId, messages }),
+            body: JSON.stringify({
+              caseId,
+              attemptId: session.attemptId,
+              messages,
+              ...(compactFindings.length > 0 ? { revealedFindings: compactFindings } : {}),
+            }),
           });
           if (feedbackRes.ok) break;
           if (feedbackRes.status < 500) break; // don't retry client errors
@@ -190,6 +208,33 @@ export default function LiveSessionPage() {
         if (feedbackRes && feedbackRes.ok) {
           const data = await feedbackRes.json();
           setFeedbackContent(data.feedback || "");
+          // Non-destructively apply veterinary ASR transcript repairs to the review copy
+          // shown in CompletionDialog (original raw ASR remains preserved in the DB).
+          if (Array.isArray(data.repairs) && data.repairs.length > 0) {
+            const repairMap = new Map<number, { original: string; cleaned: string }>();
+            for (const r of data.repairs) {
+              if (
+                r &&
+                typeof r.sourceIndex === "number" &&
+                typeof r.cleaned === "string" &&
+                r.cleaned.trim()
+              ) {
+                repairMap.set(r.sourceIndex, {
+                  original: typeof r.original === "string" ? r.original : "",
+                  cleaned: r.cleaned,
+                });
+              }
+            }
+            if (repairMap.size > 0) {
+              setFinalMessages(
+                messages.map((m, idx) => {
+                  const rep = repairMap.get(idx);
+                  if (!rep || m.role !== "user") return m;
+                  return { ...m, content: rep.cleaned, rawContent: rep.original || m.content } as Message;
+                }),
+              );
+            }
+          }
           // Persist feedback to attempt
           await completeAttempt(session.attemptId, data.feedback || "");
         } else {

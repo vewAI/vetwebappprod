@@ -69,7 +69,7 @@ type LiveSessionProps = {
   attemptId: string;
   initialMessages?: Message[];
   initialTimeSpentSeconds?: number;
-  onSessionEnd?: (messages?: Message[]) => void;
+  onSessionEnd?: (messages?: Message[], meta?: { revealedFindings?: RevealedFinding[] }) => void;
 };
 
 // Broad first-person transition phrasing, matched against the NEXT stage's
@@ -1521,7 +1521,7 @@ export function LiveSession({
       // non-critical
     }
 
-    onSessionEnd?.(finalMessages);
+    onSessionEnd?.(finalMessages, { revealedFindings: [...revealedFindingsRef.current] });
   }, [stopMicExplicitly, live, attemptId, progress.currentStageIndex, saveProgress, onSessionEnd]);
 
   const handleToggleMute = useCallback(() => {

@@ -8,6 +8,11 @@ import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaF
 import { requireUser } from "@/app/api/_lib/auth";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
 import { consumeRateLimit } from "@/app/api/_lib/rateLimit";
+import {
+  cleanupLiveTranscriptForFeedback,
+  formatResultPanelAuditTrail,
+  type FeedbackRevealedFinding,
+} from "@/features/live/services/transcriptCleanupService";
 
 // Feedback/LLM calls can take >10s on OpenAI; raise the Vercel function limit.
 export const maxDuration = 60;
@@ -15,12 +20,15 @@ export const maxDuration = 60;
 
 const MAX_TRANSCRIPT_ENTRIES = 400;
 const MAX_ENTRY_CHARS = 8_000;
+const MAX_REVEALED_FINDINGS = 150;
 
 type TranscriptEntry = {
   speaker: "user" | "persona";
   text: string;
   timestamp: number;
   roleKey?: string;
+  sourceIndex?: number;
+  rawText?: string;
 };
 
 // Accepts both the live Message shape (role/content/timestamp/personaRoleKey)
@@ -35,7 +43,7 @@ type RawEntry = {
   personaRoleKey?: unknown;
 };
 
-function normalizeEntry(raw: RawEntry): TranscriptEntry | null {
+function normalizeEntry(raw: RawEntry, sourceIndex: number): TranscriptEntry | null {
   const speaker = raw.speaker === "user" || raw.role === "user" ? "user" : "persona";
   const text =
     typeof raw.text === "string" ? raw.text : typeof raw.content === "string" ? raw.content : "";
@@ -58,7 +66,31 @@ function normalizeEntry(raw: RawEntry): TranscriptEntry | null {
     text: text.slice(0, MAX_ENTRY_CHARS),
     timestamp: Number.isFinite(ts) ? ts : 0,
     roleKey,
+    sourceIndex,
   };
+}
+
+function normalizeRevealedFindings(raw: unknown): FeedbackRevealedFinding[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FeedbackRevealedFinding[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_REVEALED_FINDINGS) break;
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const label = typeof rec.label === "string" ? rec.label.trim().slice(0, 120) : "";
+    if (!label) continue;
+    const source: "physical" | "diagnostic" = rec.source === "physical" ? "physical" : "diagnostic";
+    const panelTitle =
+      typeof rec.panelTitle === "string" && rec.panelTitle.trim()
+        ? rec.panelTitle.trim().slice(0, 80)
+        : undefined;
+    const stageIndex =
+      typeof rec.stageIndex === "number" && Number.isInteger(rec.stageIndex) && rec.stageIndex >= 0
+        ? rec.stageIndex
+        : undefined;
+    out.push({ label, source, ...(panelTitle ? { panelTitle } : {}), ...(stageIndex !== undefined ? { stageIndex } : {}) });
+  }
+  return out;
 }
 
 function personaRoleLabel(roleKey?: string): string {
@@ -112,7 +144,11 @@ function formatTranscript(entries: TranscriptEntry[]): string {
   return entries
     .map((entry, i) => {
       const speaker = entry.speaker === "user" ? "Student" : personaRoleLabel(entry.roleKey);
-      return `Turn ${i + 1} | ${speaker}: ${entry.text}`;
+      const rawNote =
+        entry.speaker === "user" && entry.rawText && entry.rawText !== entry.text
+          ? ` [raw ASR: "${entry.rawText.replace(/"/g, "'").slice(0, 300)}"]`
+          : "";
+      return `Turn ${i + 1} | ${speaker}: ${entry.text}${rawNote}`;
     })
     .join("\n\n");
 }
@@ -142,6 +178,7 @@ export async function POST(request: Request) {
       attemptId?: unknown;
       messages?: unknown;
       transcript?: unknown;
+      revealedFindings?: unknown;
     };
     const caseId = typeof body.caseId === "string" && body.caseId.length <= 200 ? body.caseId : "";
     const attemptId =
@@ -163,11 +200,13 @@ export async function POST(request: Request) {
     }
 
     const entries: TranscriptEntry[] = [];
-    for (const raw of rawEntries) {
+    for (let i = 0; i < rawEntries.length; i++) {
+      const raw = rawEntries[i];
       if (!raw || typeof raw !== "object") continue;
-      const normalized = normalizeEntry(raw as RawEntry);
+      const normalized = normalizeEntry(raw as RawEntry, i);
       if (normalized) entries.push(normalized);
     }
+    const revealedFindings = normalizeRevealedFindings(body.revealedFindings);
 
     if (entries.length === 0) {
       return NextResponse.json({
@@ -198,9 +237,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Attempt does not belong to this case" }, { status: 403 });
     }
 
-    const context = formatTranscript(entries);
-
-    // Fetch case row for per-case prompt overrides and learning objectives
+    // Fetch case row first so case-aware ASR cleanup can use the case's veterinary glossary
     let caseRow: Record<string, unknown> | null = null;
     try {
       const { data, error } = await supabase
@@ -213,6 +250,16 @@ export async function POST(request: Request) {
       console.warn("Could not fetch case row for live feedback:", e);
     }
 
+    // Non-destructive ASR cleanup pass (instant deterministic phonetic fixes +
+    // fast hard-capped Flash glossary pass anchored to persona replies who heard raw audio).
+    const { entries: cleanedEntries, repairs } = await cleanupLiveTranscriptForFeedback({
+      entries,
+      caseRow,
+      revealedFindings,
+    });
+
+    const context = formatTranscript(cleanedEntries);
+
     const learningObjectives = extractLearningObjectives(caseRow);
     const objectivesSection = learningObjectives.length
       ? `\n\nLEARNING OBJECTIVES for this case (assess EACH one):\n${learningObjectives
@@ -220,9 +267,13 @@ export async function POST(request: Request) {
           .join("\n")}\n\nAfter your general comments, add a section titled "Learning Objectives Coverage" with one line per objective:\n- <objective> — Covered | Partially covered | Not observed — <one-line evidence from the transcript>`
       : "";
 
-    const participants = detectLiveParticipants(entries, caseRow);
+    const findingsAuditText = formatResultPanelAuditTrail(revealedFindings);
+    const findingsAuditSection = findingsAuditText ? `\n\n${findingsAuditText}` : "";
+
+    const participants = detectLiveParticipants(cleanedEntries, caseRow);
     const isTutorOnlySession = Boolean(participants.hasTutor && !participants.hasOwner);
-    const feedbackPrompt = getLiveFeedbackPrompt(caseRow, context, participants) + objectivesSection;
+    const feedbackPrompt =
+      getLiveFeedbackPrompt(caseRow, context, participants) + findingsAuditSection + objectivesSection;
 
     // Fallback when Gemini is not configured
     if (!process.env.GEMINI_API_KEY) {
@@ -309,7 +360,15 @@ export async function POST(request: Request) {
       wrappedFeedback = `<p>${plain}</p>`;
     }
 
-    return NextResponse.json({ feedback: wrappedFeedback });
+    return NextResponse.json({
+      feedback: wrappedFeedback,
+      repairs: repairs.map((r) => ({
+        turn: r.turn,
+        ...(typeof r.sourceIndex === "number" ? { sourceIndex: r.sourceIndex } : {}),
+        original: r.original,
+        cleaned: r.cleaned,
+      })),
+    });
   } catch (error) {
     console.error("Error generating live feedback:", error);
     return NextResponse.json(

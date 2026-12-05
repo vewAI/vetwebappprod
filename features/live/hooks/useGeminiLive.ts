@@ -339,12 +339,23 @@ export function useGeminiLive(
           case "turnComplete": {
             // Defensive flush: if the final event never carried `finished: true`,
             // commit the last interim text so the user's words still land in the
-            // chat log (deduped in upsertPendingUserEntry).
+            // chat log (deduped in upsertPendingUserEntry) and run the same
+            // non-English repair guard so stray script/Nordic hallucinations are caught.
             if (pendingInputRef.current) {
               const flushed = pendingInputRef.current;
               pendingInputRef.current = null;
               setPendingInput(null);
               upsertPendingUserEntry(flushed);
+              const flushedId = pendingUserIdRef.current;
+              if (flushedId && isLikelyNonEnglish(flushed)) {
+                void translateTranscriptToEnglish(flushed).then((english) => {
+                  if (english && !isLikelyNonEnglish(english) && english !== flushed) {
+                    rewriteEntryContent(flushedId, flushed, english);
+                  } else {
+                    rewriteEntryContent(flushedId, flushed, UNRECOGNIZED_VOICE_PLACEHOLDER);
+                  }
+                });
+              }
             }
             // Track the flushed entry so a late `finished` event extends it
             // instead of duplicating it, then reset per-utterance state.

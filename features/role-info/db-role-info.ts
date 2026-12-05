@@ -367,10 +367,13 @@ export type LiveFeedbackParticipants = {
   hasLabTech?: boolean;
 };
 
-const speechToTextToleranceBlock = `SPEECH-TO-TEXT TOLERANCE (IMPORTANT):
-- This transcript was produced by automatic speech recognition, so phonetic mis-transcriptions are expected: e.g. "findings" captured as "fun facts", "liver" as "lever", or garbled anatomical terms, test names and drug names.
-- When a student utterance contains an odd word or phrase that has a plausible same-sounding clinical meaning, interpret it CHARITABLY as the intended clinical term. Do NOT count it as unclear, unprofessional, or vague language, and do NOT lower scores for it.
-- Only mention transcription artifacts if they recur frequently across the session — and then bring it up ONCE, briefly and kindly, as a possible dictation/enunciation pattern worth watching (e.g. "some words may have been mis-transcribed; consider speaking a bit slower for the microphone"), never as a professionalism failure.`;
+const speechToTextToleranceBlock = `SPEECH-TO-TEXT TOLERANCE & RAW-AUDIO CROSS-CHECKING (CRITICAL):
+- The live personas ("Veterinarian / Tutor", "Veterinary Nurse", "Lab Technician", and "Owner") heard the student's RAW MICROPHONE AUDIO directly, which is far more accurate than the separate side-channel automatic speech recognition (ASR) text shown for "Student" turns.
+- Phonetic mis-transcriptions of accents and veterinary/Latin terminology are expected: e.g. "faecal worm egg count" captured as "faecal warm up egg count", "Baermann" as "bear man", "findings" as "fun facts", "liver" as "lever", or garbled parasite, anatomical, test, and drug names.
+- Some Student turns may include a pre-cleaned term alongside \`[raw ASR: "..."]\` or show \`[inaudible — context suggests: ...]\` / \`[voice input not recognized]\`.
+- CROSS-CHECK PERSONA REPLIES (MANDATORY): Whenever a Student turn looks odd, phonetically garbled, truncated, or marked unrecognized, check the IMMEDIATELY FOLLOWING Tutor, Nurse, or Owner response (they heard the real audio!). If that reply clearly acknowledges, validates, or repeats a clinical term, test request, or reasoning point, credit the student fully for saying it.
+- CROSS-CHECK THE RESULT PANEL AUDIT TRAIL: If a \`RESULT PANEL AUDIT TRAIL\` section is provided below, every exam parameter or diagnostic test listed there was genuinely obtained by the student during the session — credit them even if ASR mangled the test name in the transcript.
+- ZERO PENALTY FOR ASR ARTIFACTS: Interpret plausible same-sounding phrases CHARITABLY as the intended clinical term. NEVER deduct marks, describe the student as unclear/vague/unprofessional, or tell them to "speak slower for the microphone" because of speech-to-text errors on veterinary or Latin terms.`;
 
 const liveVoiceCommunicationPreface = `VOICE-TO-VOICE COMMUNICATION ASSESSMENT
 

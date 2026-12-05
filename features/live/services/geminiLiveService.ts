@@ -87,10 +87,11 @@ export class GeminiLiveService {
           systemInstruction:
             systemInstruction + "\n\n" + DISCLAIMER_SUPPRESSION + TRANSCRIPTION_SCRIPT_GUARD,
           outputAudioTranscription: {},
-          // Note: this SDK version serializes inputAudioTranscription to an
-          // empty object, so the server returns final-per-utterance events
-          // (interimResults is not yet plumbed through). The hook treats the
-          // `finished` flag on each event defensively.
+          // Note: `@google/genai@1.50.1` throws on `languageCodes` in the Gemini API
+          // converter (`audioTranscriptionConfigToMldev: "languageCodes parameter is not
+          // supported in Gemini API."`), so keep this as `{}` for browser Live sessions.
+          // The hook treats the `finished` flag defensively and repairs ASR glitches
+          // downstream (both in `/api/live/translate` and pre-feedback cleanup).
           inputAudioTranscription: {},
         },
         callbacks: {
