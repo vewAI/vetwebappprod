@@ -4,6 +4,21 @@ import { requireAdmin, requireUser } from "@/app/api/_lib/auth";
 import { caseConfig } from "@/features/config/case-config";
 import { resolveChatPersonaRoleKey } from "@/features/chat/utils/persona-guardrails";
 import { publicStageSettings, validateRecheckOutcomes } from "@/features/stages/recheckPlan";
+import {
+  resolveCaseStageDurationsSeconds,
+  resolveExplicitStageDurationSeconds,
+} from "@/features/stages/utils/stageTimer";
+
+function collectTextFromCheckpointPayload(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return "";
+  const parts: string[] = [];
+  for (const value of Object.values(payload as Record<string, unknown>)) {
+    if (typeof value === "string" && value.trim().length > 0 && value.length <= 40_000) {
+      parts.push(value);
+    }
+  }
+  return parts.join("\n");
+}
 
 type RouteContext = { params: Promise<{ caseId: string }> };
 
@@ -25,11 +40,109 @@ export async function GET(request: NextRequest, context: RouteContext) {
       .order("sort_order", { ascending: true });
 
     if (!error && data && data.length > 0) {
+      let enrichedRows = data;
+
+      // For older cases whose stage rows predate automatic duration extraction,
+      // non-destructively infer suggested durations from stage text, case details,
+      // uploaded case_knowledge chunks, or intake checkpoints (never overriding
+      // explicit saved durations or explicit timer_mode === "none").
+      const needsDurationInference = data.some((row) => {
+        const s = (row.settings && typeof row.settings === "object"
+          ? row.settings
+          : {}) as Record<string, unknown>;
+        if (row.is_active === false || s.stage_type === "recheck_transition") return false;
+        if (s.timer_mode === "none") return false;
+        return resolveExplicitStageDurationSeconds(row) === null;
+      });
+
+      if (needsDurationInference) {
+        try {
+          const textParts: string[] = [];
+          const { data: caseRow } = await supabase
+            .from("cases")
+            .select("description, details, learning_objectives")
+            .eq("id", caseId)
+            .maybeSingle();
+          if (caseRow) {
+            if (typeof caseRow.details === "string") textParts.push(caseRow.details);
+            if (typeof caseRow.description === "string") textParts.push(caseRow.description);
+            if (typeof caseRow.learning_objectives === "string") {
+              textParts.push(caseRow.learning_objectives);
+            }
+          }
+
+          let resolved = resolveCaseStageDurationsSeconds(data, textParts.join("\n\n"));
+          const stillMissing = resolved.some((sec, idx) => {
+            const r = data[idx];
+            const s = (r.settings && typeof r.settings === "object"
+              ? r.settings
+              : {}) as Record<string, unknown>;
+            return (
+              sec === null &&
+              r.is_active !== false &&
+              s.stage_type !== "recheck_transition" &&
+              s.timer_mode !== "none"
+            );
+          });
+
+          if (stillMissing) {
+            const { data: chunks } = await supabase
+              .from("case_knowledge")
+              .select("content")
+              .eq("case_id", caseId)
+              .ilike("content", "%min%")
+              .limit(20);
+            if (Array.isArray(chunks)) {
+              for (const ch of chunks) {
+                if (typeof ch?.content === "string") textParts.push(ch.content);
+              }
+            }
+            const { data: checkpoints } = await supabase
+              .from("case_checkpoints")
+              .select("payload")
+              .eq("case_id", caseId)
+              .order("created_at", { ascending: false })
+              .limit(2);
+            if (Array.isArray(checkpoints)) {
+              for (const cp of checkpoints) {
+                const cpText = collectTextFromCheckpointPayload(cp?.payload);
+                if (cpText) textParts.push(cpText);
+              }
+            }
+            resolved = resolveCaseStageDurationsSeconds(data, textParts.join("\n\n"));
+          }
+
+          enrichedRows = data.map((row, idx) => {
+            const inferredSec = resolved[idx];
+            if (inferredSec === null || resolveExplicitStageDurationSeconds(row) !== null) {
+              return row;
+            }
+            const existingSettings =
+              row.settings && typeof row.settings === "object"
+                ? (row.settings as Record<string, unknown>)
+                : {};
+            if (existingSettings.timer_mode === "none") return row;
+            const mins = Math.round((inferredSec / 60) * 10) / 10;
+            return {
+              ...row,
+              settings: {
+                ...existingSettings,
+                suggested_duration_minutes: mins,
+                time_limit_seconds: inferredSec,
+                timer_mode: existingSettings.timer_mode ?? "suggested",
+              },
+            };
+          });
+        } catch {
+          // Non-critical fallback: return raw DB stages untouched if auxiliary tables fail
+        }
+      }
+
       // Internal stage prompts are only needed by trusted server/admin flows.
       // Keep runtime clients on a deliberately small DTO.
       const stages = auth.role === "admin"
-        ? data
-        : data.map((stage) => {
+        ? enrichedRows
+        : enrichedRows.map((stage) => {
             const publicStage = { ...stage };
             delete publicStage.stage_prompt;
             publicStage.settings = publicStageSettings(stage.settings);

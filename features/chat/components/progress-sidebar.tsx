@@ -32,6 +32,8 @@ type ProgressSidebarProps = {
   stageDurationSeconds?: number;
   /** Live sessions: timer mode for the active stage. */
   stageTimerMode?: StageTimerMode;
+  /** Live sessions: resolved durations in seconds per stage (matches `stages` index). */
+  stageDurationsSeconds?: ReadonlyArray<number | null>;
   /** Live sessions: overall continuous wall-clock elapsed text (e.g. "12:34"). */
   sessionElapsedText?: string;
   /** Live sessions: planned total case time across all stages (e.g. "45:00"). */
@@ -49,6 +51,7 @@ export function ProgressSidebar({
   stageSecondsLeft,
   stageDurationSeconds,
   stageTimerMode,
+  stageDurationsSeconds,
   sessionElapsedText,
   sessionTotalText,
 }: ProgressSidebarProps) {
@@ -119,15 +122,24 @@ export function ProgressSidebar({
             const isFuture = index > currentStageIndex;
             const isCompleted = Boolean(stage.completed) || index < currentStageIndex;
             const visibleLabel = isFuture ? "Upcoming Stage" : stage.title;
-            const suggestedMinutes = resolveStageDurationMinutes(stage);
+            const overrideSeconds = stageDurationsSeconds?.[index];
+            const suggestedMinutes =
+              typeof overrideSeconds === "number" && overrideSeconds > 0
+                ? Math.round((overrideSeconds / 60) * 10) / 10
+                : resolveStageDurationMinutes(stage);
             const durationBadge =
               suggestedMinutes !== null ? formatStageDurationBadge(suggestedMinutes) : null;
             const showTimedFill = isCurrent && hasLiveActiveFill;
-            const fillColor = activeIsUrgent
-              ? "rgb(239 68 68 / 0.28)"
+            const trackColor = activeIsUrgent
+              ? "rgb(239 68 68 / 0.20)"
               : activeIsAmber
-                ? "rgb(245 158 11 / 0.30)"
-                : "rgb(16 185 129 / 0.30)";
+                ? "rgb(245 158 11 / 0.22)"
+                : "rgb(5 150 105 / 0.20)";
+            const barColor = activeIsUrgent
+              ? "rgb(220 38 38)"
+              : activeIsAmber
+                ? "rgb(217 119 6)"
+                : "rgb(5 150 105)";
             const statusSubtext =
               showTimedFill && activeTimerDisplay
                 ? activeTimerDisplay.isOvertime
@@ -147,12 +159,13 @@ export function ProgressSidebar({
                 data-testid={isCurrent ? "active-stage-progress-row" : `stage-progress-row-${index}`}
                 className={cn(
                   "relative flex w-full items-start gap-2 overflow-hidden rounded-md px-3 py-2 text-left text-sm transition-colors",
+                  showTimedFill && "pb-2.5",
                   showTimedFill
                     ? activeIsUrgent
-                      ? "border border-red-500/50 bg-red-500/10 text-foreground"
+                      ? "border-2 border-red-500/60 bg-red-50/90 text-foreground dark:bg-red-950/35"
                       : activeIsAmber
-                        ? "border border-amber-500/50 bg-amber-500/10 text-foreground dark:bg-amber-950/30"
-                        : "border border-emerald-600/45 bg-emerald-500/10 text-foreground dark:border-emerald-400/40 dark:bg-emerald-950/30"
+                        ? "border-2 border-amber-500/60 bg-amber-50/90 text-foreground dark:bg-amber-950/35"
+                        : "border-2 border-emerald-600/55 bg-emerald-50/90 text-foreground dark:border-emerald-400/50 dark:bg-emerald-950/35"
                     : isCurrent
                       ? "bg-primary text-primary-foreground"
                       : isCompleted
@@ -162,25 +175,40 @@ export function ProgressSidebar({
               >
                 {showTimedFill && (
                   <>
+                    {/* Cross-browser full-height green fill sweeping left-to-right across the stage box */}
+                    <span
+                      data-testid="active-stage-fill-backdrop"
+                      aria-hidden="true"
+                      className={cn(
+                        "pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-1000 ease-linear motion-reduce:transition-none",
+                        activeIsUrgent
+                          ? "bg-red-500/35 dark:bg-red-500/30"
+                          : activeIsAmber
+                            ? "bg-amber-500/35 dark:bg-amber-400/30"
+                            : "bg-emerald-500/40 dark:bg-emerald-400/35",
+                        activeElapsedPercent > 0 &&
+                          activeElapsedPercent < 100 &&
+                          (activeIsUrgent
+                            ? "border-r-2 border-red-600/80"
+                            : activeIsAmber
+                              ? "border-r-2 border-amber-600/80"
+                              : "border-r-2 border-emerald-600/80 dark:border-emerald-300/80"),
+                      )}
+                      style={{ width: `${activeElapsedPercent}%` }}
+                    />
+                    {/* Visible native <progress> track + fill along the bottom edge (accessible + clear at 0%) */}
                     <progress
                       data-testid="active-stage-time-fill"
-                      className="stage-progress-bar pointer-events-none absolute inset-0 h-full w-full"
+                      className="stage-progress-bar pointer-events-none absolute bottom-0 left-0 right-0 h-1.5 w-full"
                       value={activeElapsedRatio}
                       max={1}
                       aria-label={progressAriaLabel}
-                      style={{ "--stage-progress-fill": fillColor } as CSSProperties}
-                    />
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "pointer-events-none absolute bottom-0 left-0 h-0.5 transition-[width] duration-1000 ease-linear motion-reduce:transition-none",
-                        activeIsUrgent
-                          ? "bg-red-500"
-                          : activeIsAmber
-                            ? "bg-amber-500"
-                            : "bg-emerald-600 dark:bg-emerald-400",
-                      )}
-                      style={{ width: `${activeElapsedPercent}%` }}
+                      style={
+                        {
+                          "--stage-progress-track": trackColor,
+                          "--stage-progress-fill": barColor,
+                        } as CSSProperties
+                      }
                     />
                   </>
                 )}

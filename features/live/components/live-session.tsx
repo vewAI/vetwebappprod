@@ -46,9 +46,9 @@ import {
   formatPacingStatusForPrompt,
   formatStageTimerDisplay,
   getStagePacingMilestone,
+  resolveCaseStageDurationsSeconds,
   resolveExplicitStageDurationSeconds,
   resolveStageDurationMinutes,
-  resolveTotalCaseDurationSeconds,
   type StageTimerMode,
 } from "@/features/stages/utils/stageTimer";
 import { Button } from "@/components/ui/button";
@@ -258,13 +258,22 @@ export function LiveSession({
   //     without ever auto-advancing or cutting the student off.
   //   * If no explicit duration is configured, hide the timer completely (no artificial 90s limit).
   // - On standard Owner + Nurse OSCE cases, preserve the 180s history / 90s stage countdown.
-  const explicitStageSeconds = useMemo(
-    () => resolveExplicitStageDurationSeconds(currentStage),
-    [currentStage],
+  const caseTimingSourceText = useMemo(
+    () =>
+      [caseItem.details, caseItem.description, caseItem.learningObjectives]
+        .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+        .join("\n\n"),
+    [caseItem.details, caseItem.description, caseItem.learningObjectives],
   );
+  const stageDurationsSeconds = useMemo(
+    () => resolveCaseStageDurationsSeconds(progress.stages, caseTimingSourceText),
+    [progress.stages, caseTimingSourceText],
+  );
+  const explicitStageSeconds = stageDurationsSeconds[progress.currentStageIndex] ?? null;
   const stageTimerMode: StageTimerMode = useMemo(() => {
     if (isRecheckTransition) return "none";
     const settings = currentStage?.settings as Record<string, unknown> | undefined;
+    if (settings?.timer_mode === "none") return "none";
     const explicitSuggestedMode = settings?.timer_mode === "suggested";
     if (isTutorNurseCase || explicitSuggestedMode) {
       return explicitStageSeconds !== null ? "suggested" : "none";
@@ -272,23 +281,38 @@ export function LiveSession({
     return "countdown";
   }, [isRecheckTransition, currentStage?.settings, isTutorNurseCase, explicitStageSeconds]);
 
-  const getStageDuration = useCallback((stage?: typeof currentStage): number => {
-    if (!stage) return 90;
-    const explicit = resolveExplicitStageDurationSeconds(stage);
-    if (explicit !== null && explicit > 0) return explicit;
-    const settings = stage.settings as Record<string, unknown> | undefined;
-    const stageType =
-      normalizeStageType(typeof settings?.stage_type === "string" ? settings.stage_type : "") ||
-      inferStageTypeFromText(stage.title || "");
-    if (stageType === "history") return 180;
-    return 90;
-  }, []);
-
-  const totalCaseSeconds = useMemo(
-    () => resolveTotalCaseDurationSeconds(progress.stages),
-    [progress.stages],
+  const getStageDuration = useCallback(
+    (stage?: typeof currentStage, stageIndex?: number): number => {
+      if (!stage) return 90;
+      const fromCase =
+        typeof stageIndex === "number" ? stageDurationsSeconds[stageIndex] : undefined;
+      if (typeof fromCase === "number" && fromCase > 0) return fromCase;
+      const explicit = resolveExplicitStageDurationSeconds(stage);
+      if (explicit !== null && explicit > 0) return explicit;
+      const settings = stage.settings as Record<string, unknown> | undefined;
+      const stageType =
+        normalizeStageType(typeof settings?.stage_type === "string" ? settings.stage_type : "") ||
+        inferStageTypeFromText(stage.title || "");
+      if (stageType === "history") return 180;
+      return 90;
+    },
+    [stageDurationsSeconds],
   );
-  const [stageDuration, setStageDuration] = useState(() => getStageDuration(currentStage));
+
+  const totalCaseSeconds = useMemo(() => {
+    let total = 0;
+    let count = 0;
+    for (const dur of stageDurationsSeconds) {
+      if (typeof dur === "number" && dur > 0) {
+        total += dur;
+        count += 1;
+      }
+    }
+    return count > 0 ? total : null;
+  }, [stageDurationsSeconds]);
+  const [stageDuration, setStageDuration] = useState(() =>
+    getStageDuration(currentStage, progress.currentStageIndex),
+  );
   const [stageSecondsLeft, setStageSecondsLeft] = useState(stageDuration);
   const [stageTimeReachedHint, setStageTimeReachedHint] = useState(false);
   const stageWallStartRef = useRef(Date.now());
@@ -331,7 +355,7 @@ export function LiveSession({
   ]);
 
   useEffect(() => {
-    const dur = getStageDuration(currentStage);
+    const dur = getStageDuration(currentStage, progress.currentStageIndex);
     const prev = prevTimedStageRef.current;
     if (prev.index === progress.currentStageIndex && prev.duration === dur) return;
     prevTimedStageRef.current = { index: progress.currentStageIndex, duration: dur };
@@ -1585,7 +1609,10 @@ export function LiveSession({
         buildTutorStageBriefingTrigger({
           stageTitle: currentStage?.title || `Stage ${stageIdx + 1}`,
           stageDescription: currentStage?.description,
-          suggestedMinutes: resolveStageDurationMinutes(currentStage),
+          suggestedMinutes:
+            explicitStageSeconds !== null
+              ? Math.round((explicitStageSeconds / 60) * 10) / 10
+              : resolveStageDurationMinutes(currentStage),
           isFirstStage: stageIdx === 0,
           hasNurse:
             visiblePersonaRoles.includes("veterinary-nurse") ||
@@ -1608,6 +1635,7 @@ export function LiveSession({
     isTextMode,
     mic.isRecording,
     currentStage,
+    explicitStageSeconds,
     caseItem.difficulty,
   ]);
 
@@ -1698,6 +1726,7 @@ export function LiveSession({
           stageSecondsLeft={stageSecondsLeft}
           stageDurationSeconds={stageDuration}
           stageTimerMode={stageTimerMode}
+          stageDurationsSeconds={stageDurationsSeconds}
           sessionElapsedText={sessionElapsedText}
           sessionTotalText={sessionTotalText}
         />
@@ -1724,6 +1753,7 @@ export function LiveSession({
               stageSecondsLeft={stageSecondsLeft}
               stageDurationSeconds={stageDuration}
               stageTimerMode={stageTimerMode}
+              stageDurationsSeconds={stageDurationsSeconds}
               sessionElapsedText={sessionElapsedText}
               sessionTotalText={sessionTotalText}
             />

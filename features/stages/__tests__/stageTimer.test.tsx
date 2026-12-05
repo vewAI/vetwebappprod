@@ -10,7 +10,9 @@ import {
   formatStageTimerDisplay,
   getStagePacingMilestone,
   matchSuggestedMinutesForStage,
+  parseLabeledStageDurationMinutesFromBody,
   parseStageDurationMinutesFromText,
+  resolveCaseStageDurationsSeconds,
   resolveExplicitStageDurationSeconds,
   resolveTotalCaseDurationSeconds,
 } from "@/features/stages/utils/stageTimer";
@@ -273,6 +275,9 @@ Total — 45 min, including group discussion.
     expect(midHtml).toContain("6 min");
     expect(midHtml).toContain("7 min");
     expect(midHtml).toContain("4 min");
+    expect(midHtml).toContain('data-testid="active-stage-fill-backdrop"');
+    expect(midHtml).toContain("width:50%");
+    expect(midHtml).toContain("border-r-2");
     expect(midHtml).toContain('data-testid="active-stage-time-fill"');
     expect(midHtml).toContain('value="0.5"');
     expect(midHtml).toContain("03:30 remaining");
@@ -293,6 +298,77 @@ Total — 45 min, including group discussion.
     );
     expect(overtimeHtml).toContain('value="1"');
     expect(overtimeHtml).toContain("+00:30 over suggested time");
-    expect(overtimeHtml).toContain("border-amber-500/50");
+    expect(overtimeHtml).toContain("border-amber-500/60");
+
+    // Inferred stageDurationsSeconds prop renders badges even when stage.settings is empty
+    const legacyStages: Stage[] = [
+      { id: "l1", title: "Stage 1: Examination and Problem List", completed: false, role: "Veterinarian", settings: {} } as unknown as Stage,
+      { id: "l2", title: "Stage 2: Investigations", completed: false, role: "Veterinarian", settings: {} } as unknown as Stage,
+    ];
+    const inferredHtml = renderToStaticMarkup(
+      <ProgressSidebar
+        caseItem={mockCase}
+        stages={legacyStages}
+        currentStageIndex={0}
+        onStageSelect={vi.fn()}
+        stageSecondsLeft={300}
+        stageDurationSeconds={360}
+        stageTimerMode="suggested"
+        stageDurationsSeconds={[360, 420]}
+      />,
+    );
+    expect(inferredHtml).toContain("Stage 1: Examination and Problem List");
+    expect(inferredHtml).toContain("6 min");
+    expect(inferredHtml).toContain("7 min");
+    expect(inferredHtml).toContain('data-testid="active-stage-fill-backdrop"');
+  });
+
+  it("parses markdown pipe tables & DOCX adjacent-line timings and resolves renamed legacy stage headings while honoring timer_mode='none'", () => {
+    const pipeTableDoc = `
+| Stage | Activity | Duration |
+| --- | --- | --- |
+| 1 | History and examination | 6 min |
+| 2 | Initial investigations and haematology | 7 min |
+| 3 | Faecal worm egg count | 6 min |
+| 4 | Parasite life cycles and Baermann test | 5 min |
+| 5 | Tracheal wash | 5 min |
+| 6 | Bronchoalveolar lavage (BAL) | 4 min |
+| 7 | Host–parasite immunology | 8 min |
+| 8 | Case summary and follow-up | 4 min |
+| | Total | 45 min |
+`;
+    const fromTable = extractSuggestedDurationsByTitle(pipeTableDoc);
+    expect(fromTable.map((t) => t.minutes)).toEqual([6, 7, 6, 5, 5, 4, 8, 4]);
+
+    const docxAdjacentLines = `
+History and examination
+6 min
+Initial investigations and haematology
+7 min
+Total
+13 min
+`;
+    expect(extractSuggestedDurationsByTitle(docxAdjacentLines).map((t) => t.minutes)).toEqual([6, 7]);
+
+    // Ignores clinical symptom durations, catches explicitly labeled stage duration
+    expect(
+      parseLabeledStageDurationMinutesFromBody("Horse has been coughing for 10 minutes after exercise."),
+    ).toBeNull();
+    expect(
+      parseLabeledStageDurationMinutesFromBody("Suggested duration: 6 min. Perform thoracic exam."),
+    ).toBe(6);
+
+    const legacyHorseStages = [
+      { title: "Stage 1: Examination and Problem List", settings: {} },
+      { title: "Stage 2: Baseline bloodwork & haematology", settings: {} },
+      { title: "Stage 3: FWEC & parasitology", settings: {} },
+      { title: "Stage 4: Baermann & life cycles", settings: {} },
+      { title: "Stage 5: Tracheal wash", settings: { suggested_duration_minutes: 9 } }, // explicit wins!
+      { title: "Stage 6: BAL interpretation", settings: { timer_mode: "none" } }, // opt-out honored!
+      { title: "Stage 7: Immunology", settings: {} },
+      { title: "Stage 8: Summary and follow-up", settings: {} },
+    ];
+    const resolved = resolveCaseStageDurationsSeconds(legacyHorseStages, scheduleDoc);
+    expect(resolved).toEqual([360, 420, 360, 300, 540, null, 480, 240]);
   });
 });

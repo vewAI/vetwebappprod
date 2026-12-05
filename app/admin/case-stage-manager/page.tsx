@@ -580,7 +580,8 @@ export default function CaseStageManagerPage() {
           delete nextSettings.suggested_duration_minutes;
           delete nextSettings.time_limit_seconds;
           delete nextSettings.duration_seconds;
-          delete nextSettings.timer_mode;
+          // Persist explicit opt-out so runtime document-timing inference stays disabled.
+          nextSettings.timer_mode = "none";
         } else {
           const clamped = Math.min(240, Math.round(parsed * 10) / 10);
           nextSettings.suggested_duration_minutes = clamped;

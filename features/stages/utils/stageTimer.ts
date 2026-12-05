@@ -7,6 +7,10 @@ export type StageTimerMode = "countdown" | "suggested" | "none";
 export type StageTimerLike = {
   title?: string | null;
   description?: string | null;
+  stagePrompt?: string | null;
+  stage_prompt?: string | null;
+  isActive?: boolean | null;
+  is_active?: boolean | null;
   settings?: Record<string, unknown> | null;
 };
 
@@ -32,30 +36,160 @@ export function parseStageDurationMinutesFromText(text: string | null | undefine
 }
 
 /**
- * Extracts explicit stage timing rows from a case document (e.g.
- * "History and examination — 6 min"), skipping summary/total rows like "Total — 45 min".
+ * Parses an explicitly labeled duration in minutes from stage body text
+ * (`description` / `stage_prompt`) without false-positiving on clinical symptom
+ * phrases like "coughing for 10 minutes after exercise".
+ */
+export function parseLabeledStageDurationMinutesFromBody(
+  text: string | null | undefined,
+): number | null {
+  if (!text || typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const labeled = trimmed.match(
+    /\b(?:suggested|recommended|target|ideal|allocated|estimated|stage|expected)?\s*(?:time|duration|length|timing)\s*[:–—-]\s*(?:approx\.?\s*|~\s*)?(\d+(?:\.\d+)?)\s*(?:min(?:ute)?s?)\b/i,
+  );
+  if (labeled) {
+    const mins = Number(labeled[1]);
+    if (Number.isFinite(mins) && mins > 0 && mins <= 240) return mins;
+  }
+
+  const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+  const bracketed = firstLine.match(
+    /(?:[—–|]\s*|\(\s*(?:approx\.?\s*|~\s*)?)(\d+(?:\.\d+)?)\s*(?:min(?:ute)?s?)\s*(?:\)|$)/i,
+  );
+  if (bracketed) {
+    const mins = Number(bracketed[1]);
+    if (Number.isFinite(mins) && mins > 0 && mins <= 240) return mins;
+  }
+
+  return null;
+}
+
+const NON_TIMING_ROW_RE =
+  /^(?:total|overall|session\s+total|grand\s+total|sum|subtotal|time|duration|minutes?|suggested\s+time|stage|step|section|activity|topic|notes?|table\b|---+|:---+)$/i;
+
+const CLINICAL_DURATION_NOISE_RE =
+  /\b(?:after\s+exercise|post[- ]exercise|gallop|trot|canter|recovery|seizure|episode|coughing\s+for|wait|rest|rebreath\w*\s+bag\s+for|centrifug|incubat|stain|sedat|infus|anesthe|anaesthe|drip|bolus)\b/i;
+
+function cleanExtractedTimingTitle(raw: string): string {
+  return raw
+    .replace(/\*\*/g, "")
+    .replace(/^stage\s+\d+\s*[:.\-–—]?\s*/i, "")
+    .replace(/^[|\s•\-*\d.)]+/, "")
+    .replace(/[(\s|:–—-]+$/, "")
+    .trim();
+}
+
+/**
+ * Extracts explicit stage timing rows from a case document (bullet/dash lists like
+ * "History and examination — 6 min", markdown pipe tables like
+ * "| History and examination | 6 min |", tab/column lines, or DOCX/PDF table cells
+ * split across adjacent lines), skipping summary/total rows like "Total — 45 min".
  */
 export function extractSuggestedDurationsByTitle(
   sourceText: string | null | undefined,
 ): Array<{ title: string; minutes: number }> {
   if (!sourceText || typeof sourceText !== "string") return [];
   const results: Array<{ title: string; minutes: number }> = [];
-  const lines = sourceText.split(/\r?\n/);
+  const seenKeys = new Set<string>();
+  const rawLines = sourceText.split(/\r?\n/);
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim().replace(/^[-*•\d.)\s]+/, "").trim();
-    if (!line || line.length > 160) continue;
-    // Skip summary rows like "Total — 45 min, including group discussion"
-    if (/^(?:total|overall|session\s+total|grand\s+total)\b/i.test(line)) continue;
+  const pushEntry = (rawTitle: string, minutes: number) => {
+    if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 180) return;
+    const title = cleanExtractedTimingTitle(rawTitle);
+    if (title.length < 3 || title.length > 100) return;
+    if (NON_TIMING_ROW_RE.test(title) || /^(?:total|overall|session\s+total|grand\s+total)\b/i.test(title)) {
+      return;
+    }
+    if (CLINICAL_DURATION_NOISE_RE.test(title)) return;
+    // Skip prose sentences (likely case history rather than a timing table row)
+    if (title.split(/\s+/).length > 12) return;
+    const dedupeKey = `${title.toLowerCase()}::${minutes}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    results.push({ title, minutes });
+  };
 
-    const match = line.match(
-      /^(.+?)\s*(?:[—–\-:(]|–)\s*(\d+(?:\.\d+)?)\s*(?:min(?:ute)?s?)\b/i,
+  let prevHeadingCandidate: string | null = null;
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      continue;
+    }
+
+    // 1. Markdown pipe table rows: "| History and examination | 6 min |" or "| 1 | History | 6 min |"
+    if (trimmed.includes("|")) {
+      const cells = trimmed
+        .split("|")
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0 && !/^:?-{2,}:?$/.test(c));
+      if (cells.length >= 2) {
+        const minIdx = cells.findIndex((c) =>
+          /^(?:approx\.?\s*|~\s*)?\d+(?:\.\d+)?\s*(?:min(?:ute)?s?)$/i.test(c.replace(/\*\*/g, "").trim()),
+        );
+        if (minIdx > 0) {
+          const minsMatch = cells[minIdx].match(/(\d+(?:\.\d+)?)/);
+          const labelCell = cells
+            .slice(0, minIdx)
+            .reverse()
+            .find((c) => !/^(?:stage\s*)?\d+\.?$/i.test(c.replace(/\*\*/g, "").trim()));
+          if (minsMatch && labelCell) {
+            pushEntry(labelCell, Number(minsMatch[1]));
+            prevHeadingCandidate = null;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 2. Adjacent-line DOCX/PDF table cells ("History and examination\n6 min")
+    //    Check `trimmed` BEFORE stripping leading list digits so "6 min" keeps its number.
+    const standaloneMin = trimmed.replace(/^\*\*|\*\*$/g, "").trim().match(
+      /^(?:approx\.?\s*|~\s*)?(\d+(?:\.\d+)?)\s*(?:min(?:ute)?s?)\.?$/i,
     );
-    if (!match) continue;
-    const title = match[1].replace(/\*\*/g, "").replace(/[(\s]+$/, "").trim();
-    const minutes = Number(match[2]);
-    if (title.length >= 3 && Number.isFinite(minutes) && minutes > 0 && minutes <= 180) {
-      results.push({ title, minutes });
+    if (standaloneMin && prevHeadingCandidate) {
+      pushEntry(prevHeadingCandidate, Number(standaloneMin[1]));
+      prevHeadingCandidate = null;
+      continue;
+    }
+
+    const line = trimmed.replace(/^[-*•\d.)\s]+/, "").trim();
+    if (!line || line.length > 160) {
+      prevHeadingCandidate = null;
+      continue;
+    }
+    // Skip summary rows like "Total — 45 min, including group discussion"
+    if (/^(?:total|overall|session\s+total|grand\s+total)\b/i.test(line)) {
+      prevHeadingCandidate = null;
+      continue;
+    }
+
+    // 3. Single-line delimited rows ("History — 6 min", "History (6 min)", "History: 6 min", "History\t6 min", "History   6 min")
+    const inlineMatch = line.match(
+      /^(.+?)(?:\s*(?:[—–\-:(])\s*|\t+|\s{2,})(?:approx\.?\s*|~\s*)?(\d+(?:\.\d+)?)\s*(?:min(?:ute)?s?)\b/i,
+    );
+    if (inlineMatch && !CLINICAL_DURATION_NOISE_RE.test(line)) {
+      pushEntry(inlineMatch[1], Number(inlineMatch[2]));
+      prevHeadingCandidate = null;
+      continue;
+    }
+
+    // Track short non-sentence lines as candidate heading for an immediately following "6 min" cell
+    const cleanedCandidate = cleanExtractedTimingTitle(line);
+    if (
+      cleanedCandidate.length >= 3 &&
+      cleanedCandidate.length <= 90 &&
+      !/[.!?]$/.test(cleanedCandidate) &&
+      cleanedCandidate.split(/\s+/).length <= 10 &&
+      !NON_TIMING_ROW_RE.test(cleanedCandidate) &&
+      !/^(?:total|overall|session\s+total|grand\s+total)\b/i.test(cleanedCandidate)
+    ) {
+      prevHeadingCandidate = cleanedCandidate;
+    } else {
+      prevHeadingCandidate = null;
     }
   }
   return results;
@@ -64,9 +198,31 @@ export function extractSuggestedDurationsByTitle(
 function normalizeStageTitleWords(title: string): string[] {
   return title
     .toLowerCase()
+    .replace(/ae/g, "e")
+    .replace(/oe/g, "e")
     .replace(/[^a-z0-9 ]+/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !["and", "the", "for", "with", "stage", "phase", "part"].includes(w));
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        ![
+          "and",
+          "the",
+          "for",
+          "with",
+          "stage",
+          "phase",
+          "part",
+          "step",
+          "list",
+          "case",
+          "test",
+          "tests",
+          "problem",
+          "initial",
+          "clinical",
+        ].includes(w),
+    );
 }
 
 /**
@@ -84,30 +240,40 @@ export function matchSuggestedMinutesForStage(
   if (targetWords.length === 0) return null;
 
   let bestScore = 0;
+  let bestOverlap = 0;
   let bestMinutes: number | null = null;
   for (const entry of timingEntries) {
     const entryWords = normalizeStageTitleWords(entry.title);
     if (entryWords.length === 0) continue;
     const overlap = targetWords.filter((w) =>
-      entryWords.some((ew) => ew === w || (w.length >= 5 && ew.startsWith(w)) || (ew.length >= 5 && w.startsWith(ew))),
+      entryWords.some(
+        (ew) =>
+          ew === w ||
+          (w.length >= 4 && ew.startsWith(w)) ||
+          (ew.length >= 4 && w.startsWith(ew)),
+      ),
     ).length;
     const ratio = overlap / Math.max(targetWords.length, entryWords.length);
-    if (overlap >= 1 && ratio > bestScore) {
+    if (overlap >= 1 && (ratio > bestScore || (ratio === bestScore && overlap > bestOverlap))) {
       bestScore = ratio;
+      bestOverlap = overlap;
       bestMinutes = entry.minutes;
     }
   }
 
-  return bestScore >= 0.4 ? bestMinutes : null;
+  return bestScore >= 0.4 || (bestOverlap >= 1 && bestScore >= 0.33 && targetWords.length <= 3)
+    ? bestMinutes
+    : null;
 }
 
 /**
  * Resolves an explicit per-stage duration in seconds from stage.settings or title,
- * returning null when no explicit duration was configured.
+ * returning null when no explicit duration was configured (or when timer_mode === "none").
  */
 export function resolveExplicitStageDurationSeconds(stage: StageTimerLike | undefined | null): number | null {
   if (!stage) return null;
   const settings = stage.settings && typeof stage.settings === "object" ? stage.settings : undefined;
+  if (settings?.timer_mode === "none") return null;
 
   const explicitSeconds = Number(settings?.time_limit_seconds ?? settings?.duration_seconds);
   if (Number.isFinite(explicitSeconds) && explicitSeconds > 0) {
@@ -125,6 +291,60 @@ export function resolveExplicitStageDurationSeconds(stage: StageTimerLike | unde
   }
 
   return null;
+}
+
+/**
+ * Resolves per-stage durations in seconds across all stages of a case.
+ * Priority per stage:
+ *  1. Explicit `stage.settings` (`time_limit_seconds` / `duration_seconds` / `suggested_duration_minutes`)
+ *     (unless `timer_mode === "none"`, which explicitly disables the timer)
+ *  2. Inline minutes in `stage.title` (e.g. "History and examination — 6 min")
+ *  3. Explicitly labeled duration in `stage.description` or `stage.stagePrompt`
+ *  4. Stage timing rows parsed from `caseSourceText` (matched by title, falling back
+ *     1-to-1 by order only when extracted row count matches active non-recheck stage count)
+ */
+export function resolveCaseStageDurationsSeconds(
+  stages: ReadonlyArray<StageTimerLike> | undefined | null,
+  caseSourceText?: string | null,
+): Array<number | null> {
+  if (!Array.isArray(stages) || stages.length === 0) return [];
+
+  const timings = caseSourceText ? extractSuggestedDurationsByTitle(caseSourceText) : [];
+  const activeIndices: number[] = [];
+  stages.forEach((s, idx) => {
+    const active = s.isActive !== false && s.is_active !== false;
+    const isRecheck = s.settings?.stage_type === "recheck_transition";
+    if (active && !isRecheck) activeIndices.push(idx);
+  });
+  const canUsePositional = timings.length >= 2 && timings.length === activeIndices.length;
+
+  return stages.map((stage, idx) => {
+    const settings = stage.settings && typeof stage.settings === "object" ? stage.settings : undefined;
+    if (settings?.timer_mode === "none") return null;
+    if (settings?.stage_type === "recheck_transition") return null;
+
+    const explicit = resolveExplicitStageDurationSeconds(stage);
+    if (explicit !== null) return explicit;
+
+    const bodyMins =
+      parseLabeledStageDurationMinutesFromBody(stage.description) ??
+      parseLabeledStageDurationMinutesFromBody(stage.stagePrompt ?? stage.stage_prompt);
+    if (bodyMins !== null) return Math.round(bodyMins * 60);
+
+    if (timings.length > 0) {
+      const matched = matchSuggestedMinutesForStage(stage.title ?? "", timings);
+      if (matched !== null) return Math.round(matched * 60);
+
+      if (canUsePositional) {
+        const pos = activeIndices.indexOf(idx);
+        if (pos >= 0 && timings[pos]) {
+          return Math.round(timings[pos].minutes * 60);
+        }
+      }
+    }
+
+    return null;
+  });
 }
 
 export function resolveStageDurationMinutes(stage: StageTimerLike | undefined | null): number | null {
