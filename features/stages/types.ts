@@ -14,6 +14,10 @@ export interface Stage {
   settings?: Record<string, unknown>;
 }
 
+/** Default transition prompt shown on non-recheck stages when transitioning to the next stage. */
+export const DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE =
+  "Please click on the Next Stage button to move to the next stage.";
+
 export function isRecheckTransitionStage(stage?: Stage): boolean {
   return stage?.settings?.stage_type === "recheck_transition";
 }

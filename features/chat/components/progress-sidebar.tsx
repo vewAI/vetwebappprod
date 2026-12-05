@@ -115,7 +115,23 @@ export function ProgressSidebar({
       </div>
 
       <div className="flex-1 overflow-y-auto p-4">
-        <h3 className="mb-3 text-sm font-medium">Case Progress</h3>
+        <div className="mb-3 flex items-baseline justify-between gap-2 pr-3">
+          <h3 className="text-sm font-medium">Case Progress</h3>
+          {stages.some((stage, index) => {
+            const override = stageDurationsSeconds?.[index];
+            return (
+              (typeof override === "number" && override > 0) ||
+              resolveStageDurationMinutes(stage) !== null
+            );
+          }) && (
+            <span
+              data-testid="sidebar-suggested-duration-header"
+              className="text-right text-[11px] font-medium leading-tight text-muted-foreground"
+            >
+              Suggested duration
+            </span>
+          )}
+        </div>
         <div className="space-y-1.5">
           {stages.map((stage, index) => {
             const isCurrent = currentStageIndex === index;

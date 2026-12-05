@@ -12,6 +12,7 @@ import {
   matchSuggestedMinutesForStage,
   parseStageDurationMinutesFromText,
 } from "@/features/stages/utils/stageTimer";
+import { DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE } from "@/features/stages/types";
 
 export type ExtractedStageType =
   | "history"
@@ -268,7 +269,7 @@ export function normalizeExtractedStages(
       transition_message:
         stageType === "recheck_transition"
           ? rawTransition || description || `Time passes before the next clinical assessment.`
-          : null,
+          : rawTransition || DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE,
       is_active: true,
       min_user_turns: 0,
       min_assistant_turns: 0,

@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ClipboardList, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
+import {
+  groupFindingsIntoPanels,
+  type AbnormalFlag,
+} from "../utils/resultPanelGrouping";
 
 export type RevealedFinding = {
   key: string;
@@ -13,6 +17,12 @@ export type RevealedFinding = {
   value: string;
   source: "physical" | "diagnostic";
   revealedAt: number;
+  category?: string;
+  panelId?: string;
+  panelTitle?: string;
+  referenceRange?: string;
+  abnormalFlag?: AbnormalFlag;
+  simulated?: boolean;
 };
 
 type TestResultsPanelProps = {
@@ -23,6 +33,13 @@ type TestResultsPanelProps = {
   onReleaseHeldItem?: (key: string) => void;
   defaultOpen?: boolean;
 };
+
+function abnormalBadgeText(flag: AbnormalFlag | undefined): string | null {
+  if (flag === "high") return "H";
+  if (flag === "low") return "L";
+  if (flag === "abnormal") return "!";
+  return null;
+}
 
 export function TestResultsPanel({
   findings,
@@ -38,6 +55,7 @@ export function TestResultsPanel({
   const prevCountRef = useRef(0);
   const prevNoticeCountRef = useRef(0);
   const glowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idPrefix = useId();
 
   const totalNotices = notRecorded.length + heldForWorkup.length + blockedByStage.length;
 
@@ -72,7 +90,11 @@ export function TestResultsPanel({
     return () => document.removeEventListener("mousedown", handler);
   }, [isOpen]);
 
-  const sorted = [...findings].sort((a, b) => a.revealedAt - b.revealedAt);
+  const sorted = useMemo(
+    () => [...findings].sort((a, b) => a.revealedAt - b.revealedAt),
+    [findings],
+  );
+  const groupedPanels = useMemo(() => groupFindingsIntoPanels(sorted), [sorted]);
 
   return (
     <div className="relative" ref={panelRef}>
@@ -81,7 +103,7 @@ export function TestResultsPanel({
         onClick={() => setIsOpen((prev) => !prev)}
         className={cn(
           "h-10 gap-2 px-3",
-          glow && "ring-2 ring-yellow-400 shadow-[0_0_20px_rgba(250,204,21,0.7)] animate-pulse"
+          glow && "ring-2 ring-yellow-400 shadow-[0_0_20px_rgba(250,204,21,0.7)] animate-pulse",
         )}
         title="Result Panel"
       >
@@ -102,7 +124,7 @@ export function TestResultsPanel({
       </Button>
 
       {isOpen && (
-        <div className="absolute right-0 bottom-10 w-[28rem] max-w-[92vw] rounded-md border bg-popover shadow-md z-20 p-3 animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute right-0 bottom-10 w-[36rem] max-w-[94vw] rounded-lg border bg-popover shadow-lg z-20 p-3 animate-in fade-in zoom-in-95 duration-150">
           <div className="flex items-center justify-between mb-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               Result Panel
@@ -112,6 +134,7 @@ export function TestResultsPanel({
               size="icon"
               className="h-6 w-6 p-0"
               onClick={() => setIsOpen(false)}
+              aria-label="Close Result Panel"
             >
               <X className="h-3 w-3" />
             </Button>
@@ -123,45 +146,119 @@ export function TestResultsPanel({
               exam value.
             </p>
           ) : (
-            <div className="max-h-[55vh] overflow-y-auto space-y-3">
-              {/* Physical findings as cards */}
-              {sorted.filter((f) => f.source === "physical").length > 0 && (
-                <ul className="space-y-2">
-                  {sorted
-                    .filter((f) => f.source === "physical")
-                    .map((f) => (
-                      <li key={f.key} className="rounded-md border px-2 py-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold">{f.label}</span>
-                          <span className="text-[10px] uppercase text-muted-foreground">exam</span>
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5 whitespace-pre-wrap">{f.value}</p>
-                      </li>
-                    ))}
-                </ul>
-              )}
+            <div className="max-h-[62vh] overflow-y-auto space-y-3 pr-0.5">
+              {/* Separated boxes in clinical order: Physical Examination -> Haematology -> Biochemistry -> each test in its own box */}
+              {groupedPanels.map((panel) => {
+                const headingId = `${idPrefix}-panel-${panel.id.replace(/[^a-z0-9_-]/gi, "_")}`;
+                return (
+                  <section
+                    key={panel.id}
+                    data-testid={`result-panel-box-${panel.id}`}
+                    aria-labelledby={headingId}
+                    className="overflow-hidden rounded-md border border-border bg-card shadow-2xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-2.5 py-1.5">
+                      <h3
+                        id={headingId}
+                        className="text-xs font-semibold tracking-tight text-foreground"
+                      >
+                        {panel.title}
+                      </h3>
+                      <div className="flex items-center gap-1.5">
+                        {panel.abnormalCount > 0 && (
+                          <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                            {panel.abnormalCount} abnormal
+                          </span>
+                        )}
+                        <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          {panel.source === "physical" ? "exam" : `${panel.items.length} ${panel.items.length === 1 ? "item" : "items"}`}
+                        </span>
+                      </div>
+                    </div>
 
-              {/* Lab results as a table */}
-              {sorted.filter((f) => f.source === "diagnostic").length > 0 && (
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b text-left">
-                      <th className="py-1 pr-2 font-semibold uppercase tracking-wide text-muted-foreground">Test</th>
-                      <th className="py-1 font-semibold uppercase tracking-wide text-muted-foreground">Result</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sorted
-                      .filter((f) => f.source === "diagnostic")
-                      .map((f) => (
-                        <tr key={f.key} className="border-b border-muted/60">
-                          <td className="py-1 pr-2 font-medium align-top">{f.label}</td>
-                          <td className="py-1 align-top text-muted-foreground">{f.value}</td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              )}
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-labelledby={headingId}
+                      className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <table className="w-full border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-border/80 bg-muted/25 text-left text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 w-[36%]">
+                              Test/Parameter
+                            </th>
+                            <th scope="col" className="sticky top-0 bg-muted/40 px-2 py-1.5 w-[34%]">
+                              Value
+                            </th>
+                            <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 text-right w-[30%]">
+                              Reference Range
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {panel.items.map((f) => {
+                            const isAbnormal =
+                              f.abnormalFlag === "high" ||
+                              f.abnormalFlag === "low" ||
+                              f.abnormalFlag === "abnormal";
+                            const badge = abnormalBadgeText(f.abnormalFlag);
+                            return (
+                              <tr
+                                key={f.key}
+                                data-abnormal={isAbnormal ? "true" : "false"}
+                                className={cn(
+                                  "border-b border-border/50 last:border-b-0",
+                                  isAbnormal && "bg-red-50/75 dark:bg-red-950/30",
+                                )}
+                              >
+                                <th
+                                  scope="row"
+                                  className={cn(
+                                    "px-2.5 py-1.5 text-left align-top font-medium",
+                                    isAbnormal
+                                      ? "font-semibold text-red-700 dark:text-red-400"
+                                      : "text-foreground",
+                                  )}
+                                >
+                                  {f.label}
+                                </th>
+                                <td
+                                  className={cn(
+                                    "px-2 py-1.5 align-top whitespace-pre-wrap tabular-nums",
+                                    isAbnormal
+                                      ? "font-semibold text-red-600 dark:text-red-400"
+                                      : "text-foreground/90",
+                                  )}
+                                >
+                                  <span>{f.value}</span>
+                                  {badge && (
+                                    <span
+                                      aria-label={
+                                        f.abnormalFlag === "high"
+                                          ? "High"
+                                          : f.abnormalFlag === "low"
+                                            ? "Low"
+                                            : "Abnormal"
+                                      }
+                                      className="ml-1 inline-flex items-center rounded bg-red-600/15 px-1 py-0 text-[10px] font-bold text-red-700 dark:bg-red-500/25 dark:text-red-300"
+                                    >
+                                      {badge}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right align-top text-muted-foreground tabular-nums">
+                                  {f.referenceRange ? f.referenceRange : "—"}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                );
+              })}
 
               {/* Invasive/advanced procedures held pending first-opinion baseline steps */}
               {heldForWorkup.length > 0 && (

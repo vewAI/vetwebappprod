@@ -56,6 +56,12 @@ export function filterLivePersonaText(input: string): FilteredLiveResponse {
     text = text.replace(pattern, " ");
   }
 
+  // Strip raw external web URLs (e.g. reference links like https://moredun.org.uk/...)
+  // so personas never recite resource links as clinical output.
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, "$1");
+  text = text.replace(/\s*\(\s*(?:https?:\/\/|www\.)[^)\s]+\s*\)/gi, "");
+  text = text.replace(/(?:https?:\/\/|www\.)\S+/gi, "");
+
   // A common refusal prefix in Live output can leave this fragment behind
   // after the consultation disclaimer is removed.
   text = text.replace(/^\s*someone\s+else\s*,?\s*/i, "");

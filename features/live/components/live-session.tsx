@@ -617,11 +617,38 @@ export function LiveSession({
         }
         if (items.length > 0) {
           setRevealedFindings((prev) => {
-            const known = new Set(prev.map((f) => f.key));
-            const fresh = items
-              .filter((it: RevealedFinding) => it?.key && !known.has(it.key))
-              .map((it: RevealedFinding) => ({ ...it, revealedAt: Date.now() }));
-            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+            const byKey = new Map(prev.map((f, idx) => [f.key, idx]));
+            const next = [...prev];
+            let changed = false;
+            const now = Date.now();
+            for (const it of items) {
+              if (!it?.key) continue;
+              const existingIdx = byKey.get(it.key);
+              if (existingIdx === undefined) {
+                byKey.set(it.key, next.length);
+                next.push({ ...it, revealedAt: now });
+                changed = true;
+              } else {
+                const cur = next[existingIdx];
+                if (
+                  (!cur.referenceRange && it.referenceRange) ||
+                  (!cur.category && it.category) ||
+                  (!cur.panelId && it.panelId) ||
+                  (!cur.abnormalFlag && it.abnormalFlag)
+                ) {
+                  next[existingIdx] = {
+                    ...cur,
+                    referenceRange: cur.referenceRange ?? it.referenceRange,
+                    category: cur.category ?? it.category,
+                    panelId: cur.panelId ?? it.panelId,
+                    panelTitle: cur.panelTitle ?? it.panelTitle,
+                    abnormalFlag: cur.abnormalFlag ?? it.abnormalFlag,
+                  };
+                  changed = true;
+                }
+              }
+            }
+            return changed ? next : prev;
           });
         }
         setHeldForWorkup(rawHeld);

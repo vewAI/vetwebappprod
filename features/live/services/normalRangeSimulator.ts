@@ -22,6 +22,7 @@ export type SimulatedFindingItem = {
   label: string;
   value: string;
   source: "physical" | "diagnostic";
+  referenceRange?: string;
   simulated: true;
 };
 
@@ -423,7 +424,7 @@ function getLabAliases(label: string): Set<string> {
   return new Set(norm ? [norm] : []);
 }
 
-function findMatchingReferenceEntry(
+export function findMatchingReferenceEntry(
   targetLabel: string,
   ranges: Record<string, string> | null | undefined,
   extraCandidates: string[] = [],
@@ -480,7 +481,7 @@ export function simulatePhysicalNormalFinding(params: {
   caseId: string;
   speciesKey?: string | null;
   vitalReferenceRanges?: Record<string, string> | null;
-}): { label: string; value: string } | null {
+}): { label: string; value: string; referenceRange?: string } | null {
   const { caseId, speciesKey, vitalReferenceRanges } = params;
   const rawLabel = (params.requestedLabel ?? "").trim();
   if (rawLabel && NON_SIMULATABLE_DIAGNOSTIC_RE.test(rawLabel)) return null;
@@ -501,6 +502,7 @@ export function simulatePhysicalNormalFinding(params: {
       return {
         label: (canonKey && PHYSICAL_DISPLAY_LABELS[canonKey]) || nurseVital.label,
         value,
+        referenceRange: nurseVital.range,
       };
     }
   }
@@ -524,7 +526,7 @@ export function simulateLabNormalFinding(params: {
   requestedLabel: string;
   caseId: string;
   labReferenceRanges?: Record<string, string> | null;
-}): { label: string; value: string } | null {
+}): { label: string; value: string; referenceRange?: string } | null {
   const { requestedLabel, caseId, labReferenceRanges } = params;
   const clean = requestedLabel.trim();
   if (!clean || NON_SIMULATABLE_DIAGNOSTIC_RE.test(clean)) return null;
@@ -536,7 +538,7 @@ export function simulateLabNormalFinding(params: {
   const value = simulateValueFromReferenceRange(match.range, seed);
   if (!value) return null;
 
-  return { label: match.label, value };
+  return { label: match.label, value, referenceRange: match.range };
 }
 
 function isFindingAlreadyCovered(
@@ -681,11 +683,24 @@ export function resolveUnrecordedWithNormalSimulation(params: {
   const remainingNotRecorded: string[] = [];
   const seenNotRecorded = new Set<string>();
 
-  const pushSimulated = (label: string, value: string, source: "physical" | "diagnostic", canonKey?: string) => {
+  const pushSimulated = (
+    label: string,
+    value: string,
+    source: "physical" | "diagnostic",
+    canonKey?: string,
+    referenceRange?: string,
+  ) => {
     if (isFindingAlreadyCovered(label, source, allItems, canonKey)) return;
     const key = `${source === "physical" ? "phys" : "diag"}:${normalizeKey(label)}`;
     if (allItems.some((it) => it.key === key)) return;
-    const item: SimulatedFindingItem = { key, label, value, source, simulated: true };
+    const item: SimulatedFindingItem = {
+      key,
+      label,
+      value,
+      source,
+      ...(referenceRange ? { referenceRange } : {}),
+      simulated: true,
+    };
     simulatedItems.push(item);
     allItems.push(item);
   };
@@ -722,7 +737,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         vitalReferenceRanges: vitalRanges,
       });
       if (sim) {
-        pushSimulated(sim.label, sim.value, "physical", physCanon ?? undefined);
+        pushSimulated(sim.label, sim.value, "physical", physCanon ?? undefined, sim.referenceRange);
         continue;
       }
     }
@@ -737,7 +752,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         labReferenceRanges: labRanges,
       });
       if (simLab) {
-        pushSimulated(simLab.label, simLab.value, "diagnostic");
+        pushSimulated(simLab.label, simLab.value, "diagnostic", undefined, simLab.referenceRange);
         continue;
       }
     }
@@ -790,7 +805,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         speciesKey: effectiveSpecies,
         vitalReferenceRanges: vitalRanges,
       });
-      if (sim) pushSimulated(sim.label, sim.value, "physical", coreKey);
+      if (sim) pushSimulated(sim.label, sim.value, "physical", coreKey, sim.referenceRange);
     }
   } else if (physAllowed && !isGroupExam && requestedPhysKeys.length > 0) {
     const hasSpecificAuscultation = requestedPhysKeys.some(
@@ -812,7 +827,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         speciesKey: effectiveSpecies,
         vitalReferenceRanges: vitalRanges,
       });
-      if (sim) pushSimulated(sim.label, sim.value, "physical", pk);
+      if (sim) pushSimulated(sim.label, sim.value, "physical", pk, sim.referenceRange);
     }
   }
 
@@ -842,7 +857,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         for (const sl of targets) {
           if (isFindingAlreadyCovered(sl, "diagnostic", allItems)) continue;
           const sim = simulateLabNormalFinding({ requestedLabel: sl, caseId, labReferenceRanges: labRanges });
-          if (sim) pushSimulated(sim.label, sim.value, "diagnostic");
+          if (sim) pushSimulated(sim.label, sim.value, "diagnostic", undefined, sim.referenceRange);
         }
         continue;
       }
@@ -862,7 +877,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         for (const sl of targets) {
           if (isFindingAlreadyCovered(sl, "diagnostic", allItems)) continue;
           const sim = simulateLabNormalFinding({ requestedLabel: sl, caseId, labReferenceRanges: labRanges });
-          if (sim) pushSimulated(sim.label, sim.value, "diagnostic");
+          if (sim) pushSimulated(sim.label, sim.value, "diagnostic", undefined, sim.referenceRange);
         }
         continue;
       }
@@ -879,7 +894,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         for (const sl of targets) {
           if (isFindingAlreadyCovered(sl, "diagnostic", allItems)) continue;
           const sim = simulateLabNormalFinding({ requestedLabel: sl, caseId, labReferenceRanges: labRanges });
-          if (sim) pushSimulated(sim.label, sim.value, "diagnostic");
+          if (sim) pushSimulated(sim.label, sim.value, "diagnostic", undefined, sim.referenceRange);
         }
         continue;
       }
@@ -893,7 +908,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
             caseId,
             labReferenceRanges: labRanges,
           });
-          if (sim) pushSimulated(sim.label, sim.value, "diagnostic");
+          if (sim) pushSimulated(sim.label, sim.value, "diagnostic", undefined, sim.referenceRange);
         }
         continue;
       }
@@ -930,7 +945,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
           caseId,
           labReferenceRanges: labRanges,
         });
-        if (sim) pushSimulated(sim.label, sim.value, "diagnostic");
+        if (sim) pushSimulated(sim.label, sim.value, "diagnostic", undefined, sim.referenceRange);
       }
     }
   }

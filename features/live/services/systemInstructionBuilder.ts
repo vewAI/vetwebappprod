@@ -10,6 +10,44 @@ import {
 } from "@/features/stages/utils/stageDataPermissions";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 import { resolveStageDurationMinutes } from "@/features/stages/utils/stageTimer";
+import { stripUrlsAndCitations } from "../utils/resultPanelGrouping";
+
+function stripExternalLinksAndReferences(text: string): string {
+  if (!text || typeof text !== "string") return "";
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let inRefSection = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const plain = trimmed.replace(/^#+\s*|\*\*/g, "").trim();
+    if (
+      plain.length <= 90 &&
+      /^(?:references?(?:\s*(?:&|and)\s*resources?)?|further\s+reading|recommended\s+reading|reading\s+list|useful\s+links?|external\s+links?|online\s+resources?|resources?|bibliography|web\s+links?)\s*:?$/i.test(
+        plain,
+      )
+    ) {
+      inRefSection = true;
+      continue;
+    }
+    if (inRefSection) {
+      // Exit references section only on a clear new clinical stage/section heading
+      if (/^(?:#+\s*|stage\s+\d+|part\s+\d+|case\s+summary)/i.test(trimmed)) {
+        inRefSection = false;
+      } else {
+        continue;
+      }
+    }
+    if (/(?:https?:\/\/|www\.|doi\.org\/)/i.test(trimmed)) {
+      const cleaned = stripUrlsAndCitations(trimmed);
+      if (cleaned.length >= 6 && !/\bmoredun\b/i.test(cleaned)) {
+        kept.push(cleaned);
+      }
+      continue;
+    }
+    kept.push(rawLine);
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 
 type PersonaRow = {
   displayName?: string;
@@ -209,6 +247,10 @@ export function buildPersonaSystemInstruction(params: {
       stageTitle: stage.title,
       nextStageTitle,
       suggestedStageMinutes,
+      transitionMessage:
+        stage.settings?.stage_type === "recheck_transition"
+          ? undefined
+          : stage.transitionMessage,
     },
   );
   const accentSection = LIVE_BRITISH_ACCENT ? buildAccentSection() : "";
@@ -433,10 +475,11 @@ function buildClinicalDataSection(
   ];
 
   if (caseItem.details) {
-    const safeDetails =
+    const safeDetailsRaw =
       !isTutor && !allowDiagnostics
         ? stripDiagnosticSectionsFromDetails(caseItem.details)
         : caseItem.details;
+    const safeDetails = isTutor ? safeDetailsRaw : stripExternalLinksAndReferences(safeDetailsRaw);
     if (safeDetails) {
       sections.push(`\nCase Details (fallback when specific findings are unavailable):\n${safeDetails}`);
     }
@@ -447,7 +490,12 @@ function buildClinicalDataSection(
   }
 
   if (caseItem.diagnosticFindings && !isPlaceholderCaseFieldValue(caseItem.diagnosticFindings) && allowDiagnostics) {
-    sections.push(`\nDiagnostic/Lab Results:\n${caseItem.diagnosticFindings}`);
+    const safeDiag = isTutor
+      ? caseItem.diagnosticFindings
+      : stripExternalLinksAndReferences(caseItem.diagnosticFindings);
+    if (safeDiag) {
+      sections.push(`\nDiagnostic/Lab Results:\n${safeDiag}`);
+    }
   }
 
   if (sections.length === 1) return "";
@@ -501,6 +549,7 @@ type VetPacingMeta = {
   stageTitle?: string;
   nextStageTitle?: string;
   suggestedStageMinutes?: number | null;
+  transitionMessage?: string;
 };
 
 function getPersonaRules(
@@ -541,10 +590,14 @@ function getVeterinarianRules(
     typeof pacingMeta?.suggestedStageMinutes === "number" && pacingMeta.suggestedStageMinutes > 0
       ? ` The suggested duration for the current stage is ${pacingMeta.suggestedStageMinutes} min.`
       : "";
+  const transitionPromptNote =
+    pacingMeta?.nextStageTitle && pacingMeta?.transitionMessage?.trim()
+      ? ` When inviting the student to move to the next stage, say something like: "${pacingMeta.transitionMessage.trim()}".`
+      : "";
   const pacingRule =
     diff === "hard"
-      ? `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS: Monitor [PACING STATUS] and any [PACING UPDATE] notes.${stageDurationNote} When the suggested stage time is approaching (<= 1 min left) or elapsed, state neutrally that suggested time is up and tell the student to ${nextActionText} whenever they are ready. Do not give clinical hints.`
-      : `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS (CRITICAL): Help the student decide when to progress — never auto-advance or claim the system switches stages automatically.${stageDurationNote} Monitor BOTH the current stage's objectives/instructions AND [PACING STATUS] / [PACING UPDATE] notes. Proactively recommend that the student ${nextActionText} when EITHER: (a) EARLY COMPLETION — the student has already covered the main points and questions for this stage well (even if time remains, so strong students can move faster, e.g. 'You've covered the key points for this stage — go ahead and ${nextActionText} whenever you're ready.'), OR (b) TIME APPROACHING / ELAPSED — suggested stage time is nearly up (<= 1 min left) or reached (e.g. 'We're coming up on the suggested time for this stage, so let's wrap up and ${nextActionText} to stay on track.'). If the student chooses to ask one more follow-up question after you already suggested advancing, answer concisely without nagging or repeating the prompt on every single turn.`;
+      ? `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS: Monitor [PACING STATUS] and any [PACING UPDATE] notes.${stageDurationNote} When the suggested stage time is approaching (<= 1 min left) or elapsed, state neutrally that suggested time is up and tell the student to ${nextActionText} whenever they are ready.${transitionPromptNote} Do not give clinical hints.`
+      : `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS (CRITICAL): Help the student decide when to progress — never auto-advance or claim the system switches stages automatically.${stageDurationNote} Monitor BOTH the current stage's objectives/instructions AND [PACING STATUS] / [PACING UPDATE] notes. Proactively recommend that the student ${nextActionText} when EITHER: (a) EARLY COMPLETION — the student has already covered the main points and questions for this stage well (even if time remains, so strong students can move faster, e.g. 'You've covered the key points for this stage — go ahead and ${nextActionText} whenever you're ready.'), OR (b) TIME APPROACHING / ELAPSED — suggested stage time is nearly up (<= 1 min left) or reached (e.g. 'We're coming up on the suggested time for this stage, so let's wrap up and ${nextActionText} to stay on track.').${transitionPromptNote} If the student chooses to ask one more follow-up question after you already suggested advancing, answer concisely without nagging or repeating the prompt on every single turn.`;
 
   const stageOpeningRule =
     diff === "hard"

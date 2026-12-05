@@ -14,6 +14,7 @@ import {
   resolveStageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
 import { resolveStageDurationMinutes } from "@/features/stages/utils/stageTimer";
+import { DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE } from "@/features/stages/types";
 import { Check, Clock, Loader2, AlertCircle, Plus, ArrowUp, ArrowDown, Trash2, Sparkles, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
@@ -201,6 +202,12 @@ function isStageTypeId(value: unknown): value is StageTypeId {
 }
 
 function normalizeStage(input: Record<string, unknown>): EditableStage {
+  const settings =
+    typeof input.settings === "object" && input.settings
+      ? (input.settings as Record<string, unknown>)
+      : {};
+  const isRecheck = settings.stage_type === "recheck_transition";
+  const rawTransition = String(input.transition_message ?? "");
   return {
     id: input.id != null ? String(input.id) : undefined,
     title: String(input.title ?? ""),
@@ -210,11 +217,14 @@ function normalizeStage(input: Record<string, unknown>): EditableStage {
     role_info_key: String(input.role_info_key ?? ""),
     feedback_prompt_key: String(input.feedback_prompt_key ?? ""),
     stage_prompt: String(input.stage_prompt ?? ""),
-    transition_message: String(input.transition_message ?? ""),
+    transition_message:
+      !isRecheck && !rawTransition.trim()
+        ? DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE
+        : rawTransition,
     is_active: input.is_active !== false,
     min_user_turns: Number(input.min_user_turns ?? 0),
     min_assistant_turns: Number(input.min_assistant_turns ?? 0),
-    settings: typeof input.settings === "object" && input.settings ? (input.settings as Record<string, unknown>) : {},
+    settings,
   };
 }
 
@@ -227,7 +237,7 @@ function createBlankStage(): EditableStage {
     role_info_key: "",
     feedback_prompt_key: "",
     stage_prompt: "",
-    transition_message: "",
+    transition_message: DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE,
     is_active: true,
     min_user_turns: 0,
     min_assistant_turns: 0,
@@ -652,7 +662,7 @@ export default function CaseStageManagerPage() {
       role_info_key: "getPhysicalExamPrompt",
       feedback_prompt_key: "getPhysicalExamFeedbackPrompt",
       stage_prompt: "",
-      transition_message: "",
+      transition_message: DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE,
       is_active: true,
       min_user_turns: 0,
       min_assistant_turns: 0,
@@ -1371,10 +1381,14 @@ export default function CaseStageManagerPage() {
                 <div className="mb-1 font-medium">Message shown when transitioning to the next stage (optional)</div>
                 <textarea
                   rows={2}
+                  placeholder={DEFAULT_NEXT_STAGE_TRANSITION_MESSAGE}
                   className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   value={stage.transition_message}
                   onChange={(e) => updateStage(index, { transition_message: e.target.value })}
                 />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Pre-filled by default so the tutor reminds students to click the Next Stage button when moving on; edit or clear freely.
+                </p>
               </label>
               </>}
 

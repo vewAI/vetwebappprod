@@ -1,0 +1,641 @@
+/**
+ * Pure helpers for Result Panel presentation:
+ * - Stripping external URLs / resource links (e.g. Moredun references) from clinical values
+ * - Splitting inline reference ranges (e.g. "14.2 × 10^9/L (ref: 5.5–12.5)")
+ * - Evaluating abnormal flags (high / low / abnormal / normal) with unit-family safety
+ * - Grouping revealed findings into ordered, separate boxes:
+ *     Physical Examination -> Haematology -> Biochemistry -> Coagulation -> Blood Gas ->
+ *     Urinalysis -> FWEC -> Baermann -> Tracheal Wash -> BAL -> other fluid/imaging tests ->
+ *     each standalone test in its own box.
+ */
+
+export type AbnormalFlag = "high" | "low" | "abnormal" | "normal";
+
+export type PanelFindingInput = {
+  key: string;
+  label: string;
+  value: string;
+  source: "physical" | "diagnostic";
+  category?: string;
+  panelId?: string;
+  panelTitle?: string;
+  referenceRange?: string;
+  abnormalFlag?: AbnormalFlag;
+  simulated?: boolean;
+  revealedAt?: number;
+};
+
+export type GroupedResultPanel<T extends PanelFindingInput = PanelFindingInput> = {
+  id: string;
+  title: string;
+  order: number;
+  source: "physical" | "diagnostic";
+  items: T[];
+  abnormalCount: number;
+};
+
+const URL_TOKEN_RE = /(?:https?:\/\/|www\.|doi\.org\/|doi:\s*10\.\d{4,9}\/)\S*/gi;
+const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi;
+const DOMAIN_ONLY_RE = /\b[a-z0-9-]+\.(?:org\.uk|gov\.uk|ac\.uk|co\.uk|com|org|edu|net)\/\S+/i;
+
+const RESOURCE_LABEL_RE =
+  /^(?:references?|further\s+reading|recommended\s+reading|reading\s+list|resources?|online\s+resources?|useful\s+links?|external\s+links?|web\s+links?|links?|bibliography|citations?|sources?|websites?|see\s+also|adapted\s+from|moredun(?:\s+foundation|\s+research)?|scops|cowel|beva\s+guidelines?|aaep\s+guidelines?)\b/i;
+
+/**
+ * Strips inline URLs, markdown web links, and trailing citation parentheticals
+ * (e.g. "(see Moredun: https://...)") while keeping the actual clinical result.
+ */
+export function stripUrlsAndCitations(raw: string): string {
+  if (!raw || typeof raw !== "string") return "";
+  let text = raw;
+  // Remove parenthetical citation clauses that carry a URL or "see Moredun / adapted from"
+  text = text.replace(
+    /\s*\((?:[^)]*(?:https?:\/\/|www\.|doi\.org|moredun\.org)[^)]*)\)/gi,
+    "",
+  );
+  // Remove markdown links pointing to external websites
+  text = text.replace(MARKDOWN_LINK_RE, (_m, label: string) => {
+    if (RESOURCE_LABEL_RE.test(label.trim()) || /\b(?:here|link|guide|website|read\s+more|click)\b/i.test(label)) {
+      return "";
+    }
+    return "";
+  });
+  // Remove trailing "See: https://..." or "Moredun: https://..." clauses
+  text = text.replace(
+    /(?:^|[.;—–-]\s*)(?:see(?:\s+also)?|source|reference|link|more\s+info(?:rmation)?|further\s+reading|moredun[^:;.\n]{0,40})\s*[:\-–—]?\s*(?:https?:\/\/|www\.)\S+.*$/gim,
+    "",
+  );
+  text = text.replace(URL_TOKEN_RE, "");
+  text = text.replace(DOMAIN_ONLY_RE, "");
+  return text
+    .replace(/\(\s*\)/g, "")
+    .replace(/\[\s*\]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s,;:\-–—]+|[\s,;:\-–—]+$/g, "")
+    .trim();
+}
+
+/**
+ * Returns true if a candidate finding entry is actually a web URL, MIME header,
+ * or bibliography/resource link rather than a patient clinical measurement.
+ */
+export function isResourceOrUrlEntry(label: string, value: string): boolean {
+  const lbl = String(label || "").trim();
+  const val = String(value || "").trim();
+  const combined = `${lbl} ${val}`;
+
+  if (/\b(?:https?:\/\/|www\.|doi\.org\/|application\/\w+|text\/\w+)/i.test(combined)) {
+    return true;
+  }
+  if (DOMAIN_ONLY_RE.test(combined)) {
+    return true;
+  }
+  if (RESOURCE_LABEL_RE.test(lbl)) {
+    return true;
+  }
+  if (/\bmoredun\b/i.test(combined) && !/\b\d+\s*(?:epg|eggs?\s*(?:per|\/)\s*g)/i.test(combined)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Splits an inline reference range embedded at the end of a measured value, e.g.:
+ *   "14.2 × 10⁹/L (ref: 5.5–12.5 × 10⁹/L)" -> { value: "14.2 × 10⁹/L", referenceRange: "5.5–12.5 × 10⁹/L" }
+ *   "68 g/L [57–79 g/L]"                   -> { value: "68 g/L", referenceRange: "57–79 g/L" }
+ *   "2.4 mmol/L (0.5–1.5 mmol/L)"          -> { value: "2.4 mmol/L", referenceRange: "0.5–1.5 mmol/L" }
+ */
+export function splitInlineReferenceRange(rawValue: string): {
+  value: string;
+  referenceRange?: string;
+} {
+  const trimmed = String(rawValue || "").trim();
+  if (!trimmed) return { value: "" };
+
+  // 1. Explicitly labeled parenthetical/bracketed ref range anywhere near end
+  const labeledMatch = trimmed.match(
+    /^(.*?)\s*[(\[]\s*(?:ref(?:erence)?(?:\s+range|\s+interval)?|r\.?i\.?|normal(?:\s+range)?|rr)\s*[:=]?\s*([^)\]]+?)\s*[)\]]\s*([↑↓HL*()\[\]\s]*)$/i,
+  );
+  if (labeledMatch && labeledMatch[1].trim().length > 0 && /\d/.test(labeledMatch[2])) {
+    const tailFlag = labeledMatch[3]?.trim();
+    const cleanedVal = `${labeledMatch[1].trim()}${tailFlag ? ` ${tailFlag}` : ""}`.trim();
+    const cleanedRef = labeledMatch[2]
+      .replace(/[,;]\s*(?:high|low|elevated|decreased|normal|wnl|abnormal)\s*$/i, "")
+      .trim();
+    if (cleanedRef) {
+      return { value: cleanedVal, referenceRange: cleanedRef };
+    }
+  }
+
+  // 2. Trailing semicolon/comma-separated labeled ref: "14.2 × 10^9/L; ref: 5.5–12.5"
+  const semiMatch = trimmed.match(
+    /^(.+?)[;,]\s*(?:ref(?:erence)?(?:\s+range|\s+interval)?|r\.?i\.?|normal(?:\s+range)?)\s*[:=]\s*([^;,]+)$/i,
+  );
+  if (semiMatch && /\d/.test(semiMatch[2])) {
+    return {
+      value: semiMatch[1].trim(),
+      referenceRange: semiMatch[2].trim(),
+    };
+  }
+
+  // 3. Unlabeled trailing bracketed numeric range when value starts with a single number
+  const bareBracketMatch = trimmed.match(
+    /^(-?\d+(?:[.,]\d+)?(?:\s*(?:[×x*]\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+))?\s*[^(\[\d][^(\[]*?)?)\s*[(\[]\s*((?:[<>≤≥]\s*)?-?\d+(?:\.\d+)?(?:\s*(?:[–—-]|to)\s*[+-]?\d+(?:\.\d+)?)?[^)\]]*)\s*[)\]]\s*([↑↓]*)$/i,
+  );
+  if (bareBracketMatch) {
+    const inside = bareBracketMatch[2].trim();
+    const looksLikeRange = /(?:[–—-]|\bto\b|^[<>≤≥])/i.test(inside) && !/\b(?:foal|year|month|day|hour|adult\s+only)\b/i.test(inside);
+    if (looksLikeRange) {
+      const tail = bareBracketMatch[3]?.trim();
+      return {
+        value: `${bareBracketMatch[1].trim()}${tail ? ` ${tail}` : ""}`.trim(),
+        referenceRange: inside,
+      };
+    }
+  }
+
+  return { value: trimmed };
+}
+
+function normalizeSuperscripts(s: string): string {
+  const map: Record<string, string> = {
+    "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+    "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+  };
+  return s.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, (c) => map[c] ?? c);
+}
+
+type UnitFamily =
+  | "g_l"
+  | "g_dl"
+  | "mmol_l"
+  | "mg_dl"
+  | "umol_l"
+  | "u_l"
+  | "pct"
+  | "l_l"
+  | "fl"
+  | "pg"
+  | "e9_l"
+  | "e12_l"
+  | "e3_ul"
+  | "e6_ul"
+  | "cells_ul"
+  | "epg"
+  | "sec"
+  | "c"
+  | "f"
+  | "bpm"
+  | "mmhg"
+  | "meq_l";
+
+function detectUnitFamily(text: string): UnitFamily | null {
+  const norm = normalizeSuperscripts(String(text || "")).toLowerCase().replace(/µ|μ/g, "u");
+  if (/\bg\s*\/\s*dl\b/i.test(norm)) return "g_dl";
+  if (/\b(?:g|gm)\s*\/\s*l\b/i.test(norm) && !/\b(?:m|u)g\s*\/\s*l\b/i.test(norm)) return "g_l";
+  if (/\bmmol\s*\/\s*l\b/i.test(norm)) return "mmol_l";
+  if (/\bmeq\s*\/\s*l\b/i.test(norm)) return "meq_l";
+  if (/\bmg\s*\/\s*dl\b/i.test(norm)) return "mg_dl";
+  if (/\bumol\s*\/\s*l\b/i.test(norm)) return "umol_l";
+  if (/\b(?:iu|u)\s*\/\s*l\b/i.test(norm)) return "u_l";
+  if (/\b10\s*\^?\s*12\s*\/\s*l\b/i.test(norm)) return "e12_l";
+  if (/\b10\s*\^?\s*9\s*\/\s*l\b/i.test(norm)) return "e9_l";
+  if (/\b10\s*\^?\s*6\s*\/\s*ul\b/i.test(norm)) return "e6_ul";
+  if (/\b10\s*\^?\s*3\s*\/\s*ul\b/i.test(norm)) return "e3_ul";
+  if (/\/\s*ul\b|\bcells\s*\/\s*ul\b/i.test(norm)) return "cells_ul";
+  if (/%|\bpercent\b/i.test(norm)) return "pct";
+  if (/\bl\s*\/\s*l\b/i.test(norm)) return "l_l";
+  if (/\bfl\b/i.test(norm)) return "fl";
+  if (/\bpg\b/i.test(norm)) return "pg";
+  if (/\bepg\b|\beggs?\s*(?:per|\/)\s*g/i.test(norm)) return "epg";
+  if (/\bsec(?:ond)?s?\b/i.test(norm)) return "sec";
+  if (/°\s*c\b|\bdeg\s*c\b/i.test(norm)) return "c";
+  if (/°\s*f\b|\bdeg\s*f\b/i.test(norm)) return "f";
+  if (/\bmm\s*hg\b/i.test(norm)) return "mmhg";
+  if (/\bbpm\b|\bbreaths\s*\/\s*min\b|\bbeats\s*\/\s*min\b/i.test(norm)) return "bpm";
+  return null;
+}
+
+function areUnitsCompatible(valUnit: UnitFamily | null, refUnit: UnitFamily | null): boolean {
+  if (!valUnit || !refUnit) return true;
+  if (valUnit === refUnit) return true;
+  // Numerically equivalent clinical units
+  const equivPairs = new Set([
+    "mmol_l:meq_l",
+    "meq_l:mmol_l",
+    "e9_l:e3_ul",
+    "e3_ul:e9_l",
+    "e12_l:e6_ul",
+    "e6_ul:e12_l",
+  ]);
+  return equivPairs.has(`${valUnit}:${refUnit}`);
+}
+
+function extractLeadingNumber(text: string): number | null {
+  const cleaned = normalizeSuperscripts(String(text || ""))
+    .replace(/(\d),(\d{3})(?!\d)/g, "$1$2")
+    .trim();
+  // Do not treat an authored range string like "8–16 breaths/min" as a single measured point
+  if (/^[+-]?\d+(?:\.\d+)?\s*[–—-]\s*[+-]?\d+(?:\.\d+)?/.test(cleaned)) {
+    return null;
+  }
+  const m = cleaned.match(/^(?:[<>≤≥~≈]\s*)?([+-]?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Evaluates whether a finding value is high, low, qualitatively abnormal, or normal
+ * against its explicit markers and/or reference range.
+ */
+export function evaluateAbnormalFlag(
+  rawValue: string,
+  rawReferenceRange?: string,
+  simulated?: boolean,
+): AbnormalFlag {
+  if (simulated) return "normal";
+  const val = String(rawValue || "").trim();
+  if (!val) return "normal";
+
+  // 1. Explicit authored high/low indicators
+  if (
+    /[↑⬆]|\(\s*H\s*\)|\[\s*H\s*\]|\bHIGH\b|\b(?:markedly|mildly|moderately|severely|slightly)?\s*(?:elevated|increased|above\s+(?:normal|ref(?:erence)?))\b/i.test(
+      val,
+    ) &&
+    !/\b(?:not|no|without)\s+(?:elevated|increased|high)\b/i.test(val)
+  ) {
+    return "high";
+  }
+  if (
+    /[↓⬇]|\(\s*L\s*\)|\[\s*L\s*\]|\bLOW\b|\b(?:markedly|mildly|moderately|severely|slightly)?\s*(?:decreased|reduced|below\s+(?:normal|ref(?:erence)?))\b/i.test(
+      val,
+    ) &&
+    !/\b(?:not|no|without)\s+(?:decreased|reduced|low)\b/i.test(val)
+  ) {
+    return "low";
+  }
+
+  // 2. Numeric comparison against reference range (guarded by unit compatibility)
+  const ref = String(rawReferenceRange || "").trim();
+  if (ref) {
+    // Strip trailing alternate comma/paren clauses like "(75–140 mg/dL)" or ", 60–80 (foal)"
+    const primaryRef = normalizeSuperscripts(ref)
+      .replace(/(\d),(\d{3})(?!\d)/g, "$1$2")
+      .replace(/,\s*[^,]*\b(?:foal|puppy|kitten|calf|neonat\w*|ionized)\b.*$/i, "")
+      .replace(/\s*\([^)]*\)\s*$/g, "")
+      .trim();
+
+    const valNum = extractLeadingNumber(val);
+    const valUnit = detectUnitFamily(val);
+    const refUnit = detectUnitFamily(primaryRef);
+
+    if (valNum !== null && areUnitsCompatible(valUnit, refUnit)) {
+      const bounded = primaryRef.match(
+        /^([+-]?\d+(?:\.\d+)?)\s*(?:[–—-]|\bto\b)\s*([+-]?\d+(?:\.\d+)?)/i,
+      );
+      if (bounded) {
+        const lo = Number(bounded[1]);
+        const hi = Number(bounded[2]);
+        if (Number.isFinite(lo) && Number.isFinite(hi) && hi >= lo) {
+          if (valNum < lo) return "low";
+          if (valNum > hi) return "high";
+          return "normal";
+        }
+      }
+
+      const upper = primaryRef.match(/^([<≤])\s*([+-]?\d+(?:\.\d+)?)/);
+      if (upper) {
+        const hi = Number(upper[2]);
+        if (Number.isFinite(hi)) {
+          // Handle measured strings written as "< 50 epg" against "< 200 epg"
+          if (/^[<≤]/.test(val) && valNum <= hi) return "normal";
+          if (upper[1] === "<" ? valNum >= hi && valNum > 0 : valNum > hi) return "high";
+          return "normal";
+        }
+      }
+
+      const lower = primaryRef.match(/^([>≥])\s*([+-]?\d+(?:\.\d+)?)/);
+      if (lower) {
+        const lo = Number(lower[2]);
+        if (Number.isFinite(lo)) {
+          if (/^[>≥]/.test(val) && valNum >= lo) return "normal";
+          if (lower[1] === ">" ? valNum <= lo : valNum < lo) return "low";
+          return "normal";
+        }
+      }
+    }
+  }
+
+  // 3. Explicit normal strings
+  if (
+    /^(?:within\s+normal\s+limits|wnl|normal|unremarkable|negative|none\s+(?:seen|detected|observed)|not\s+detected|no\s+abnormalities|0\s*epg)\b/i.test(
+      val,
+    )
+  ) {
+    return "normal";
+  }
+
+  // 4. Qualitative positive / pathology flags (excluding negated phrasing)
+  const qualitativeAbn = val.match(
+    /\b(positive|larvae\s+(?:present|detected|seen|recovered|isolated)|dictyocaulus\s+(?:arnfieldi\s+)?larvae|eosinophilia|neutrophilia|leukocytosis|leucocytosis|leukopenia|leucopenia|lymphopenia|anaemia|anemia|thrombocytopenia|azotaemia|azotemia|hyperbilirubinaemia|hypoalbuminaemia|hyperglobulinaemia|hyperfibrinogenaemia|abnormal)\b/i,
+  );
+  if (qualitativeAbn && qualitativeAbn.index !== undefined) {
+    const prefix = val.slice(Math.max(0, qualitativeAbn.index - 22), qualitativeAbn.index);
+    if (!/\b(?:no|not|negative\s+for|without|absent|none|nil|zero)\s+$/i.test(prefix)) {
+      return "abnormal";
+    }
+  }
+
+  return "normal";
+}
+
+function normToken(s: string): string {
+  return String(s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ae/g, "e")
+    .replace(/oe/g, "e")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+const HAEMATOLOGY_ANALYTE_RE =
+  /^(?:rbc|red\s+blood\s+cells?(?:\s+count)?|erythrocytes?|pcv|hct|hematocrit|packed\s+cell\s+volume|hb|hgb|hemoglobin|mcv|mch|mchc|rdw|reticulocytes?|wbc|white\s+blood\s+cells?(?:\s+count)?|white\s+cell\s+count|leukocytes?|leucocytes?|neutrophils?|segmented\s+neutrophils?|segs?|band\s+neutrophils?|bands?|lymphocytes?|monocytes?|eosinophils?|basophils?|platelets?|plt|thrombocytes?|mpv|fibrinogen|blood\s+smear|cbc|hematology|complete\s+blood\s+count|hemogram|differential)\b/i;
+
+const BIOCHEMISTRY_ANALYTE_RE =
+  /^(?:glucose|blood\s+glucose|urea|bun|urea\s+bun|blood\s+urea\s+nitrogen|creatinine|creatine|sdma|total\s+protein|total\s+plasma\s+protein|total\s+serum\s+protein|serum\s+total\s+protein|tp|tpp|albumin|alb|globulin|glob|a\s*g\s*ratio|albumin\s+globulin\s+ratio|ast|aspartate\s+aminotransferase|alp|alkp|alkaline\s+phosphatase|ggt|gamma\s+glutamyl|gldh|glutamate\s+dehydrogenase|alt|alanine\s+aminotransferase|sdh|sorbitol\s+dehydrogenase|ldh|lactate\s+dehydrogenase|ck|cpk|creatine\s+kinase|creatine\s+phosphokinase|bilirubin|total\s+bilirubin|direct\s+bilirubin|indirect\s+bilirubin|conjugated\s+bilirubin|unconjugated\s+bilirubin|bile\s+acids?|calcium|ionized\s+calcium|ca|phosphorus|phosphate|phos|magnesium|mg|sodium|na|potassium|k|chloride|cl|cholesterol|triglycerides?|lactate|blood\s+lactate|saa|serum\s+amyloid\s+a|amyloid\s+a|troponin|troponin\s+i|ctni|nefa|non\s+esterified|bhb|beta\s+hydroxybutyrate|amylase|lipase|iron|serum\s+iron|biochemistry|serum\s+biochemistry|chemistry|serum\s+chemistry|liver\s+enzymes?|renal\s+panel|electrolytes?)\b/i;
+
+const COAGULATION_ANALYTE_RE =
+  /^(?:pt|prothrombin\s+time|aptt|ptt|partial\s+thromboplastin|activated\s+partial|act|activated\s+clotting|inr|d\s*dimers?|fdp|factor\s+[ivx]+|antithrombin|coagulation)\b/i;
+
+const BLOOD_GAS_ANALYTE_RE =
+  /^(?:blood\s+ph|arterial\s+ph|venous\s+ph|ph|pao2|pvo2|po2|paco2|pvco2|pco2|base\s+excess|be|hco3|bicarbonate|anion\s+gap|tco2|sao2|spo2|blood\s+gas|abg|vbg|arterial\s+blood\s+gas|venous\s+blood\s+gas)\b/i;
+
+const URINALYSIS_ANALYTE_RE =
+  /^(?:usg|urine\s+specific\s+gravity|specific\s+gravity|urine\s+ph|urinalysis|urine\s+\w+|fractional\s+excretion|creatinine\s+clearance|urine\s+sediment|ketonuria|proteinuria|glucosuria|upc)\b/i;
+
+export function classifyFindingPanel(item: {
+  label: string;
+  source: "physical" | "diagnostic";
+  category?: string;
+  panelId?: string;
+  panelTitle?: string;
+}): { id: string; title: string; order: number } {
+  if (item.source === "physical") {
+    return { id: "physical", title: "Physical Examination", order: 0 };
+  }
+
+  const catNorm = normToken(item.category ?? "");
+  const lblNorm = normToken(item.label);
+  const both = `${catNorm} ${lblNorm}`.trim();
+
+  // 1. Specific dedicated tests/modalities ALWAYS get their own box (checked BEFORE blood panels
+  //    so e.g. "Tracheal wash: Eosinophils 28%" never mixes into Haematology!).
+  if (/\b(?:fwec|fec|fecal\s+(?:worm\s+|warm\s+(?:up\s+)?)?egg|worm\s+egg\s+count|mcmaster|strongyle\s+egg|fecal\s+(?:flotation|parasitology|count|sample|analysis))\b/.test(both)) {
+    return { id: "fwec", title: "Faecal Worm Egg Count (FWEC)", order: 6 };
+  }
+  if (/\b(?:ba?ermann|bearmann?|lungworm\s+larv|dictyocaulus\s+larv|fecal\s+larv)\b/.test(both)) {
+    return { id: "baermann", title: "Baermann Test", order: 7 };
+  }
+  if (/\b(?:tracheal\s+(?:wash|aspirate)|trach\s+wash|tta|transtracheal)\b/.test(both)) {
+    return { id: "tracheal_wash", title: "Tracheal Wash", order: 8 };
+  }
+  if (/\b(?:bronchoalveolar\s+lavage|bal|balf)\b/.test(both)) {
+    return { id: "bal", title: "Bronchoalveolar Lavage (BAL)", order: 9 };
+  }
+  if (/\b(?:peritoneal\s+fluid|abdominocentesis|peritoneal)\b/.test(both)) {
+    return { id: "peritoneal_fluid", title: "Peritoneal Fluid", order: 10 };
+  }
+  if (/\b(?:pleural\s+fluid|thoracocentesis|pleural)\b/.test(both)) {
+    return { id: "pleural_fluid", title: "Pleural Fluid", order: 11 };
+  }
+  if (/\b(?:synovial\s+fluid|arthrocentesis|joint\s+fluid)\b/.test(both)) {
+    return { id: "synovial_fluid", title: "Synovial Fluid", order: 12 };
+  }
+  if (/\b(?:cerebrospinal\s+fluid|csf)\b/.test(both)) {
+    return { id: "csf", title: "Cerebrospinal Fluid (CSF)", order: 13 };
+  }
+  if (/\b(?:urinalysis|urine)\b/.test(catNorm) || URINALYSIS_ANALYTE_RE.test(lblNorm)) {
+    return { id: "urinalysis", title: "Urinalysis", order: 5 };
+  }
+  if (/\b(?:endoscop\w*|bronchoscop\w*|tracheoscop\w*|gastroscop\w*|rhinoscop\w*)\b/.test(both)) {
+    return { id: "endoscopy", title: "Endoscopy", order: 14 };
+  }
+  if (/\b(?:radiograph\w*|x\s*ray\w*)\b/.test(both)) {
+    return { id: "radiography", title: "Radiography", order: 15 };
+  }
+  if (/\b(?:ultrasound\w*|echocardiogra\w*|sonogra\w*)\b/.test(both)) {
+    return { id: "ultrasound", title: "Ultrasound", order: 16 };
+  }
+  if (/\b(?:ecg|ekg|electrocardiogra\w*)\b/.test(both)) {
+    return { id: "ecg", title: "ECG", order: 17 };
+  }
+  if (/\b(?:culture|sensitivity|antibiogram|microbiolog\w*|bacteriolog\w*)\b/.test(both)) {
+    return { id: "microbiology", title: "Microbiology / Culture", order: 18 };
+  }
+  if (/\b(?:pcr|serolog\w*|elisa|coggins)\b/.test(both)) {
+    return { id: "pcr_serology", title: "PCR / Serology", order: 19 };
+  }
+  if (/\b(?:biops\w*|histopath\w*)\b/.test(both)) {
+    return { id: "biopsy", title: "Biopsy / Histopathology", order: 20 };
+  }
+
+  // 2. Explicit blood panel category headers
+  if (catNorm) {
+    if (/\b(?:hematolog\w*|cbc|complete\s+blood\s+count|hemogram)\b/.test(catNorm)) {
+      return { id: "haematology", title: "Haematology", order: 1 };
+    }
+    if (/\b(?:biochem\w*|serum\s+chem\w*|chemistry|metabolic\s+panel|liver|renal|electrolytes?)\b/.test(catNorm)) {
+      return { id: "biochemistry", title: "Biochemistry", order: 2 };
+    }
+    if (/\b(?:coag\w*|clotting|hemostas\w*)\b/.test(catNorm)) {
+      return { id: "coagulation", title: "Coagulation", order: 3 };
+    }
+    if (/\b(?:blood\s+gas|abg|vbg|acid\s+base)\b/.test(catNorm)) {
+      return { id: "blood_gas", title: "Blood Gas", order: 4 };
+    }
+  }
+
+  // 3. Standard analyte family classification (Haematology BEFORE Biochemistry!)
+  if (HAEMATOLOGY_ANALYTE_RE.test(lblNorm)) {
+    return { id: "haematology", title: "Haematology", order: 1 };
+  }
+  if (BIOCHEMISTRY_ANALYTE_RE.test(lblNorm)) {
+    return { id: "biochemistry", title: "Biochemistry", order: 2 };
+  }
+  if (COAGULATION_ANALYTE_RE.test(lblNorm)) {
+    return { id: "coagulation", title: "Coagulation", order: 3 };
+  }
+  if (BLOOD_GAS_ANALYTE_RE.test(lblNorm)) {
+    return { id: "blood_gas", title: "Blood Gas", order: 4 };
+  }
+
+  // 4. Explicit non-generic custom category if present
+  if (
+    catNorm &&
+    !/^(?:initial\s+investigations?|investigations?|diagnostics?|diagnostic\s+results?|laboratory|lab\s+results?|blood\s*work|blood\s+results?|results?|other|general)$/.test(
+      catNorm,
+    )
+  ) {
+    const cleanTitle = (item.category ?? "").trim();
+    return {
+      id: `cat:${catNorm}`,
+      title: cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1),
+      order: 21,
+    };
+  }
+
+  // 5. Every other standalone test gets its own dedicated box
+  return {
+    id: `test:${lblNorm || "other"}`,
+    title: item.label.trim() || "Diagnostic Test",
+    order: 22,
+  };
+}
+
+const HAEMATOLOGY_ROW_ORDER: RegExp[] = [
+  /^(?:rbc|red\s+blood\s+cell)/,
+  /^(?:pcv|hct|hematocrit|packed\s+cell)/,
+  /^(?:hb|hgb|hemoglobin)/,
+  /^mcv\b/,
+  /^mch\b/,
+  /^mchc\b/,
+  /^rdw\b/,
+  /^reticulocyte/,
+  /^(?:wbc|white\s+blood\s+cell|white\s+cell|leukocyte|leucocyte)/,
+  /^(?:segmented\s+)?neutrophil/,
+  /^band\s+neutrophil/,
+  /^lymphocyte/,
+  /^monocyte/,
+  /^eosinophil/,
+  /^basophil/,
+  /^(?:platelet|plt|thrombocyte)/,
+  /^fibrinogen/,
+];
+
+const BIOCHEMISTRY_ROW_ORDER: RegExp[] = [
+  /^(?:total\s+(?:plasma\s+|serum\s+)?protein|tp|tpp)\b/,
+  /^albumin\b/,
+  /^globulin\b/,
+  /^a\s*g\s*ratio\b/,
+  /^(?:blood\s+)?glucose\b/,
+  /^(?:urea|bun)\b/,
+  /^creatinine?\b/,
+  /^sdma\b/,
+  /^(?:ast|aspartate)/,
+  /^(?:ggt|gamma\s+glutamyl)/,
+  /^(?:gldh|glutamate\s+dehydrogenase)/,
+  /^(?:alp|alkp|alkaline\s+phosphatase)/,
+  /^(?:alt|alanine)/,
+  /^(?:sdh|sorbitol)/,
+  /^(?:ldh|lactate\s+dehydrogenase)/,
+  /^(?:ck|cpk|creatine\s+kinase)/,
+  /^(?:total\s+)?bilirubin\b/,
+  /^direct\s+bilirubin\b/,
+  /^indirect\s+bilirubin\b/,
+  /^bile\s+acid/,
+  /^(?:ionized\s+)?calcium\b/,
+  /^(?:phosphorus|phosphate)\b/,
+  /^magnesium\b/,
+  /^(?:sodium|na)\b/,
+  /^(?:potassium|k)\b/,
+  /^(?:chloride|cl)\b/,
+  /^cholesterol\b/,
+  /^triglyceride/,
+  /^(?:blood\s+)?lactate\b/,
+  /^(?:saa|serum\s+amyloid)/,
+  /^troponin/,
+];
+
+function rowOrderIndex(panelId: string, label: string): number {
+  const norm = normToken(label);
+  const patterns =
+    panelId === "haematology"
+      ? HAEMATOLOGY_ROW_ORDER
+      : panelId === "biochemistry"
+        ? BIOCHEMISTRY_ROW_ORDER
+        : null;
+  if (!patterns) return Number.MAX_SAFE_INTEGER;
+  const idx = patterns.findIndex((re) => re.test(norm));
+  return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
+}
+
+/**
+ * Normalizes a finding's value/referenceRange/abnormalFlag and assigns it to its panel box.
+ * Preserves Haematology before Biochemistry, and places each distinct test in its own box.
+ */
+export function groupFindingsIntoPanels<T extends PanelFindingInput>(
+  findings: ReadonlyArray<T>,
+): GroupedResultPanel<T>[] {
+  const map = new Map<string, GroupedResultPanel<T>>();
+
+  findings.forEach((raw, originalIndex) => {
+    const split =
+      raw.referenceRange && raw.referenceRange.trim().length > 0
+        ? { value: raw.value, referenceRange: raw.referenceRange.trim() }
+        : splitInlineReferenceRange(raw.value);
+
+    const refRange = split.referenceRange;
+    const flag = raw.abnormalFlag ?? evaluateAbnormalFlag(split.value, refRange, raw.simulated);
+    const panel =
+      raw.panelId && raw.panelTitle
+        ? {
+            id: raw.panelId,
+            title: raw.panelTitle,
+            order: classifyFindingPanel(raw).order,
+          }
+        : classifyFindingPanel(raw);
+
+    const enriched = {
+      ...raw,
+      value: split.value,
+      referenceRange: refRange,
+      abnormalFlag: flag,
+      panelId: panel.id,
+      panelTitle: panel.title,
+      _origIdx: originalIndex,
+    } as T & { _origIdx: number };
+
+    let group = map.get(panel.id);
+    if (!group) {
+      group = {
+        id: panel.id,
+        title: panel.title,
+        order: panel.order,
+        source: raw.source,
+        items: [],
+        abnormalCount: 0,
+      };
+      map.set(panel.id, group);
+    }
+    group.items.push(enriched);
+    if (flag === "high" || flag === "low" || flag === "abnormal") {
+      group.abnormalCount += 1;
+    }
+  });
+
+  const groups = Array.from(map.values()).sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    const aTime = Math.min(...a.items.map((i) => i.revealedAt ?? 0));
+    const bTime = Math.min(...b.items.map((i) => i.revealedAt ?? 0));
+    return aTime - bTime;
+  });
+
+  for (const g of groups) {
+    g.items.sort((a, b) => {
+      const ra = rowOrderIndex(g.id, a.label);
+      const rb = rowOrderIndex(g.id, b.label);
+      if (ra !== rb) return ra - rb;
+      return ((a as { _origIdx?: number })._origIdx ?? 0) - ((b as { _origIdx?: number })._origIdx ?? 0);
+    });
+    g.items = g.items.map((it) => {
+      const copy = { ...it } as Record<string, unknown>;
+      delete copy._origIdx;
+      return copy as T;
+    });
+  }
+
+  return groups;
+}

@@ -5,6 +5,10 @@ import {
   normalizeSpokenNumbersToDigits,
   normalizeUnicodeDigits,
 } from "@/features/live/utils/normalizeSpokenNumbers";
+import {
+  isResourceOrUrlEntry,
+  stripUrlsAndCitations,
+} from "@/features/live/utils/resultPanelGrouping";
 
 export type SemanticFindingItem = {
   label: string;
@@ -119,11 +123,15 @@ export function verifySemanticFindings(params: {
     if (rawSource === "physical" && !physAllowed) continue;
     if (rawSource === "diagnostic" && !diagAllowed) continue;
     if (isPlaceholderCaseFieldValue(rawValue)) continue;
+    if (isResourceOrUrlEntry(rawLabel, rawValue)) continue;
 
     // Never return "not recorded" prose inside `items`; those belong in `notRecorded`
     if (/^(?:not recorded|no recorded value|not available|unavailable|none recorded|not documented|not stated|not performed|n\/a)\b/i.test(rawValue)) {
       continue;
     }
+
+    const strippedValue = stripUrlsAndCitations(rawValue);
+    if (!strippedValue) continue;
 
     // 1. Numeric grounding check: every number in `value` must exist in the case text
     const valueNums = extractNumericTokens(rawValue);
@@ -167,9 +175,9 @@ export function verifySemanticFindings(params: {
       continue;
     }
 
-    const sanitizedValue = sanitizeValue ? sanitizeValue(rawValue, rawSource) : rawValue;
-    const cleanedValue = normalizeSpokenNumbersToDigits(sanitizedValue);
-    if (!cleanedValue.trim()) continue;
+    const sanitizedValue = sanitizeValue ? sanitizeValue(strippedValue, rawSource) : strippedValue;
+    const cleanedValue = normalizeSpokenNumbersToDigits(stripUrlsAndCitations(sanitizedValue));
+    if (!cleanedValue.trim() || isResourceOrUrlEntry(rawLabel, cleanedValue)) continue;
 
     const dedupeKey = `${rawSource}:${normalizeForGrounding(rawLabel)}`;
     if (seenLabels.has(dedupeKey)) continue;

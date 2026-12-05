@@ -143,9 +143,9 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
     );
 
   const isNonResultTeachingLine = (line: string) =>
-    /^(?:learning\s+objectives?|tutor\s+(?:note|prompt|tip|question)|teaching\s+(?:note|point)|discussion|ask\s+the\s+student|prompt\s+students|students?\s+should|facilitator|timing|duration|goal|aim|key\s+question|key\s+takeaway|references?)\b/i.test(
+    /^(?:learning\s+objectives?|tutor\s+(?:note|prompt|tip|question)|teaching\s+(?:note|point)|discussion|ask\s+the\s+student|prompt\s+students|students?\s+should|facilitator|timing|duration|goal|aim|key\s+question|key\s+takeaway|references?|further\s+reading|recommended\s+reading|resources?|useful\s+links?|external\s+links?|web\s+links?|bibliography|see\s+also|adapted\s+from|source\s*:|moredun\b)/i.test(
       line,
-    );
+    ) || /(?:https?:\/\/|www\.|doi\.org\/)/i.test(line);
 
   const isPhysHeading = (line: string) =>
     /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:clinical\s+exam(?:ination)?|physical\s+exam(?:ination)?|history\s+and\s+(?:clinical\s+|physical\s+)?exam(?:ination)?|examination\s+findings|vital\s+signs|respiratory\s+exam(?:ination)?)\b/i.test(
@@ -156,7 +156,7 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       line,
     );
   const isOtherHeading = (line: string) =>
-    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:host[–-]parasite\s+immunology|immunology|final\s+diagnosis|diagnosis\s+and\s+treatment|treatment\s+plan|management\s+plan|case\s+summary|follow[–-]?up|learning\s+objectives?|references?|tutor\s+(?:notes|questions|discussion)|teaching\s+notes|discussion\s+questions|prognosis)\b/i.test(
+    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:host[–-]parasite\s+immunology|immunology|final\s+diagnosis|diagnosis\s+and\s+treatment|treatment\s+plan|management\s+plan|case\s+summary|follow[–-]?up|learning\s+objectives?|references?(?:\s*(?:&|and)\s*resources?)?|further\s+reading|recommended\s+reading|reading\s+list|useful\s+links?|external\s+links?|online\s+resources?|resources?|bibliography|tutor\s+(?:notes|questions|discussion)|teaching\s+notes|discussion\s+questions|prognosis)\b/i.test(
       line,
     );
 
@@ -172,6 +172,7 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       clean.length <= 100 &&
       (/^#+\s*/.test(rawLine.trim()) ||
         /^\*\*[^*]+\*\*$/.test(rawLine.trim()) ||
+        /^(?:stage|part|phase|step)\s+\d+\s*[:.\-–—]/i.test(clean) ||
         !clean.includes(":") ||
         /:\s*$/.test(clean));
 
@@ -226,17 +227,28 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       }
     } else if (section === "diagnostic") {
       if (clean.includes("?")) continue;
-      if (clean.includes("|") || (/^[-*•]?\s*[^:]{2,90}:\s*\S/.test(clean) && !/^(?:note|tip|tutor|question|prompt|timing|duration|objective|discussion)\s*:/i.test(clean))) {
+      // Strip inline external URLs/citations; skip pure reference/link lines (e.g. Moredun URLs)
+      const cleanedDiagLine = /(?:https?:\/\/|www\.|doi\.org\/)/i.test(clean)
+        ? stripUrlsAndCitations(clean)
+        : clean;
+      if (!cleanedDiagLine || isResourceOrUrlEntry("", cleanedDiagLine)) continue;
+      if (
+        cleanedDiagLine.includes("|") ||
+        (/^[-*•]?\s*[^:]{2,90}:\s*\S/.test(cleanedDiagLine) &&
+          !/^(?:note|tip|tutor|question|prompt|timing|duration|objective|discussion|reference|source|link|resource|further\s+reading|moredun)\s*:/i.test(
+            cleanedDiagLine,
+          ))
+      ) {
         currentDiagHeadingHadStructuredItem = true;
-        diagLines.push(clean.replace(/^[-*•]\s*/, "").trim());
+        diagLines.push(cleanedDiagLine.replace(/^[-*•]\s*/, "").trim());
       } else if (
         currentDiagHeading &&
         isSpecificDiagHeading(currentDiagHeading) &&
-        !isNonResultTeachingLine(clean.replace(/^[-*•]\s*/, ""))
+        !isNonResultTeachingLine(cleanedDiagLine.replace(/^[-*•]\s*/, ""))
       ) {
         // Capture plain non-colon prose paragraphs directly beneath a specific test
         // heading (e.g. "Tracheal wash — 5 min\n28% eosinophils, 42% macrophages...").
-        const stripped = clean.replace(/^[-*•]\s*/, "").trim();
+        const stripped = cleanedDiagLine.replace(/^[-*•]\s*/, "").trim();
         if (stripped.length >= 6 && currentDiagProse.length < 6) {
           currentDiagProse.push(stripped);
         }
@@ -277,9 +289,18 @@ import {
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 import { matchFindingsSemantically } from "@/features/live/services/liveFindingsMatcher";
 import {
+  findMatchingReferenceEntry,
   resolveUnrecordedWithNormalSimulation,
   type NurseReferenceProfile,
 } from "@/features/live/services/normalRangeSimulator";
+import {
+  classifyFindingPanel,
+  evaluateAbnormalFlag,
+  isResourceOrUrlEntry,
+  splitInlineReferenceRange,
+  stripUrlsAndCitations,
+  type AbnormalFlag,
+} from "@/features/live/utils/resultPanelGrouping";
 import {
   getNurseForSpecies,
   resolveCaseSpeciesKey,
@@ -359,24 +380,44 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
   saa: ["saa", "serum amyloid a", "amyloid a", "acute phase protein", "inflammatory markers"],
   fwec: [
     "fwec",
+    "f w e c",
+    "f wec",
+    "fweck",
+    "feck",
     "fec",
     "faecal egg count",
     "fecal egg count",
     "faecal worm egg count",
     "fecal worm egg count",
+    "faecal warm up egg count",
+    "fecal warm up egg count",
+    "faecal warm egg count",
+    "fecal warm egg count",
+    "warm up egg count",
+    "warm egg count",
+    "worm up egg count",
     "faecal count",
     "fecal count",
     "worm egg count",
     "worm count",
     "egg count",
+    "parasite egg count",
+    "strongyle egg count",
+    "strongyle eggs",
+    "eggs per gram",
+    "epg",
     "faecal flotation",
     "fecal flotation",
     "faecal parasitology",
     "fecal parasitology",
+    "faecal analysis",
+    "fecal analysis",
     "faecal test",
     "fecal test",
     "faecal sample",
     "fecal sample",
+    "dung sample",
+    "manure sample",
     "mcmaster",
     "strongyle",
   ],
@@ -608,9 +649,20 @@ export type FindingItem = {
   label: string;
   value: string;
   source: "physical" | "diagnostic";
+  category?: string;
+  panelId?: string;
+  panelTitle?: string;
+  referenceRange?: string;
+  abnormalFlag?: AbnormalFlag;
+  simulated?: boolean;
 };
 
-export type FindingsEntry = { label: string; value: string; category?: string };
+export type FindingsEntry = {
+  label: string;
+  value: string;
+  category?: string;
+  referenceRange?: string;
+};
 
 export function normalizeForMatch(s: string): string {
   return String(s || "")
@@ -744,6 +796,11 @@ function sanitizeDiagnosticText(text: string): string {
     /[^."'\n]*(?:consistent with|suggestive of|diagnostic of|confirms?\s+(?:a\s+)?diagnosis\s+of|final diagnosis)[^."'\n]*\.?/gi,
     "",
   );
+  // Strip inline web URLs / resource citations line-by-line while preserving JSON & lab newlines
+  t = t
+    .split(/\r?\n/)
+    .map((line) => (/(?:https?:\/\/|www\.|doi\.org\/)/i.test(line) ? stripUrlsAndCitations(line) : line))
+    .join("\n");
   return t
     .trim()
     .replace(/^[,\s"-]+|[,."\s-]+$/g, "")
@@ -1095,7 +1152,11 @@ export function extractFindingsEntries(findingsText: string): FindingsEntry[] {
         if (/^(?:parameter|finding|system|test|vital|exam(?:ination)?)\b/i.test(cols[0]) && /\b(?:value|result|finding|measured|patient)\b/i.test(cols[1])) {
           continue;
         }
-        entries.push({ label: cols[0], value: cols[1] });
+        entries.push({
+          label: cols[0],
+          value: cols[1],
+          ...(cols.length >= 3 && cols[2] ? { referenceRange: cols[2] } : {}),
+        });
         continue;
       }
     }
@@ -1210,19 +1271,92 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
   // 3. Markdown / Pipe tables & Bullet lists
   const lines = sanitized.split(/\r?\n/);
   let currentCategory = "";
+  let tableLayout: {
+    hasCategoryCol: boolean;
+    categoryCol: number;
+    labelCol: number;
+    valueCol: number;
+    unitsCol: number;
+    refCol: number;
+  } | null = null;
   for (const line of lines) {
     if (line.includes("|")) {
       const parts = line.split("|").map((p) => p.trim()).filter(Boolean);
       if (parts.length >= 2) {
-        if (/test|analyte|parameter/i.test(line)) {
+        if (/^[-:\s|]+$/.test(line)) continue; // table divider
+        const isHeaderRow =
+          parts.some((p) => /^(?:test(?:\/parameter)?|analyte|parameter|panel|category|investigation|finding)$/i.test(p)) &&
+          parts.some((p) => /\b(?:value|result|analyte|parameter|ref(?:erence)?|range|units?)\b/i.test(p));
+        if (isHeaderRow || (/(?:^|\|)\s*(?:test|analyte|parameter)\s*(?:\||$)/i.test(line) && !/\d/.test(line))) {
+          const lowParts = parts.map((p) => p.toLowerCase());
+          const analyteIdx = lowParts.findIndex((p) => /^(?:analyte|parameter|test\/parameter|item|component)$/.test(p));
+          const testCatIdx = lowParts.findIndex((p) => /^(?:test|panel|category|group|profile|modality)$/.test(p));
+          const valIdx = lowParts.findIndex((p) => /\b(?:value|result|patient|measured|finding)\b/.test(p));
+          const unitsIdx = lowParts.findIndex((p) => /^units?$/.test(p));
+          const refIdx = lowParts.findIndex((p) => /\b(?:ref(?:erence)?|range|normal|interval|ri)\b/.test(p));
+
+          if (testCatIdx !== -1 && analyteIdx !== -1 && testCatIdx !== analyteIdx) {
+            tableLayout = {
+              hasCategoryCol: true,
+              categoryCol: testCatIdx,
+              labelCol: analyteIdx,
+              valueCol: valIdx !== -1 ? valIdx : analyteIdx + 1,
+              unitsCol: unitsIdx,
+              refCol: refIdx,
+            };
+          } else {
+            const lbl = analyteIdx !== -1 ? analyteIdx : testCatIdx !== -1 ? testCatIdx : 0;
+            tableLayout = {
+              hasCategoryCol: false,
+              categoryCol: -1,
+              labelCol: lbl,
+              valueCol: valIdx !== -1 ? valIdx : lbl + 1,
+              unitsCol: unitsIdx,
+              refCol: refIdx !== -1 ? refIdx : unitsIdx === -1 && parts.length >= 3 ? lbl + 2 : -1,
+            };
+          }
           continue;
         }
-        if (/^[-:\s|]+$/.test(line)) continue; // table divider
-        if (parts.length >= 3) {
+        if (tableLayout) {
+          const label = parts[tableLayout.labelCol] ?? "";
+          const rawVal = parts[tableLayout.valueCol] ?? "";
+          const unitPart =
+            tableLayout.unitsCol !== -1 && parts[tableLayout.unitsCol]
+              ? parts[tableLayout.unitsCol]
+              : "";
+          const refPart =
+            tableLayout.refCol !== -1 && parts[tableLayout.refCol]
+              ? parts[tableLayout.refCol]
+              : "";
+          const catPart =
+            tableLayout.hasCategoryCol && tableLayout.categoryCol !== -1
+              ? parts[tableLayout.categoryCol] ?? currentCategory
+              : currentCategory;
+          if (label && rawVal) {
+            entries.push({
+              label,
+              value: `${rawVal} ${unitPart}`.trim(),
+              category: catPart,
+              ...(refPart ? { referenceRange: refPart } : {}),
+            });
+          }
+          continue;
+        }
+        // Headerless pipe-table fallback: distinguish 3-col "| WBC | 14.2 | 5.5-12.5 |"
+        // from legacy "| Category | Analyte | Value | Units |"
+        if (parts.length === 3 && /\d/.test(parts[1]) && /(?:[–—-]|^[<>≤≥])/.test(parts[2])) {
+          entries.push({
+            label: parts[0],
+            value: parts[1],
+            category: currentCategory,
+            referenceRange: parts[2],
+          });
+        } else if (parts.length >= 3) {
           entries.push({
             label: parts[1],
             value: `${parts[2]} ${parts[3] || ""}`.trim(),
             category: parts[0],
+            ...(parts.length >= 5 && parts[4] ? { referenceRange: parts[4] } : {}),
           });
         } else if (parts.length === 2) {
           entries.push({
@@ -1233,7 +1367,10 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
         }
       }
     } else {
-      const headerMatch = line.match(/^(?:#+\s*|[-*]\s*)?([A-Z\s]{3,25}|CBC|Biochemistry|Haematology|Urinalysis):?$/i);
+      tableLayout = null;
+      const headerMatch = line.match(
+        /^(?:#+\s*|[-*]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC|Fa?ecal\s+Worm\s+Egg\s+Count|Baermann(?:\s+Test)?|Tracheal\s+Wash|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?|BAL):?$/i,
+      );
       if (headerMatch) {
         currentCategory = headerMatch[1].trim();
         continue;
@@ -1355,7 +1492,7 @@ export function prettifyLabel(label: string): string {
 // ("Which specific aspects... do you want to know about?") — never findings.
 export function isGarbageEntry(label: string, value: string): boolean {
   const combined = `${label} ${value}`;
-  if (/\b(?:https?:\/\/|\bapplication\/\w+|\btext\/\w+)/i.test(label) || combined.includes("?")) return true;
+  if (isResourceOrUrlEntry(label, value) || combined.includes("?")) return true;
   if (/which\s+specific|do you want to know|please (ask|specify)|tell me what/i.test(combined)) return true;
   return false;
 }
@@ -1943,6 +2080,7 @@ export async function POST(request: Request) {
             label: prettifyLabel(entry.label),
             value: formattedVal,
             source: "physical",
+            ...(entry.referenceRange ? { referenceRange: entry.referenceRange } : {}),
           });
         }
 
@@ -1991,6 +2129,8 @@ export async function POST(request: Request) {
               label: capitalizeLabel(entry.label),
               value: formattedVal,
               source: "diagnostic",
+              ...(entry.category ? { category: entry.category } : {}),
+              ...(entry.referenceRange ? { referenceRange: entry.referenceRange } : {}),
             });
           }
         }
@@ -2149,6 +2289,47 @@ export async function POST(request: Request) {
         label: sim.label,
         value: normalizeSpokenNumbersToDigits(sim.value),
         source: sim.source,
+        ...(sim.referenceRange ? { referenceRange: sim.referenceRange } : {}),
+        simulated: true,
+      });
+    }
+
+    // 3b) Final URL guard + enrich every finding with clean inline referenceRange,
+    //     species reference range fallback (from nurseProfile), panel group, and abnormal flag.
+    const enrichedItems: FindingItem[] = [];
+    for (const item of items) {
+      if (isResourceOrUrlEntry(item.label, item.value)) continue;
+      const noUrlVal = stripUrlsAndCitations(item.value);
+      if (!noUrlVal) continue;
+      const split = item.referenceRange
+        ? { value: noUrlVal, referenceRange: item.referenceRange.trim() }
+        : splitInlineReferenceRange(noUrlVal);
+      let refRange = split.referenceRange;
+      if (!refRange && nurseProfile) {
+        if (item.source === "diagnostic") {
+          const refHit = findMatchingReferenceEntry(item.label, nurseProfile.labReferenceRanges);
+          if (refHit?.range) refRange = refHit.range;
+        } else {
+          const refHit = findMatchingReferenceEntry(item.label, nurseProfile.vitalReferenceRanges);
+          if (refHit?.range) refRange = refHit.range;
+        }
+      }
+      const panel = classifyFindingPanel({
+        label: item.label,
+        source: item.source,
+        category: item.category,
+      });
+      const abnormalFlag = evaluateAbnormalFlag(split.value, refRange, item.simulated);
+      enrichedItems.push({
+        key: item.key,
+        label: item.label,
+        value: split.value,
+        source: item.source,
+        ...(item.category ? { category: item.category } : {}),
+        panelId: panel.id,
+        panelTitle: panel.title,
+        ...(refRange ? { referenceRange: refRange } : {}),
+        abnormalFlag,
       });
     }
 
@@ -2156,11 +2337,11 @@ export async function POST(request: Request) {
     //    a student jumps directly to an invasive/advanced procedure (e.g. tracheal wash,
     //    BAL, endoscopy, centesis) before physical exam or simpler first-opinion tests,
     //    hold it with an explicit notice (and 1-click "Release anyway" / verbal override).
-    let finalItems = items;
+    let finalItems = enrichedItems;
     let heldForWorkup: HeldWorkupItem[] = [];
-    if (enforceWorkupOrder && items.length > 0) {
+    if (enforceWorkupOrder && enrichedItems.length > 0) {
       const partitioned = partitionPrematureInvasiveFindings({
-        items,
+        items: enrichedItems,
         alreadyRevealed,
         currentStageIndex: stageIndex,
         currentStageTitle: stageTitle,
