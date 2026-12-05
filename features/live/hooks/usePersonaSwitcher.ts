@@ -80,6 +80,8 @@ export function usePersonaSwitcher(
     return buildPersonaSystemInstruction({
       caseItem,
       stage,
+      stages,
+      currentStageIndex,
       personaRoleKey,
       ownerBackground,
       personaCaseInstructions,

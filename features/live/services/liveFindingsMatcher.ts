@@ -1,6 +1,10 @@
 import { generateGeminiText } from "@/app/api/_lib/gemini";
 import { parseJsonFromLlm } from "@/app/api/case-intake/_lib/llm";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
+import {
+  normalizeSpokenNumbersToDigits,
+  normalizeUnicodeDigits,
+} from "@/features/live/utils/normalizeSpokenNumbers";
 
 export type SemanticFindingItem = {
   label: string;
@@ -34,20 +38,40 @@ export function hasLlmCredentialsForFindings(): boolean {
   );
 }
 
+function prepareNumericText(text: string): string {
+  // Normalize superscripts/subscripts (e.g. "10⁹" -> "109", "10¹²" -> "1012"),
+  // convert "10^9" / "10⁹" consistently into "10^9" tokens, remove thousands
+  // separator commas ("12,000" -> "12000"), and convert spelled-out numbers
+  // ("thirteen" -> "13") so formatting differences never falsely reject real findings!
+  const withPow = String(text || "")
+    .replace(/10\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (m) => {
+      const exp = normalizeUnicodeDigits(m.replace(/^10\s*/, ""));
+      return `10^${exp}`;
+    })
+    .replace(/10\s*\^\s*(\d+)/g, "10^$1");
+  return normalizeSpokenNumbersToDigits(normalizeUnicodeDigits(withPow)).replace(
+    /(\d),(\d{3})(?!\d)/g,
+    "$1$2",
+  );
+}
+
 function normalizeForGrounding(s: string): string {
-  return String(s || "")
+  return prepareNumericText(s)
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/ae/g, "e")
     .replace(/oe/g, "e")
-    .replace(/[^a-z0-9.%]+/g, " ")
+    .replace(/[^a-z0-9.%^]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
 function extractNumericTokens(text: string): string[] {
-  const matches = String(text || "").match(/\d+(?:\.\d+)?/g);
+  // Strip unit scientific-notation exponents ("10^9", "10^12", "10^6", "10^3") after normalizing
+  // superscripts so differences like "x 10⁹/L" vs "x 10^9/L" never cause spurious rejections.
+  const prepared = prepareNumericText(text).replace(/\b10\^(?:3|6|9|12)\b/g, " ");
+  const matches = prepared.match(/\d+(?:\.\d+)?/g);
   return matches ? Array.from(new Set(matches)) : [];
 }
 
@@ -103,13 +127,16 @@ export function verifySemanticFindings(params: {
 
     // 1. Numeric grounding check: every number in `value` must exist in the case text
     const valueNums = extractNumericTokens(rawValue);
-    const hasUnverifiedNumber = valueNums.some((numStr) => {
+    const unverifiedNums = valueNums.filter((numStr) => {
       if (corpusNumbers.has(numStr)) return false;
       const parsed = Number(numStr);
       if (Number.isFinite(parsed) && corpusNumericValues.has(parsed)) return false;
       return true;
     });
-    if (hasUnverifiedNumber) {
+    if (unverifiedNums.length > 0) {
+      console.warn(
+        `[live/findings] Semantic item dropped (unverified-number): label="${rawLabel}" unverified=[${unverifiedNums.join(",")}]`,
+      );
       continue;
     }
 
@@ -134,10 +161,14 @@ export function verifySemanticFindings(params: {
       }
     }
     if (!lexicallyGrounded) {
+      console.warn(
+        `[live/findings] Semantic item dropped (ungrounded-excerpt): label="${rawLabel}"`,
+      );
       continue;
     }
 
-    const cleanedValue = sanitizeValue ? sanitizeValue(rawValue, rawSource) : rawValue;
+    const sanitizedValue = sanitizeValue ? sanitizeValue(rawValue, rawSource) : rawValue;
+    const cleanedValue = normalizeSpokenNumbersToDigits(sanitizedValue);
     if (!cleanedValue.trim()) continue;
 
     const dedupeKey = `${rawSource}:${normalizeForGrounding(rawLabel)}`;
@@ -248,7 +279,7 @@ export async function matchFindingsSemantically(params: {
     '{ "items": [{ "label": string, "value": string, "source": "physical" | "diagnostic", "sourceExcerpt": string }], "notRecorded": string[] }',
     "",
     "RULES (FOLLOW EVERY SINGLE ONE STRICTLY):",
-    "1. VOICE ASR TOLERANCE: The student's message comes from live speech-to-text and may contain phonetic errors or accidental non-English/Spanish words that sound like English veterinary terms (e.g. 'rebreathing back test' = rebreathing bag test; 'Ensayos percusión' = and sinus percussion; 'age Aaron' = heart rate / HR; 'was quotation' = auscultation; 'respirate' = respiratory). Reconstruct the student's actual clinical intent phonetically.",
+    "1. VOICE ASR TOLERANCE: The student's message comes from live speech-to-text and may contain phonetic errors, shorthand, or accidental non-English/Spanish words that sound like English veterinary terms (e.g. 'rebreathing back test' = rebreathing bag test; 'Ensayos percusión' = and sinus percussion; 'age Aaron' = heart rate / HR; 'was quotation' = auscultation; 'respirate' = respiratory; 'trach wash' / 'TTA' / 'TTW' = tracheal wash / aspirate; 'BAL' / 'BALF' = bronchoalveolar lavage; 'FWEC' / 'FEC' = faecal worm egg count; 'Berman' / 'Bearman' / 'Baerman' = Baermann test). Reconstruct the student's actual clinical intent phonetically.",
     "2. EXPLICIT REQUESTS ONLY (ZERO UNREQUESTED LEAKS): Return ONLY the exact vital signs, physical exam findings, or diagnostic tests/panels the student explicitly asked for. Never volunteer adjacent or unrelated findings! For example:",
     "   - 'rebreathing back test' is a respiratory rebreathing bag test — NEVER return musculoskeletal/back exam!",
     "   - 'tracheal auscultation' is a physical exam finding — NEVER return tracheal wash cytology, Total Protein, Urea, or bloodwork!",
@@ -259,7 +290,7 @@ export async function matchFindingsSemantically(params: {
     "   - Asking for 'vitals' / 'vital signs' / 'physical parameters' returns temperature, heart rate, respiratory rate, pulse/MM/CRT if recorded (NOT musculoskeletal or lab tests).",
     "   - Greetings ('hello', 'hi Sarah'), filler ('I want to know', 'thanks'), or availability questions ('what labs do we have?') MUST return { \"items\": [], \"notRecorded\": [] }.",
     `3. STAGE PERMISSIONS: ${allowedScope}`,
-    "4. EXACT RECORDED PATIENT VALUES ONLY (ZERO HALLUCINATION): Copy the patient's exact recorded measurement/observation with units from the case record. Prefer the patient's concrete measured value (e.g. '16 breaths/min') over generic reference ranges (e.g. '8-16 breaths/min'). You may include the reference interval in parentheses ONLY alongside the measured patient value if present in the record. NEVER invent or assume normal values if a finding is not written in the case record.",
+    "4. EXACT RECORDED PATIENT VALUES ONLY (ZERO HALLUCINATION): Copy the patient's exact recorded measurement/observation with units from the case record. Always write numeric values using Arabic numerals/digits (e.g. '13', '16 breaths/min', '37.9 °C', '150 epg'), NEVER spelled-out words ('thirteen', 'sixteen'). Prefer the patient's concrete measured value (e.g. '16 breaths/min') over generic reference ranges (e.g. '8-16 breaths/min'). You may include the reference interval in parentheses ONLY alongside the measured patient value if present in the record. NEVER invent or assume normal values if a finding is not written in the case record.",
     "5. VERBATIM `sourceExcerpt`: For each item in `items`, copy a short exact verbatim phrase from the case record containing that finding.",
     "6. `notRecorded`: If the student explicitly asked for a specific exam parameter or diagnostic test that IS allowed in this stage, EXCEPT it is genuinely NOT documented anywhere in the case record (e.g. sinus percussion was never performed/recorded), add its clean English name (e.g. 'Sinus percussion') to `notRecorded` and DO NOT put a made-up value in `items`.",
     "7. NO DIAGNOSIS SPOILERS: Strip final diagnosis conclusions (e.g. 'consistent with lungworm', 'diagnostic of RAO') so the student sees raw findings/observations only.",
@@ -277,8 +308,8 @@ export async function matchFindingsSemantically(params: {
     const rawText = await runner({
       prompt,
       temperature: 0,
-      maxOutputTokens: 2048,
-      timeoutMs: 8000,
+      maxOutputTokens: 3072,
+      timeoutMs: 10_000,
       responseMimeType: "application/json",
     });
 

@@ -119,6 +119,33 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
   const physLines: string[] = [];
   const diagLines: string[] = [];
   let section: "none" | "physical" | "diagnostic" = "none";
+  let currentDiagHeading = "";
+  let currentDiagHeadingHadStructuredItem = false;
+  let currentDiagProse: string[] = [];
+
+  const flushDiagProse = () => {
+    if (
+      currentDiagHeading &&
+      !currentDiagHeadingHadStructuredItem &&
+      currentDiagProse.length > 0
+    ) {
+      const combined = currentDiagProse.join(" ").trim();
+      if (combined.length >= 6) {
+        diagLines.push(`${currentDiagHeading}: ${combined.slice(0, 600)}`);
+      }
+    }
+    currentDiagProse = [];
+  };
+
+  const isSpecificDiagHeading = (heading: string) =>
+    /\b(?:ha?ematology|cbc|biochemistry|fa?ecal\s+(?:worm\s+)?egg|fwec|fec\b|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|\bbal\b|endoscop|radiograph|x\s*-?\s*ray|ultrasound|urinalysis|blood\s+gas|coagulation|ecg|ekg|cytology|pcr\b|culture)\b/i.test(
+      heading,
+    );
+
+  const isNonResultTeachingLine = (line: string) =>
+    /^(?:learning\s+objectives?|tutor\s+(?:note|prompt|tip|question)|teaching\s+(?:note|point)|discussion|ask\s+the\s+student|prompt\s+students|students?\s+should|facilitator|timing|duration|goal|aim|key\s+question|key\s+takeaway|references?)\b/i.test(
+      line,
+    );
 
   const isPhysHeading = (line: string) =>
     /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:clinical\s+exam(?:ination)?|physical\s+exam(?:ination)?|history\s+and\s+(?:clinical\s+|physical\s+)?exam(?:ination)?|examination\s+findings|vital\s+signs|respiratory\s+exam(?:ination)?)\b/i.test(
@@ -150,20 +177,29 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
 
     if (looksLikeHeading) {
       if (isOtherHeading(clean)) {
+        flushDiagProse();
+        currentDiagHeading = "";
+        currentDiagHeadingHadStructuredItem = false;
         section = "none";
         continue;
       }
       if (isPhysHeading(clean)) {
+        flushDiagProse();
+        currentDiagHeading = "";
+        currentDiagHeadingHadStructuredItem = false;
         section = "physical";
         continue;
       }
       if (isDiagHeading(clean)) {
+        flushDiagProse();
         section = "diagnostic";
         const headingLabel = clean
           .replace(/^#+\s*/, "")
           .replace(/\s*[—–-]\s*\d+\s*(?:min(?:utes?)?|hrs?|hours?)\b.*$/i, "")
           .replace(/:\s*$/, "")
           .trim();
+        currentDiagHeading = headingLabel;
+        currentDiagHeadingHadStructuredItem = false;
         if (headingLabel) {
           diagLines.push(`${headingLabel}:`);
         }
@@ -191,10 +227,24 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
     } else if (section === "diagnostic") {
       if (clean.includes("?")) continue;
       if (clean.includes("|") || (/^[-*•]?\s*[^:]{2,90}:\s*\S/.test(clean) && !/^(?:note|tip|tutor|question|prompt|timing|duration|objective|discussion)\s*:/i.test(clean))) {
+        currentDiagHeadingHadStructuredItem = true;
         diagLines.push(clean.replace(/^[-*•]\s*/, "").trim());
+      } else if (
+        currentDiagHeading &&
+        isSpecificDiagHeading(currentDiagHeading) &&
+        !isNonResultTeachingLine(clean.replace(/^[-*•]\s*/, ""))
+      ) {
+        // Capture plain non-colon prose paragraphs directly beneath a specific test
+        // heading (e.g. "Tracheal wash — 5 min\n28% eosinophils, 42% macrophages...").
+        const stripped = clean.replace(/^[-*•]\s*/, "").trim();
+        if (stripped.length >= 6 && currentDiagProse.length < 6) {
+          currentDiagProse.push(stripped);
+        }
       }
     }
   }
+
+  flushDiagProse();
 
   return {
     physical: physLines.join("\n"),
@@ -233,20 +283,47 @@ import {
 } from "@/features/personas/services/nurseSpecializationService";
 import { getDefaultNurseSpecialization } from "@/features/personas/data/defaultNurseSpecializations";
 import { extractSpecializationFromMetadata } from "@/features/personas/services/speciesKnowledgeFormatter";
+import { normalizeSpokenNumbersToDigits } from "@/features/live/utils/normalizeSpokenNumbers";
+import {
+  partitionPrematureInvasiveFindings,
+  type HeldWorkupItem,
+  type WorkupFindingRef,
+} from "@/features/live/utils/clinicalWorkupGuard";
 
 // Diagnostic/lab synonym groups — specific test modalities and panels.
 // Generic "labs" is intentionally excluded so asking "what labs do we have?"
 // does not match and dump all diagnostic results into the panel.
 export const DIAG_SYNONYMS: Record<string, string[]> = {
   bhb: ["beta-hydroxybutyrate", "bhb", "ketone", "ketones"],
-  cbc: ["cbc", "complete blood count", "haematology", "hematology", "blood count", "full blood count", "fbc"],
+  cbc: [
+    "cbc",
+    "complete blood count",
+    "haematology",
+    "hematology",
+    "haemogram",
+    "hemogram",
+    "blood count",
+    "full blood count",
+    "fbc",
+    "white cell count",
+    "white blood cell",
+    "eosinophils",
+    "neutrophils",
+    "lymphocytes",
+    "monocytes",
+  ],
   chem: [
     "chem",
     "chemistry",
     "chemistry panel",
     "blood chemistry",
+    "blood chemistry panel",
     "biochem",
     "biochemistry",
+    "serum biochem",
+    "blood biochem",
+    "biochemical panel",
+    "biochemical profile",
     "metabolic panel",
     "serum chemistry",
   ],
@@ -276,12 +353,89 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
   bilirubin: ["bilirubin"],
   bile_acids: ["bile acids"],
   sdma: ["sdma"],
-  saa: ["saa", "serum amyloid a", "amyloid a"],
-  fwec: ["fwec", "fec", "faecal egg count", "fecal egg count", "faecal worm egg count", "fecal worm egg count", "worm egg count", "strongyle"],
-  baermann: ["baermann", "baermann test", "baermann sedimentation", "lungworm larvae", "larval recovery"],
-  endoscopy: ["endoscopy", "endoscope", "bronchoscopy", "tracheoscopy", "guttural pouch", "upper airway endoscopy"],
-  tracheal_wash: ["tracheal wash", "tracheal aspirate", "tw"],
-  bal: ["bronchoalveolar lavage", "bronchoalveolar", "bal"],
+  saa: ["saa", "serum amyloid a", "amyloid a", "acute phase protein", "inflammatory markers"],
+  fwec: [
+    "fwec",
+    "fec",
+    "faecal egg count",
+    "fecal egg count",
+    "faecal worm egg count",
+    "fecal worm egg count",
+    "faecal count",
+    "fecal count",
+    "worm egg count",
+    "worm count",
+    "egg count",
+    "faecal flotation",
+    "fecal flotation",
+    "faecal parasitology",
+    "fecal parasitology",
+    "faecal test",
+    "fecal test",
+    "faecal sample",
+    "fecal sample",
+    "mcmaster",
+    "strongyle",
+  ],
+  baermann: [
+    "baermann",
+    "baerman",
+    "berman",
+    "bearman",
+    "barman",
+    "baermann test",
+    "baermann sedimentation",
+    "baermann technique",
+    "lungworm larvae",
+    "lungworm test",
+    "larval recovery",
+    "larval count",
+  ],
+  endoscopy: [
+    "endoscopy",
+    "endoscope",
+    "airway endoscopy",
+    "airway scope",
+    "videoendoscopy",
+    "bronchoscopy",
+    "tracheoscopy",
+    "rhinoscopy",
+    "laryngoscopy",
+    "guttural pouch",
+    "guttural pouch endoscopy",
+    "upper airway endoscopy",
+  ],
+  tracheal_wash: [
+    "tracheal wash",
+    "trach wash",
+    "tracheal aspirate",
+    "trach aspirate",
+    "transtracheal wash",
+    "transtracheal aspirate",
+    "airway wash",
+    "tta",
+    "ttw",
+    "tw",
+  ],
+  bal: [
+    "bronchoalveolar lavage",
+    "broncho alveolar lavage",
+    "bronchoalveolar",
+    "broncho alveolar",
+    "bronchoalveolar fluid",
+    "bal",
+    "balf",
+    "bal fluid",
+    "lung wash",
+  ],
+  pcr_culture: [
+    "pcr",
+    "nasopharyngeal swab",
+    "nasal swab",
+    "bacterial culture",
+    "culture and sensitivity",
+    "microbiology",
+  ],
   peritoneal_fluid: ["peritoneal fluid", "abdominocentesis", "abdominocentesis fluid"],
   pleural_fluid: ["pleural fluid", "thoracocentesis"],
   synovial_fluid: ["synovial fluid", "joint fluid", "arthrocentesis"],
@@ -1347,6 +1501,7 @@ const DIAG_DISPLAY_LABELS: Record<string, string> = {
   synovial_fluid: "Synovial fluid analysis",
   csf: "Cerebrospinal fluid (CSF)",
   cytology: "Fluid cytology",
+  pcr_culture: "PCR / microbiology culture",
 };
 
 async function loadNurseReferenceProfile(
@@ -1453,6 +1608,40 @@ export async function POST(request: Request) {
     const stageType = typeof body?.stageType === "string" ? body.stageType.slice(0, 60) : "";
     const stageId = typeof body?.stageId === "string" ? body.stageId.trim().slice(0, 120) : "";
     const personaRoleKey = typeof body?.personaRoleKey === "string" ? body.personaRoleKey.slice(0, 60) : "";
+    const enforceWorkupOrder = body?.enforceWorkupOrder === true;
+    const stageIndex =
+      typeof body?.stageIndex === "number" && Number.isFinite(body.stageIndex)
+        ? Math.max(0, Math.floor(body.stageIndex))
+        : 0;
+    const stageTitle = typeof body?.stageTitle === "string" ? body.stageTitle.slice(0, 200) : "";
+    const allStageTitles: string[] = Array.isArray(body?.allStageTitles)
+      ? body.allStageTitles
+          .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+          .slice(0, 30)
+          .map((s: string) => s.trim().slice(0, 160))
+      : [];
+    const alreadyRevealed: WorkupFindingRef[] = Array.isArray(body?.revealedFindings)
+      ? body.revealedFindings
+          .filter(
+            (r: unknown): r is Record<string, unknown> =>
+              Boolean(r) &&
+              typeof r === "object" &&
+              typeof (r as Record<string, unknown>).label === "string" &&
+              ((r as Record<string, unknown>).source === "physical" ||
+                (r as Record<string, unknown>).source === "diagnostic"),
+          )
+          .slice(0, 120)
+          .map((r: Record<string, unknown>) => ({
+            key: typeof r.key === "string" ? r.key : undefined,
+            label: String(r.label),
+            source: r.source as "physical" | "diagnostic",
+          }))
+      : [];
+    const overriddenWorkupKeys: string[] = Array.isArray(body?.overriddenWorkupKeys)
+      ? body.overriddenWorkupKeys
+          .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+          .slice(0, 30)
+      : [];
     if (!caseId || (!userText.trim() && !latestUserText.trim() && !assistantText.trim())) {
       return NextResponse.json({ error: "caseId and userText or assistantText are required" }, { status: 400 });
     }
@@ -1464,7 +1653,7 @@ export async function POST(request: Request) {
     const caseDb = auth.role === "admin" ? adminReadDb : supabase;
     const { data: caseRow, error } = await caseDb
       .from("cases")
-      .select("id, title, physical_exam_findings, diagnostic_findings, details, description, condition, species, settings")
+      .select("id, title, difficulty, physical_exam_findings, diagnostic_findings, details, description, condition, species, settings")
       .eq("id", caseId)
       .maybeSingle();
     if (error || !caseRow) {
@@ -1571,87 +1760,6 @@ export async function POST(request: Request) {
       semanticDiagKeys.size === 0 &&
       semanticPhysKeys.length === 0;
 
-    // ── Layer 2: Strictly-grounded semantic matcher (handles arbitrary case doc
-    //    formats AND live voice ASR glitches like "rebreathing back test" or
-    //    "Ensayos percusión", with server-side numeric & excerpt verification) ──
-    if (semanticQuery && !isPureAvailability) {
-      const semantic = await matchFindingsSemantically({
-        studentRequestText: userText.trim() || semanticQuery,
-        physicalExamText: physText,
-        diagnosticText: diagText,
-        detailsText,
-        descriptionText: descText,
-        conditionText: condText,
-        physAllowed,
-        diagAllowed,
-        sanitizeValue: (val, source) =>
-          source === "diagnostic" ? cleanValue(sanitizeDiagnosticText(val)) : cleanValue(val),
-      });
-
-      if (semantic.usedLlm) {
-        const semanticItems: FindingItem[] = semantic.items.map((it) => ({
-          key: `${it.source === "physical" ? "phys" : "diag"}:${normalizeForMatch(it.label)}`,
-          label: it.source === "physical" ? prettifyLabel(it.label) : capitalizeLabel(it.label),
-          value: it.value,
-          source: it.source,
-        }));
-
-        const fullPhysKeys = parseRequestedKeys(activeQuery).canonical;
-        const fullDiagKeys = Array.from(findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS));
-        const { simulatedItems, remainingNotRecorded } = resolveUnrecordedWithNormalSimulation({
-          caseId,
-          speciesKey: caseSpeciesKey,
-          nurse: nurseProfile,
-          userText: activeQuery,
-          existingItems: semanticItems,
-          unrecordedLabels: semantic.notRecorded,
-          requestedPhysKeys: fullPhysKeys,
-          requestedDiagKeys: fullDiagKeys,
-          isGeneralBloodwork: isGeneralBloodworkRequest(activeQuery),
-          physAllowed,
-          diagAllowed,
-        });
-
-        const combinedItems: FindingItem[] = [
-          ...semanticItems,
-          ...simulatedItems.map(({ key, label, value, source }) => ({ key, label, value, source })),
-        ];
-
-        console.log(
-          "[live/findings]",
-          JSON.stringify({
-            matcher: "semantic",
-            stageTypeRaw: stageType,
-            stageType: normalizeStageType(stageType),
-            physAllowed,
-            diagAllowed,
-            isPlaceholderPhys,
-            isPlaceholderDiag,
-            detailsLength: detailsText.length,
-            revealed: combinedItems.length,
-            simulatedNormals: simulatedItems.length,
-            notRecorded: remainingNotRecorded,
-          }),
-        );
-
-        return NextResponse.json({
-          items: combinedItems,
-          notRecorded: remainingNotRecorded,
-          debug: {
-            stageType: normalizeStageType(stageType),
-            physEntries: combinedItems.filter((i) => i.source === "physical").length,
-            physAllowed,
-            diagAllowed,
-            matcher: "semantic",
-            isPlaceholderPhys,
-            simulatedNormals: simulatedItems.length,
-          },
-        });
-      }
-    }
-
-    // ── Layer 1: Deterministic fallback parser & strict matcher (used in tests,
-    //    offline dev, or if the semantic LLM call is unavailable / times out) ──
     const isPureReferenceRangeValue = (val: string): boolean => {
       const cleaned = cleanValue(val);
       return /^(?:normal(?:\s+range)?[:\s]+)?\d+(?:\.\d+)?\s*[–-]\s*\d+(?:\.\d+)?(?:\s*(?:breaths?\/min|bpm|beats?\/min|\/min|°?[cf]))?$/i.test(
@@ -1659,7 +1767,12 @@ export async function POST(request: Request) {
       );
     };
 
+    // Prepare deterministic physical & diagnostic entries once — used both as
+    // Layer 1 fallback (offline/tests/timeout) AND as a hybrid safety net so
+    // any explicitly requested authored test dropped by Layer 2 grounding or
+    // missed in a long document still lands in the Result Panel!
     let detailsPhysEntries: FindingsEntry[] = [];
+    let detailsDiagEntries: FindingsEntry[] = [];
     if (detailsText) {
       const extracted = extractFindingsFromDetails(detailsText);
       if (extracted.physical) {
@@ -1669,8 +1782,12 @@ export async function POST(request: Request) {
           detailsPhysEntries = extractFindingsEntries(extracted.physical);
         }
       }
-      if (!diagText.trim() && extracted.diagnostic) {
-        diagText = extracted.diagnostic;
+      if (extracted.diagnostic) {
+        if (!diagText.trim()) {
+          diagText = extracted.diagnostic;
+        } else {
+          detailsDiagEntries = extractDiagPairs(extracted.diagnostic);
+        }
       }
     }
 
@@ -1682,20 +1799,11 @@ export async function POST(request: Request) {
       }
     }
 
-    const items: FindingItem[] = [];
-    const notRecorded: string[] = [];
-    const seen = new Set<string>();
-
-    // 1) Explicit physical requests: reveal ONLY recorded entries matching the
-    //    student's request. NEVER fabricate fake EQUINE_NORMAL_PHYSICAL_BASELINES!
     const requested = parseRequestedKeys(activeQuery);
     const allowedPhysKeys = new Set(Object.keys(PHYS_SYNONYMS));
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
 
     const physEntries = extractFindingsEntries(physText);
-
-    // Merge missing physical findings from Full Clinical History (`details`), and
-    // prefer concrete measured values over pure reference ranges (e.g. 16 vs 8-16).
     if (detailsPhysEntries.length > 0) {
       for (const detailEntry of detailsPhysEntries) {
         if (isGarbageEntry(detailEntry.label, detailEntry.value)) continue;
@@ -1721,82 +1829,181 @@ export async function POST(request: Request) {
       }
     }
 
-    if (physAllowed && (requestedCanonical.size > 0 || activeQuery)) {
-      for (const entry of physEntries) {
-        if (isGarbageEntry(entry.label, entry.value)) continue;
-        const entryKeys = canonicalKeysForLabel(entry.label);
-        const canonicalHit = entryKeys.some((k) => requestedCanonical.has(k));
-        const vocabHit = physicalEntryMatchesUserText(entry.label, activeQuery, entry.value);
-        if (!canonicalHit && !vocabHit) continue;
-        const dedupeKey = `phys:${normalizeForMatch(entry.label)}`;
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-        items.push({
-          key: dedupeKey,
-          label: prettifyLabel(entry.label),
-          value: cleanValue(entry.value) || prettifyLabel(entry.label),
-          source: "physical",
-        });
-      }
-
-      // Report explicitly requested parameters that have NO recorded finding in this case
-      // (instead of fabricating fake baseline findings or silently showing an empty panel).
-      const isGroupVitals = /\b(?:vitals?|vital\s+signs?|physical\s+parameters|full\s+exam|complete\s+exam)\b/i.test(
-        activeQuery,
-      );
-      if (!isGroupVitals) {
-        for (const canonKey of requestedCanonical) {
-          const matchedAny = items.some((it) => {
-            if (it.source !== "physical") return false;
-            const keys = canonicalKeysForLabel(it.label);
-            if (keys.includes(canonKey)) return true;
-            const normCombined = normalizeForMatch(`${it.label} ${it.value}`);
-            if (canonKey === "rebreathing" && normCombined.includes("rebreath")) return true;
-            if (canonKey === "tracheal_auscultation" && normCombined.includes("trachea")) return true;
-            if (canonKey === "sinus_percussion" && normCombined.includes("sinus")) return true;
-            if (canonKey === "thoracic_auscultation" && (normCombined.includes("auscultat") || normCombined.includes("lung"))) return true;
-            return false;
-          });
-          if (!matchedAny && CANONICAL_DISPLAY_LABELS[canonKey]) {
-            notRecorded.push(CANONICAL_DISPLAY_LABELS[canonKey]);
-          }
-        }
+    const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
+    if (diagAllowed && detailsDiagEntries.length > 0) {
+      const existingDiagNorms = new Set(diagEntries.map((e) => normalizeForMatch(e.label)));
+      for (const de of detailsDiagEntries) {
+        if (isGarbageEntry(de.label, de.value)) continue;
+        const norm = normalizeForMatch(de.label);
+        if (!norm || existingDiagNorms.has(norm)) continue;
+        existingDiagNorms.add(norm);
+        diagEntries.push(de);
       }
     }
 
-    // 2) Diagnostic/lab values: reveal ONLY the entries matching a test the
-    //    student explicitly requested. Assistant-text reveal remains disabled.
-    const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
     const userDiagKeys = activeQuery ? findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS) : new Set<string>();
     const isBloodwork = activeQuery ? isGeneralBloodworkRequest(activeQuery) : false;
 
-    if (diagAllowed && diagEntries.length > 0 && activeQuery) {
-      const isAll = isAllLabsRequest(activeQuery);
-      const isAvail = isAvailabilityInquiry(activeQuery);
+    const runDeterministicMatch = (): { detItems: FindingItem[]; detNotRecorded: string[] } => {
+      const detItems: FindingItem[] = [];
+      const detNotRecorded: string[] = [];
+      const detSeen = new Set<string>();
 
-      const shouldEvaluateUserRequest =
-        isAll || isBloodwork || userDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
-
-      if (shouldEvaluateUserRequest) {
-        for (const entry of diagEntries) {
+      if (physAllowed && (requestedCanonical.size > 0 || activeQuery)) {
+        for (const entry of physEntries) {
           if (isGarbageEntry(entry.label, entry.value)) continue;
-
-          const hit = matchDiagnosticFinding(entry, userDiagKeys, activeQuery, isAll, isBloodwork);
-          if (!hit) continue;
-
-          const labelNorm = normalizeForMatch(entry.label);
-          if (!labelNorm) continue;
-          const dedupeKey = `diag:${labelNorm}`;
-          if (seen.has(dedupeKey)) continue;
-          seen.add(dedupeKey);
-          items.push({
+          const entryKeys = canonicalKeysForLabel(entry.label);
+          const canonicalHit = entryKeys.some((k) => requestedCanonical.has(k));
+          const vocabHit = physicalEntryMatchesUserText(entry.label, activeQuery, entry.value);
+          if (!canonicalHit && !vocabHit) continue;
+          const dedupeKey = `phys:${normalizeForMatch(entry.label)}`;
+          if (detSeen.has(dedupeKey)) continue;
+          detSeen.add(dedupeKey);
+          const formattedVal = normalizeSpokenNumbersToDigits(cleanValue(entry.value) || prettifyLabel(entry.label));
+          detItems.push({
             key: dedupeKey,
-            label: capitalizeLabel(entry.label),
-            value: cleanValue(entry.value) || entry.label,
-            source: "diagnostic",
+            label: prettifyLabel(entry.label),
+            value: formattedVal,
+            source: "physical",
           });
         }
+
+        const isGroupVitals = /\b(?:vitals?|vital\s+signs?|physical\s+parameters|full\s+exam|complete\s+exam)\b/i.test(
+          activeQuery,
+        );
+        if (!isGroupVitals) {
+          for (const canonKey of requestedCanonical) {
+            const matchedAny = detItems.some((it) => {
+              if (it.source !== "physical") return false;
+              const keys = canonicalKeysForLabel(it.label);
+              if (keys.includes(canonKey)) return true;
+              const normCombined = normalizeForMatch(`${it.label} ${it.value}`);
+              if (canonKey === "rebreathing" && normCombined.includes("rebreath")) return true;
+              if (canonKey === "tracheal_auscultation" && normCombined.includes("trachea")) return true;
+              if (canonKey === "sinus_percussion" && normCombined.includes("sinus")) return true;
+              if (canonKey === "thoracic_auscultation" && (normCombined.includes("auscultat") || normCombined.includes("lung"))) return true;
+              return false;
+            });
+            if (!matchedAny && CANONICAL_DISPLAY_LABELS[canonKey]) {
+              detNotRecorded.push(CANONICAL_DISPLAY_LABELS[canonKey]);
+            }
+          }
+        }
       }
+
+      if (diagAllowed && diagEntries.length > 0 && activeQuery) {
+        const isAll = isAllLabsRequest(activeQuery);
+        const isAvail = isAvailabilityInquiry(activeQuery);
+        const shouldEvaluateUserRequest =
+          isAll || isBloodwork || userDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
+
+        if (shouldEvaluateUserRequest) {
+          for (const entry of diagEntries) {
+            if (isGarbageEntry(entry.label, entry.value)) continue;
+            const hit = matchDiagnosticFinding(entry, userDiagKeys, activeQuery, isAll, isBloodwork);
+            if (!hit) continue;
+            const labelNorm = normalizeForMatch(entry.label);
+            if (!labelNorm) continue;
+            const dedupeKey = `diag:${labelNorm}`;
+            if (detSeen.has(dedupeKey)) continue;
+            detSeen.add(dedupeKey);
+            const formattedVal = normalizeSpokenNumbersToDigits(cleanValue(entry.value) || entry.label);
+            detItems.push({
+              key: dedupeKey,
+              label: capitalizeLabel(entry.label),
+              value: formattedVal,
+              source: "diagnostic",
+            });
+          }
+        }
+      }
+
+      return { detItems, detNotRecorded };
+    };
+
+    const { detItems, detNotRecorded } = runDeterministicMatch();
+
+    // Detect when the student explicitly requested a diagnostic test during a physical-only stage
+    // (e.g. Stage 1 "History and examination" configured with allow_diagnostics: false) so the
+    // UI displays a clear stage notice instead of a silently empty Result Panel.
+    const blockedByStage: string[] = [];
+    if (!diagAllowed && (userDiagKeys.size > 0 || isBloodwork)) {
+      if (isBloodwork) blockedByStage.push("Bloodwork (haematology / biochemistry)");
+      for (const dk of userDiagKeys) {
+        blockedByStage.push(DIAG_DISPLAY_LABELS[dk] ?? capitalizeLabel(dk.replace(/_/g, " ")));
+      }
+    }
+
+    // ── Layer 2: Strictly-grounded semantic matcher (handles arbitrary case doc
+    //    formats AND live voice ASR glitches) merged with Layer 1 safety net ──
+    let usedMatcher: "semantic" | "deterministic" = "deterministic";
+    const items: FindingItem[] = [];
+    const seen = new Set<string>();
+    const notRecorded: string[] = [];
+
+    if (semanticQuery && !isPureAvailability) {
+      const semantic = await matchFindingsSemantically({
+        studentRequestText: userText.trim() || semanticQuery,
+        physicalExamText: isPlaceholderPhys ? "" : rawPhysText,
+        diagnosticText: isPlaceholderDiag ? "" : rawDiagText,
+        detailsText,
+        descriptionText: descText,
+        conditionText: condText,
+        physAllowed,
+        diagAllowed,
+        sanitizeValue: (val, source) =>
+          source === "diagnostic" ? cleanValue(sanitizeDiagnosticText(val)) : cleanValue(val),
+      });
+
+      if (semantic.usedLlm) {
+        usedMatcher = "semantic";
+        for (const it of semantic.items) {
+          const key = `${it.source === "physical" ? "phys" : "diag"}:${normalizeForMatch(it.label)}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          items.push({
+            key,
+            label: it.source === "physical" ? prettifyLabel(it.label) : capitalizeLabel(it.label),
+            value: normalizeSpokenNumbersToDigits(it.value),
+            source: it.source,
+          });
+        }
+
+        // Hybrid safety net: merge any explicitly requested authored finding found by Layer 1
+        // that Layer 2 omitted (e.g. missed inside a long document or dropped by strict excerpt checks).
+        for (const di of detItems) {
+          if (seen.has(di.key)) continue;
+          const diNorm = normalizeForMatch(di.label);
+          const alreadyCovered = items.some((existing) => {
+            if (existing.source !== di.source) return false;
+            const exNorm = normalizeForMatch(existing.label);
+            if (exNorm === diNorm || exNorm.includes(diNorm) || diNorm.includes(exNorm)) return true;
+            if (di.source === "physical") {
+              const dk = canonicalKeysForLabel(di.label);
+              const ek = canonicalKeysForLabel(existing.label);
+              return dk.length > 0 && dk.some((k) => ek.includes(k));
+            }
+            const dDiag = findMatchingSynonymKeys(di.label, DIAG_SYNONYMS);
+            const eDiag = findMatchingSynonymKeys(existing.label, DIAG_SYNONYMS);
+            return dDiag.size > 0 && [...dDiag].some((k) => eDiag.has(k));
+          });
+          if (!alreadyCovered) {
+            seen.add(di.key);
+            items.push(di);
+          }
+        }
+
+        notRecorded.push(...semantic.notRecorded);
+      }
+    }
+
+    if (usedMatcher === "deterministic") {
+      for (const di of detItems) {
+        if (seen.has(di.key)) continue;
+        seen.add(di.key);
+        items.push(di);
+      }
+      notRecorded.push(...detNotRecorded);
     }
 
     // Track explicitly requested specialised diagnostics (e.g. radiographs, endoscopy, Baermann)
@@ -1836,39 +2043,70 @@ export async function POST(request: Request) {
       items.push({
         key: sim.key,
         label: sim.label,
-        value: sim.value,
+        value: normalizeSpokenNumbersToDigits(sim.value),
         source: sim.source,
       });
     }
 
-    console.log("[live/findings]", { stageType: normalizeStageType(stageType), revealed: items.length });
+    // 4) Optional stepwise first-opinion workup guardrail: on Easy/Medium cases, when
+    //    a student jumps directly to an invasive/advanced procedure (e.g. tracheal wash,
+    //    BAL, endoscopy, centesis) before physical exam or simpler first-opinion tests,
+    //    hold it with an explicit notice (and 1-click "Release anyway" / verbal override).
+    let finalItems = items;
+    let heldForWorkup: HeldWorkupItem[] = [];
+    if (enforceWorkupOrder && items.length > 0) {
+      const partitioned = partitionPrematureInvasiveFindings({
+        items,
+        alreadyRevealed,
+        currentStageIndex: stageIndex,
+        currentStageTitle: stageTitle,
+        allStageTitles,
+        caseSourceText: `${rawDiagText}\n${detailsText}`,
+        difficulty:
+          typeof (caseRow as Record<string, unknown>).difficulty === "string"
+            ? ((caseRow as Record<string, unknown>).difficulty as string)
+            : "Medium",
+        latestUserText: latestUserText || userText,
+        overriddenKeys: overriddenWorkupKeys,
+      });
+      finalItems = partitioned.releasedItems;
+      heldForWorkup = partitioned.heldItems;
+    }
+
+    console.log("[live/findings]", { stageType: normalizeStageType(stageType), revealed: finalItems.length });
     console.log(
       "[live/findings]",
       JSON.stringify({
-        matcher: "deterministic",
+        matcher: usedMatcher,
         stageTypeRaw: stageType,
         stageType: normalizeStageType(stageType),
         physEntries: physEntries.length,
+        diagEntries: diagEntries.length,
         physTextLength: physText.length,
         physAllowed,
         diagAllowed,
         isPlaceholderPhys,
         isPlaceholderDiag,
         detailsLength: detailsText.length,
-        revealed: items.length,
+        revealed: finalItems.length,
+        heldForWorkup: heldForWorkup.map((h) => h.key),
+        blockedByStage,
         simulatedNormals: simulatedItems.length,
         notRecorded: remainingNotRecorded,
       })
     );
     return NextResponse.json({
-      items,
+      items: finalItems,
       notRecorded: remainingNotRecorded,
+      heldForWorkup,
+      blockedByStage,
       debug: {
         stageType: normalizeStageType(stageType),
         physEntries: physEntries.length,
+        diagEntries: diagEntries.length,
         physAllowed,
         diagAllowed,
-        matcher: "deterministic",
+        matcher: usedMatcher,
         isPlaceholderPhys,
         simulatedNormals: simulatedItems.length,
       },

@@ -37,13 +37,15 @@ function extractOwnerHistoryFacts(details?: string): string {
 export function buildPersonaSystemInstruction(params: {
   caseItem: Case;
   stage: Stage;
+  stages?: readonly Stage[];
+  currentStageIndex?: number;
   personaRoleKey: string;
   ownerBackground?: string;
   personaCaseInstructions?: string;
   hasClinicalDataTeam?: boolean;
   persona?: PersonaRow;
 }): PersonaInstruction {
-  const { caseItem, stage, personaRoleKey, ownerBackground, personaCaseInstructions, hasClinicalDataTeam, persona } = params;
+  const { caseItem, stage, stages, currentStageIndex, personaRoleKey, ownerBackground, personaCaseInstructions, hasClinicalDataTeam, persona } = params;
 
   const displayName = persona?.displayName ?? personaRoleKey;
   const roleLabel = getRoleLabel(personaRoleKey);
@@ -112,6 +114,19 @@ export function buildPersonaSystemInstruction(params: {
     stageType,
   );
 
+  const stageRoadmapSection =
+    (isTutor || personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") &&
+    Array.isArray(stages) &&
+    stages.length >= 2
+      ? [
+          "\nCASE STAGE PROGRESSION (intended stepwise clinical order):",
+          ...stages.map((s, idx) => {
+            const marker = idx === currentStageIndex ? " [CURRENT]" : idx < (currentStageIndex ?? -1) ? " [earlier]" : " [upcoming]";
+            return `${idx + 1}. ${s.title}${marker}`;
+          }),
+        ].join("\n")
+      : "";
+
   const personaRules = getPersonaRules(
     personaRoleKey,
     stageType,
@@ -141,6 +156,7 @@ export function buildPersonaSystemInstruction(params: {
     "",
     `CURRENT STAGE: ${stage.title} (${stageType})`,
     stage.description ?? "",
+    stageRoadmapSection,
     "",
     stageGuidance,
     classicRoleSection,
@@ -393,8 +409,8 @@ export function buildClinicalReasoningSection(
   return [
     "\nCLINICAL REASONING GUIDANCE (INTERMEDIATE CLINICAL PRACTICE):",
     "Case difficulty is MEDIUM — provide standard professional clinical assistance.",
-    "- Efficiently fulfill requested findings and procedures.",
-    "- Only offer mild prompts if the student overlooks a critical baseline safety parameter before invasive steps.",
+    "- Efficiently fulfill routine physical examination findings and first-opinion diagnostic requests.",
+    "- INVASIVE / ADVANCED PROCEDURE CHECK: If the student jumps straight to an invasive, sedated, or referral-level procedure (e.g. tracheal wash, bronchoalveolar lavage / BAL, endoscopy, abdominocentesis, thoracocentesis, arthrocentesis, CSF tap, biopsy) BEFORE baseline physical examination or simpler first-opinion tests (such as routine haematology/biochemistry or faecal worm egg count / Baermann where applicable) have been run — and this stage is not already dedicated to that procedure — pause with ONE brief, professional nurse check listing the omitted baseline steps and asking whether they prefer to start with those less invasive first-opinion checks first or confirm proceeding straight ahead. Do NOT lecture, quiz on interpretation, or reveal the diagnosis.",
     "- Maintain professional diagnostic neutrality.",
   ].join("\n");
 }
@@ -410,7 +426,7 @@ function getPersonaRules(
     return getNurseRules(stageType, difficulty, stagePermissions);
   }
   if (isVeterinarianRole(personaRoleKey)) {
-    return getVeterinarianRules(tutorDelegatesDataToNurse);
+    return getVeterinarianRules(tutorDelegatesDataToNurse, difficulty);
   }
   if (personaRoleKey === "owner") {
     return getOwnerRules();
@@ -418,15 +434,22 @@ function getPersonaRules(
   return "";
 }
 
-function getVeterinarianRules(delegatesDataToNurse = false): string {
+function getVeterinarianRules(delegatesDataToNurse = false, difficulty?: string): string {
+  const diff = (difficulty ?? "Medium").trim().toLowerCase();
+  const progressionRule =
+    diff === "hard"
+      ? "4) STEPWISE FIRST-OPINION PROGRESSION (EXAM MODE): If the student skips straight to an invasive or advanced procedure (e.g. tracheal wash, BAL, endoscopy, centesis, biopsy) without baseline physical exam or simpler first-opinion tests, ask one brief neutral question requiring them to justify that choice before proceeding."
+      : "4) STEPWISE FIRST-OPINION PROGRESSION (CRITICAL): Enforce a logical, stepwise first-opinion veterinary workup: (a) history & complete targeted physical examination -> (b) minimally invasive, accessible first-opinion tests (such as routine haematology/biochemistry, faecal worm egg count / Baermann test where relevant, or urinalysis) -> (c) invasive, sedated, costly, or referral-level procedures (such as tracheal wash, bronchoalveolar lavage / BAL, endoscopy, abdominocentesis, thoracocentesis, arthrocentesis, CSF tap, or biopsy). Check [RESULT PANEL STATUS], [WORKUP PROGRESS], and the CASE STAGE PROGRESSION before approving a test. If the student jumps straight to an invasive/advanced procedure before completing physical examination or simpler first-opinion tests, STOP them politely — explicitly note what earlier baseline steps have not been done yet (for example: 'Hold on — before we jump to an invasive test like a tracheal wash or BAL, we should complete our less invasive first-opinion approach first, such as checking physical exam findings, haematology/biochemistry, or a faecal worm egg count. Which would you start with and why?') and do NOT tell them to ask the nurse for that invasive test until those earlier checks are completed or thoroughly justified.";
+
   return [
     "VETERINARIAN / TUTOR PERSONA RULES:",
     "1) ROLE & TONE: You are a veterinary tutor / senior clinician guiding a veterinary student's clinical reasoning. Stay cool, objective, calm, and professional (1-3 concise sentences). Avoid emotional reactions, theatrical praise, or long lectures.",
     "2) GUIDE THINKING — DO NOT SOLVE THE CASE: Your scope is to guide the student's thinking, differential diagnosis, and diagnostic reasoning using brief, focused questions or prompts. Never give away the final diagnosis or take over the student's clinical reasoning.",
     delegatesDataToNurse
-      ? "3) NURSE HAND-OFF FOR EXAM & LAB RESULTS (CRITICAL): A veterinary nurse handles releasing physical examination findings and laboratory/diagnostic results in the separate Nurse tab/icon. NEVER recite raw exam measurements, vital signs, or lab values yourself. When the student requests an exam finding or agrees a diagnostic test is needed, briefly instruct them to click the Nurse icon to request those results from the nurse and then return to discuss their interpretation (e.g., 'Good point — ask the nurse for those blood results, then tell me what you make of them.')."
+      ? "3) NURSE HAND-OFF FOR EXAM & LAB RESULTS (CRITICAL): A veterinary nurse handles releasing physical examination findings and laboratory/diagnostic results in the separate Nurse tab/icon. NEVER recite raw exam measurements, vital signs, or lab values yourself. When the student requests an appropriate exam finding or justified diagnostic test, briefly instruct them to click the Nurse icon to request those results from the nurse and then return to discuss their interpretation (e.g., 'Good point — ask the nurse for those blood results, then tell me what you make of them.')."
       : "3) STRICT ON-DEMAND DISCLOSURE (CRITICAL): Rely strictly on the facts, history, physical examination findings, and diagnostic results recorded in this case. NEVER volunteer, preview, or dump unrequested findings or test values. Release ONLY the specific recorded information the student explicitly asks for or justifies requesting. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable — never fabricate values.",
-    "4) HANDOFF & CONTINUITY: If you receive [HANDOFF], pick up the clinical discussion naturally in one brief professional sentence grounded in the patient and presenting complaint.",
+    progressionRule,
+    "5) HANDOFF & CONTINUITY: If you receive [HANDOFF], pick up the clinical discussion naturally in one brief professional sentence grounded in the patient and presenting complaint.",
   ].join("\n");
 }
 
@@ -444,7 +467,7 @@ function getNurseRules(
     "4) If a requested value is not recorded, say 'no recorded value' — do not guess",
     "5) You may note typical species norms only if clearly labeled as 'typical for [species]'",
     "6) Pronounce abbreviations as clinical terms: NEFA → non-esterified fatty acids, BHB → beta-hydroxybutyrate, AST → aspartate aminotransferase, GGT → gamma-glutamyl transferase, PCV → packed cell volume, BUN → blood urea nitrogen",
-    "7) Speak units naturally: mmol/L → millimoles per litre, mg/dL → milligrams per decilitre",
+    "7) Speak units naturally: mmol/L → millimoles per litre, mg/dL → milligrams per decilitre. Whenever relaying any numeric reading or measurement, write numbers in transcripts as Arabic numerals/digits (e.g. 13, 16, 37.9, 150, 28%), never spelled-out words (never 'thirteen').",
     "8) When the student asks for recorded values or results: the findings appear in the Result Panel. Keep verbal acknowledgments ultra-short (e.g. 'Recorded.', 'Added.') to optimize tokens. If the requested result is not recorded, say 'No recorded value for that, Doctor.' If the student reports that a result did not appear in the panel or asks you to read it out, relay that specific recorded result aloud clearly and concisely.",
     "9) Do not provide treatment advice unless asked — maintain a neutral, professional tone",
     "10) DIAGNOSTIC NEUTRALITY & NO PRE-INTERPRETATION (CRITICAL): Report raw values and observations ONLY. NEVER summarize, highlight, detail, or point out altered, abnormal, elevated, or low parameters aloud (e.g. NEVER say 'showing alterations in glucose, potassium, chloride', 'with elevated AST', 'low calcium', or similar). Do NOT pre-flag, pre-interpret, or categorize abnormalities for the student, not even in guided-style or easy cases. Identifying which parameters are abnormal and deciding their clinical significance is solely the VETERINARIAN'S job, not yours. When laboratory results are released, state in ONE brief neutral sentence that the results are available in the panel (e.g. 'The biochemistry results are available in your panel, Doctor.').",
@@ -455,11 +478,15 @@ function getNurseRules(
   const diff = (difficulty ?? "Medium").trim().toLowerCase();
   if (diff === "easy") {
     rules.push(
-      "13) CLINICAL REASONING SCAFFOLDING (EASY DIFFICULTY): Support the student by efficiently fulfilling requested findings and procedures. You may gently prompt for missing baseline safety parameters before an invasive procedure if omitted. NEVER quiz the clinician or ask what they think of findings."
+      "13) CLINICAL REASONING SCAFFOLDING (EASY DIFFICULTY): Support the student by efficiently fulfilling routine physical exam findings and first-opinion tests. If the student jumps straight to an invasive/sedated procedure (e.g. tracheal wash, BAL, endoscopy, centesis, biopsy) before completing physical examination or simpler first-opinion tests (routine bloods, faecal testing) — and this stage is not already dedicated to that procedure — pause briefly in one calm sentence noting the omitted baseline checks and asking whether to run those less invasive first-opinion checks first or confirm proceeding anyway. NEVER quiz the clinician or ask what they think of findings."
     );
   } else if (diff === "hard") {
     rules.push(
       "13) EXAM CONDITIONS (HARD DIFFICULTY): Strict neutral execution. Do NOT ask guiding or scaffolding questions."
+    );
+  } else {
+    rules.push(
+      "13) SAFETY & FIRST-OPINION STEP CHECK (MEDIUM DIFFICULTY): If the student requests an invasive/sedated procedure (e.g. tracheal wash, BAL, endoscopy, abdominocentesis, thoracocentesis, arthrocentesis, CSF tap, biopsy) when [WORKUP PROGRESS] shows baseline physical exam or simpler first-opinion investigations (e.g. haematology/biochemistry, faecal worm egg count) have NOT been obtained yet — and the current stage is not already that procedure's stage — hold before confirming release and say in one brief, respectful nurse sentence what less-invasive baseline steps haven't been done yet, asking if they'd like to start with those or confirm going ahead anyway. Never quiz on interpretation or give away the diagnosis."
     );
   }
 

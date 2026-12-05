@@ -736,7 +736,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     for (const dk of diagKeys) {
       // Single-analyte diagnostic keys (e.g. fibrinogen, saa, albumin, glucose, ck, urea)
       if (dk === "pcv_tpp") {
-        const wantsPcv = /\b(?:pcv|hct|h[ae]matocrit|packed\s+cell\s+volume)\b/i.test(userText);
+        const wantsPcv = /\b(?:pcv|hct|ha?ematocrit|packed\s+cell\s+volume)\b/i.test(userText);
         const wantsTp = /\b(?:tpp|total\s+(?:plasma\s+)?protein|\btp\b)\b/i.test(userText);
         const targets = [
           ...(wantsPcv ? ["PCV"] : []),

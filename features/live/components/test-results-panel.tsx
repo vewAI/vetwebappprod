@@ -5,6 +5,8 @@ import { ClipboardList, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
+
 export type RevealedFinding = {
   key: string;
   label: string;
@@ -16,34 +18,42 @@ export type RevealedFinding = {
 type TestResultsPanelProps = {
   findings: RevealedFinding[];
   notRecorded?: string[];
+  heldForWorkup?: HeldWorkupItem[];
+  blockedByStage?: string[];
+  onReleaseHeldItem?: (key: string) => void;
   defaultOpen?: boolean;
 };
 
 export function TestResultsPanel({
   findings,
   notRecorded = [],
+  heldForWorkup = [],
+  blockedByStage = [],
+  onReleaseHeldItem,
   defaultOpen = false,
 }: TestResultsPanelProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [glow, setGlow] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const prevCountRef = useRef(0);
-  const prevNotRecordedCountRef = useRef(0);
+  const prevNoticeCountRef = useRef(0);
   const glowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Auto-open and highlight the button whenever a new result (or unrecorded notice) arrives.
+  const totalNotices = notRecorded.length + heldForWorkup.length + blockedByStage.length;
+
+  // Auto-open and highlight the button whenever a new result or notice arrives.
   useEffect(() => {
     const hasNewFinding = findings.length > prevCountRef.current;
-    const hasNewNotRecorded = notRecorded.length > prevNotRecordedCountRef.current;
-    if (hasNewFinding || hasNewNotRecorded) {
+    const hasNewNotice = totalNotices > prevNoticeCountRef.current;
+    if (hasNewFinding || hasNewNotice) {
       setIsOpen(true);
       setGlow(true);
       if (glowTimerRef.current) clearTimeout(glowTimerRef.current);
       glowTimerRef.current = setTimeout(() => setGlow(false), 5000);
     }
     prevCountRef.current = findings.length;
-    prevNotRecordedCountRef.current = notRecorded.length;
-  }, [findings.length, notRecorded.length]);
+    prevNoticeCountRef.current = totalNotices;
+  }, [findings.length, totalNotices]);
 
   useEffect(() => {
     return () => {
@@ -81,10 +91,10 @@ export function TestResultsPanel({
           <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-semibold text-white">
             {findings.length}
           </span>
-        ) : notRecorded.length > 0 ? (
+        ) : totalNotices > 0 ? (
           <span
             className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-white"
-            title={`${notRecorded.length} requested item(s) not recorded in case file`}
+            title={`${totalNotices} notice(s) in Result Panel`}
           >
             !
           </span>
@@ -107,7 +117,7 @@ export function TestResultsPanel({
             </Button>
           </div>
 
-          {sorted.length === 0 && notRecorded.length === 0 ? (
+          {sorted.length === 0 && totalNotices === 0 ? (
             <p className="text-xs text-muted-foreground py-4 text-center">
               Results appear here as written text once you request each test or
               exam value.
@@ -151,6 +161,51 @@ export function TestResultsPanel({
                       ))}
                   </tbody>
                 </table>
+              )}
+
+              {/* Invasive/advanced procedures held pending first-opinion baseline steps */}
+              {heldForWorkup.length > 0 && (
+                <div className="space-y-1.5">
+                  {heldForWorkup.map((item) => (
+                    <div
+                      key={item.key}
+                      className="rounded-md border border-amber-400/60 bg-amber-50/70 dark:bg-amber-950/30 px-2.5 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200">
+                          Held — check first-opinion steps first
+                        </p>
+                        {onReleaseHeldItem && (
+                          <button
+                            type="button"
+                            onClick={() => onReleaseHeldItem(item.key)}
+                            className="text-[10px] font-semibold underline text-amber-900 dark:text-amber-100 hover:opacity-80 shrink-0"
+                          >
+                            Release anyway
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-xs font-medium text-amber-950 dark:text-amber-50 mt-0.5">
+                        {item.label}
+                      </p>
+                      <p className="text-xs text-amber-900/85 dark:text-amber-200/90 mt-0.5">
+                        {item.message}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Diagnostic requests blocked because the current stage only unlocks physical exam */}
+              {blockedByStage.length > 0 && (
+                <div className="rounded-md border border-slate-300/70 dark:border-slate-700 bg-muted/40 px-2.5 py-2">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Available in a later diagnostic stage
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {blockedByStage.join(" · ")} — advance stage or enable Labs &amp; diagnostics in Stage Manager.
+                  </p>
+                </div>
               )}
 
               {/* Explicitly requested parameters that have no entry in the case record */}

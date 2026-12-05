@@ -1,4 +1,5 @@
 import type { Message } from "@/features/chat/models/chat";
+import { buildWorkupProgressContext } from "./clinicalWorkupGuard";
 
 export type RevealedFindingSummary = {
   label: string;
@@ -8,6 +9,10 @@ export type RevealedFindingSummary = {
 
 function isVeterinarianViewer(roleKey: string | null): boolean {
   return Boolean(roleKey && (roleKey === "veterinarian" || roleKey.startsWith("veterinarian-")));
+}
+
+function isClinicalStaffViewer(roleKey: string | null): boolean {
+  return roleKey === "veterinary-nurse" || roleKey === "lab-technician";
 }
 
 /**
@@ -29,6 +34,8 @@ export function buildConversationContext(
   opts?: {
     viewerRoleKey?: string | null;
     revealedFindings?: readonly RevealedFindingSummary[];
+    currentStageIndex?: number;
+    allStageTitles?: readonly string[];
   }
 ): string {
   const viewerRoleKey = opts?.viewerRoleKey ?? null;
@@ -47,19 +54,37 @@ export function buildConversationContext(
     })
     .join("\n\n");
 
-  if (!isVeterinarianViewer(viewerRoleKey) || opts?.revealedFindings === undefined) {
+  const isVet = isVeterinarianViewer(viewerRoleKey);
+  const isNurse = isClinicalStaffViewer(viewerRoleKey);
+  if ((!isVet && !isNurse) || opts?.revealedFindings === undefined) {
     return transcript;
   }
 
   const findings = opts.revealedFindings;
-  const statusBlock =
-    findings.length > 0
-      ? [
-          "[RESULT PANEL STATUS — findings the student has already obtained from the nurse so far:]",
-          ...findings.slice(-40).map((f) => `- [${f.source === "physical" ? "Exam" : "Lab/Diag"}] ${f.label}: ${f.value}`),
-          "Do NOT assume the student has seen any finding or test NOT listed above. If another exam parameter or test is needed, guide them to ask the nurse.",
-        ].join("\n")
-      : "[RESULT PANEL STATUS: The student has NOT obtained any physical exam or laboratory results from the nurse yet. Do NOT refer to exam/lab values as if the student has seen them; guide them to ask the nurse when data is needed.]";
+  const blocks: string[] = [];
+  if (transcript) blocks.push(transcript);
 
-  return transcript ? `${transcript}\n\n${statusBlock}` : statusBlock;
+  if (isVet) {
+    const statusBlock =
+      findings.length > 0
+        ? [
+            "[RESULT PANEL STATUS — findings the student has already obtained from the nurse so far:]",
+            ...findings.slice(-40).map((f) => `- [${f.source === "physical" ? "Exam" : "Lab/Diag"}] ${f.label}: ${f.value}`),
+            "Do NOT assume the student has seen any finding or test NOT listed above. If another exam parameter or test is needed, guide them to ask the nurse.",
+          ].join("\n")
+        : "[RESULT PANEL STATUS: The student has NOT obtained any physical exam or laboratory results from the nurse yet. Do NOT refer to exam/lab values as if the student has seen them; guide them to ask the nurse when data is needed.]";
+    blocks.push(statusBlock);
+  }
+
+  if (opts?.allStageTitles && opts.allStageTitles.length > 0) {
+    blocks.push(
+      buildWorkupProgressContext({
+        revealedFindings: findings,
+        currentStageIndex: opts.currentStageIndex,
+        allStageTitles: opts.allStageTitles,
+      }),
+    );
+  }
+
+  return blocks.join("\n\n");
 }

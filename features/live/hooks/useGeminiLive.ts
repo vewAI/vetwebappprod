@@ -9,6 +9,7 @@ import type {
   LiveTokenUsage,
 } from "../types";
 import { appendLiveTextFragment, filterLivePersonaText } from "../utils/filterLiveResponse";
+import { normalizeSpokenNumbersToDigits } from "../utils/normalizeSpokenNumbers";
 import { isLikelyNonEnglish, translateTranscriptToEnglish, UNRECOGNIZED_VOICE_PLACEHOLDER } from "../utils/transcriptLanguage";
 
 export type UseGeminiLiveResult = {
@@ -370,14 +371,15 @@ export function useGeminiLive(
                 }
               }
               const filtered = filterLivePersonaText(spoken);
-              if (!filtered.suppressed && filtered.text.trim()) {
+              const formattedText = normalizeSpokenNumbersToDigits(filtered.text);
+              if (!filtered.suppressed && formattedText.trim()) {
                 const p = personaRef.current;
                 commitMessages([
                   ...messagesRef.current,
                   {
                     id: `entry_${++entryIdCounterRef.current}`,
                     role: "assistant" as const,
-                    content: filtered.text,
+                    content: formattedText,
                     timestamp: new Date().toISOString(),
                     stageIndex: stageIndexRef.current,
                     displayRole: p.displayName,
@@ -404,14 +406,15 @@ export function useGeminiLive(
             // Preserve the partial text spoken up to the point of interruption.
             if (personaRef.current && pendingAssistantRef.current) {
               const filtered = filterLivePersonaText(pendingAssistantRef.current);
-              if (!filtered.suppressed && filtered.text.trim()) {
+              const formattedText = normalizeSpokenNumbersToDigits(filtered.text);
+              if (!filtered.suppressed && formattedText.trim()) {
                 const p = personaRef.current;
                 commitMessages([
                   ...messagesRef.current,
                   {
                     id: `entry_${++entryIdCounterRef.current}`,
                     role: "assistant" as const,
-                    content: `${filtered.text}…`,
+                    content: `${formattedText}…`,
                     timestamp: new Date().toISOString(),
                     stageIndex: stageIndexRef.current,
                     displayRole: p.displayName,

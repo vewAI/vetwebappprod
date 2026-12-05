@@ -21,6 +21,7 @@ import type { LivePersonaDef, LivePersonaRoleKey } from "./live-controls";
 import { LiveControls } from "./live-controls";
 import { ProgressSidebar } from "@/features/chat/components/progress-sidebar";
 import { LiveTranscript } from "./live-transcript";
+import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
 import { TestResultsPanel, type RevealedFinding } from "./test-results-panel";
 import { Notepad } from "@/features/chat/components/notepad";
 import { emitStageEvaluation } from "@/features/chat/utils/stage-eval";
@@ -327,17 +328,32 @@ export function LiveSession({
   // speech settles before the lookup.
   const [revealedFindings, setRevealedFindings] = useState<RevealedFinding[]>([]);
   const [notRecordedFindings, setNotRecordedFindings] = useState<string[]>([]);
+  const [heldForWorkup, setHeldForWorkup] = useState<HeldWorkupItem[]>([]);
+  const [blockedByStage, setBlockedByStage] = useState<string[]>([]);
+  const [overriddenWorkupKeys, setOverriddenWorkupKeys] = useState<string[]>([]);
   const revealedFindingsRef = useRef<RevealedFinding[]>([]);
   revealedFindingsRef.current = revealedFindings;
 
+  const allStageTitles = useMemo(
+    () => progress.stages.map((s) => s.title || "").filter(Boolean),
+    [progress.stages],
+  );
+
   // Ensure findings panel starts completely empty at the beginning of a consultation (stage 0)
-  // and clear stage-scoped "not recorded" notices on stage/case transitions.
+  // and clear stage-scoped notices on stage/case transitions.
   useEffect(() => {
     setNotRecordedFindings([]);
+    setHeldForWorkup([]);
+    setBlockedByStage([]);
     if (progress.currentStageIndex === 0) {
       setRevealedFindings([]);
+      setOverriddenWorkupKeys([]);
     }
   }, [caseItem.id, progress.currentStageIndex]);
+
+  const handleReleaseHeldItem = useCallback((key: string) => {
+    setOverriddenWorkupKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+  }, []);
 
   const isClinicalStaffUserMessage = (
     m: { role: string; stageIndex?: number; content?: string; personaRoleKey?: string },
@@ -354,7 +370,7 @@ export function LiveSession({
     .filter((m) => isClinicalStaffUserMessage(m, progress.currentStageIndex))
     .map((m) => `${m.id}:${m.content.trim()}`)
     .join("\n");
-  const findingsSignatureRef = useRef<string>(`${progress.currentStageIndex}|${initClinicalSig}`);
+  const findingsSignatureRef = useRef<string>(`${progress.currentStageIndex}||${initClinicalSig}`);
   const findingsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const findingsRequestSeqRef = useRef(0);
   useEffect(() => {
@@ -370,7 +386,8 @@ export function LiveSession({
     const clinicalSig = stageClinicalMsgs
       .map((m) => `${m.id}:${m.content.trim()}`)
       .join("\n");
-    const signature = `${progress.currentStageIndex}|${clinicalSig}`;
+    const overrideSig = overriddenWorkupKeys.slice().sort().join(",");
+    const signature = `${progress.currentStageIndex}|${overrideSig}|${clinicalSig}`;
     if (signature === findingsSignatureRef.current) return;
 
     const currentStage = progress.stages[progress.currentStageIndex];
@@ -418,8 +435,8 @@ export function LiveSession({
 
     if (findingsTimerRef.current) clearTimeout(findingsTimerRef.current);
     const reqSeq = ++findingsRequestSeqRef.current;
-    findingsTimerRef.current = setTimeout(async () => {
-      findingsSignatureRef.current = signature;
+
+    const executeLookup = async (attempt: number) => {
       try {
         // Keep the most recent 1800 chars so late requests in long multi-loop fluid stages
         // are never truncated (earlier revealed findings remain accumulated in state).
@@ -444,25 +461,57 @@ export function LiveSession({
             assistantText: lastAssistant?.content ?? "",
             stageType: normalizedCurrentStageType,
             stageId: currentStage?.id ?? "",
+            stageIndex: progress.currentStageIndex,
+            stageTitle: currentStage?.title ?? "",
+            allStageTitles,
             personaRoleKey: requestRoleKey,
+            enforceWorkupOrder: true,
+            overriddenWorkupKeys,
+            revealedFindings: revealedFindingsRef.current.map((f) => ({
+              key: f.key,
+              label: f.label,
+              source: f.source,
+            })),
           }),
         });
         if (reqSeq !== findingsRequestSeqRef.current) return;
         if (!res.ok) {
           console.warn("[findings] lookup failed:", res.status);
+          // Retry once on transient server errors instead of permanently marking the signature complete
+          if (attempt === 0 && res.status >= 500) {
+            findingsTimerRef.current = setTimeout(() => {
+              void executeLookup(1);
+            }, 1500);
+          }
           return;
         }
         const data = await res.json();
         if (reqSeq !== findingsRequestSeqRef.current) return;
+        findingsSignatureRef.current = signature;
         const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
         const rawNotRecorded: string[] = Array.isArray(data.notRecorded)
           ? data.notRecorded.filter(
               (s: unknown): s is string => typeof s === "string" && s.trim().length > 0,
             )
           : [];
+        const rawHeld: HeldWorkupItem[] = Array.isArray(data.heldForWorkup)
+          ? data.heldForWorkup.filter(
+              (h: unknown): h is HeldWorkupItem =>
+                Boolean(h) &&
+                typeof h === "object" &&
+                typeof (h as HeldWorkupItem).key === "string" &&
+                typeof (h as HeldWorkupItem).label === "string",
+            )
+          : [];
+        const rawBlocked: string[] = Array.isArray(data.blockedByStage)
+          ? data.blockedByStage.filter(
+              (s: unknown): s is string => typeof s === "string" && s.trim().length > 0,
+            )
+          : [];
         console.log(
-          `[findings] revealed: ${items.length} | notRecorded: ${rawNotRecorded.length} | matcher=${data.debug?.matcher ?? "unknown"} stage=${data.debug?.stageType} physEntries=${data.debug?.physEntries} physAllowed=${data.debug?.physAllowed}`,
+          `[findings] revealed: ${items.length} | held: ${rawHeld.length} | blocked: ${rawBlocked.length} | notRecorded: ${rawNotRecorded.length} | matcher=${data.debug?.matcher ?? "unknown"} stage=${data.debug?.stageType} physEntries=${data.debug?.physEntries} diagEntries=${data.debug?.diagEntries ?? 0} physAllowed=${data.debug?.physAllowed} diagAllowed=${data.debug?.diagAllowed}`,
           items,
+          rawHeld,
           rawNotRecorded,
         );
         const nextKnownLabels = new Set(
@@ -480,6 +529,8 @@ export function LiveSession({
             return fresh.length > 0 ? [...prev, ...fresh] : prev;
           });
         }
+        setHeldForWorkup(rawHeld);
+        setBlockedByStage(Array.from(new Set(rawBlocked)));
         const dedupedNotRecorded: string[] = [];
         const seenNotRecorded = new Set<string>();
         for (const label of rawNotRecorded) {
@@ -499,14 +550,30 @@ export function LiveSession({
           return dedupedNotRecorded;
         });
       } catch {
-        // non-critical: panel stays as-is
+        if (reqSeq === findingsRequestSeqRef.current && attempt === 0) {
+          findingsTimerRef.current = setTimeout(() => {
+            void executeLookup(1);
+          }, 1500);
+        }
       }
+    };
+
+    findingsTimerRef.current = setTimeout(() => {
+      void executeLookup(0);
     }, 600);
 
     return () => {
       if (findingsTimerRef.current) clearTimeout(findingsTimerRef.current);
     };
-  }, [live.messages, caseItem.id, caseItem.selectedPersonaRoles, progress.currentStageIndex, progress.stages]);
+  }, [
+    live.messages,
+    caseItem.id,
+    caseItem.selectedPersonaRoles,
+    progress.currentStageIndex,
+    progress.stages,
+    allStageTitles,
+    overriddenWorkupKeys,
+  ]);
 
   // Auto-save messages debounced 2s after last change
   useEffect(() => {
@@ -666,6 +733,8 @@ export function LiveSession({
             buildConversationContext(live.messages, {
               viewerRoleKey: persona.roleKey,
               revealedFindings: revealedFindingsRef.current,
+              currentStageIndex: progress.currentStageIndex,
+              allStageTitles,
             }),
           );
         } else if (persona.roleKey === "owner") {
@@ -756,6 +825,8 @@ export function LiveSession({
             buildConversationContext(live.messages, {
               viewerRoleKey: persona.roleKey,
               revealedFindings: revealedFindingsRef.current,
+              currentStageIndex: progress.currentStageIndex,
+              allStageTitles,
             }),
           );
         } else if (persona.roleKey === "owner") {
@@ -839,6 +910,8 @@ export function LiveSession({
         buildConversationContext(live.messages, {
           viewerRoleKey: persona.roleKey,
           revealedFindings: revealedFindingsRef.current,
+          currentStageIndex: progress.currentStageIndex,
+          allStageTitles,
         }),
       );
 
@@ -1545,7 +1618,13 @@ export function LiveSession({
             </div>
 
             {/* Test results panel */}
-            <TestResultsPanel findings={revealedFindings} notRecorded={notRecordedFindings} />
+            <TestResultsPanel
+              findings={revealedFindings}
+              notRecorded={notRecordedFindings}
+              heldForWorkup={heldForWorkup}
+              blockedByStage={blockedByStage}
+              onReleaseHeldItem={handleReleaseHeldItem}
+            />
 
             {/* P2.4: Notepad toggle */}
             <Button
