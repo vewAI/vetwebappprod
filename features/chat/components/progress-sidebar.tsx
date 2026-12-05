@@ -1,12 +1,21 @@
 "use client";
 
-import { CheckCircle, Circle, ChevronLeft, Lightbulb, RotateCcw } from "lucide-react";
+import type { CSSProperties } from "react";
+import { CheckCircle, Circle, ChevronLeft, Lightbulb, RotateCcw, Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import type { Case } from "@/features/case-selection/models/case";
 import type { Stage } from "@/features/stages/types";
 import { getStudentGuidance } from "@/features/stages/services/studentGuidance";
+import {
+  computeStageElapsedRatio,
+  formatStageDurationBadge,
+  formatStageTimerDisplay,
+  getStagePacingMilestone,
+  resolveStageDurationMinutes,
+  type StageTimerMode,
+} from "@/features/stages/utils/stageTimer";
 
 type ProgressSidebarProps = {
   caseItem: Case;
@@ -17,10 +26,59 @@ type ProgressSidebarProps = {
   /** Live sessions: explicit "start over" action (creates a fresh attempt). */
   onRestartCase?: () => void;
   isRestarting?: boolean;
+  /** Live sessions: remaining seconds for the active stage (negative when in overtime). */
+  stageSecondsLeft?: number;
+  /** Live sessions: total configured/suggested seconds for the active stage. */
+  stageDurationSeconds?: number;
+  /** Live sessions: timer mode for the active stage. */
+  stageTimerMode?: StageTimerMode;
+  /** Live sessions: overall continuous wall-clock elapsed text (e.g. "12:34"). */
+  sessionElapsedText?: string;
+  /** Live sessions: planned total case time across all stages (e.g. "45:00"). */
+  sessionTotalText?: string;
 };
 
-export function ProgressSidebar({ caseItem, stages, currentStageIndex, onStageSelect, guidedMode, onRestartCase, isRestarting }: ProgressSidebarProps) {
+export function ProgressSidebar({
+  caseItem,
+  stages,
+  currentStageIndex,
+  onStageSelect,
+  guidedMode,
+  onRestartCase,
+  isRestarting,
+  stageSecondsLeft,
+  stageDurationSeconds,
+  stageTimerMode,
+  sessionElapsedText,
+  sessionTotalText,
+}: ProgressSidebarProps) {
   const currentStage = stages[currentStageIndex];
+  const hasLiveActiveFill =
+    typeof stageSecondsLeft === "number" &&
+    typeof stageDurationSeconds === "number" &&
+    stageDurationSeconds > 0 &&
+    stageTimerMode !== undefined &&
+    stageTimerMode !== "none";
+  const activeElapsedRatio = hasLiveActiveFill
+    ? computeStageElapsedRatio(stageSecondsLeft, stageDurationSeconds)
+    : 0;
+  const activeElapsedPercent = Math.round(activeElapsedRatio * 1000) / 10;
+  const activeMilestone = hasLiveActiveFill
+    ? getStagePacingMilestone(stageSecondsLeft, stageDurationSeconds)
+    : "ok";
+  const activeIsAmber =
+    hasLiveActiveFill &&
+    stageTimerMode === "suggested" &&
+    (activeMilestone === "approaching" || activeMilestone === "elapsed");
+  const activeIsUrgent =
+    hasLiveActiveFill &&
+    stageTimerMode === "countdown" &&
+    stageSecondsLeft > 0 &&
+    stageSecondsLeft <= 20;
+  const activeTimerDisplay = hasLiveActiveFill
+    ? formatStageTimerDisplay(stageSecondsLeft, stageTimerMode)
+    : null;
+  const completedCount = stages.filter((s) => s.completed).length;
 
   return (
     <div className="flex h-full flex-col border-r bg-muted/20">
@@ -55,22 +113,133 @@ export function ProgressSidebar({ caseItem, stages, currentStageIndex, onStageSe
 
       <div className="flex-1 overflow-y-auto p-4">
         <h3 className="mb-3 text-sm font-medium">Case Progress</h3>
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           {stages.map((stage, index) => {
+            const isCurrent = currentStageIndex === index;
             const isFuture = index > currentStageIndex;
+            const isCompleted = Boolean(stage.completed) || index < currentStageIndex;
             const visibleLabel = isFuture ? "Upcoming Stage" : stage.title;
+            const suggestedMinutes = resolveStageDurationMinutes(stage);
+            const durationBadge =
+              suggestedMinutes !== null ? formatStageDurationBadge(suggestedMinutes) : null;
+            const showTimedFill = isCurrent && hasLiveActiveFill;
+            const fillColor = activeIsUrgent
+              ? "rgb(239 68 68 / 0.28)"
+              : activeIsAmber
+                ? "rgb(245 158 11 / 0.30)"
+                : "rgb(16 185 129 / 0.30)";
+            const statusSubtext =
+              showTimedFill && activeTimerDisplay
+                ? activeTimerDisplay.isOvertime
+                  ? `${activeTimerDisplay.text} over suggested time`
+                  : `${activeTimerDisplay.text} remaining`
+                : null;
+            const progressAriaLabel = showTimedFill
+              ? `${stage.title}: ${Math.round(activeElapsedRatio * 100)}% of ${durationBadge ?? "stage time"} elapsed${statusSubtext ? `, ${statusSubtext}` : ""}`
+              : undefined;
+
             return (
-            <button
-              key={stage.id}
-              onClick={() => onStageSelect(index)}
-              className={cn(
-                "flex w-full items-center rounded-md px-3 py-2 text-sm transition-colors",
-                currentStageIndex === index ? "bg-primary text-primary-foreground" : "hover:bg-muted",
-              )}
-            >
-              {stage.completed ? <CheckCircle className="mr-2 h-4 w-4 text-green-500" /> : <Circle className="mr-2 h-4 w-4" />}
-              <span className="text-left">{visibleLabel}</span>
-            </button>
+              <button
+                type="button"
+                key={stage.id}
+                onClick={() => onStageSelect(index)}
+                aria-current={isCurrent ? "step" : undefined}
+                data-testid={isCurrent ? "active-stage-progress-row" : `stage-progress-row-${index}`}
+                className={cn(
+                  "relative flex w-full items-start gap-2 overflow-hidden rounded-md px-3 py-2 text-left text-sm transition-colors",
+                  showTimedFill
+                    ? activeIsUrgent
+                      ? "border border-red-500/50 bg-red-500/10 text-foreground"
+                      : activeIsAmber
+                        ? "border border-amber-500/50 bg-amber-500/10 text-foreground dark:bg-amber-950/30"
+                        : "border border-emerald-600/45 bg-emerald-500/10 text-foreground dark:border-emerald-400/40 dark:bg-emerald-950/30"
+                    : isCurrent
+                      ? "bg-primary text-primary-foreground"
+                      : isCompleted
+                        ? "bg-emerald-500/10 text-foreground hover:bg-emerald-500/15 dark:bg-emerald-950/25"
+                        : "hover:bg-muted",
+                )}
+              >
+                {showTimedFill && (
+                  <>
+                    <progress
+                      data-testid="active-stage-time-fill"
+                      className="stage-progress-bar pointer-events-none absolute inset-0 h-full w-full"
+                      value={activeElapsedRatio}
+                      max={1}
+                      aria-label={progressAriaLabel}
+                      style={{ "--stage-progress-fill": fillColor } as CSSProperties}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "pointer-events-none absolute bottom-0 left-0 h-0.5 transition-[width] duration-1000 ease-linear motion-reduce:transition-none",
+                        activeIsUrgent
+                          ? "bg-red-500"
+                          : activeIsAmber
+                            ? "bg-amber-500"
+                            : "bg-emerald-600 dark:bg-emerald-400",
+                      )}
+                      style={{ width: `${activeElapsedPercent}%` }}
+                    />
+                  </>
+                )}
+
+                {isCompleted ? (
+                  <CheckCircle className="relative z-10 mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Circle
+                    className={cn(
+                      "relative z-10 mt-0.5 h-4 w-4 shrink-0",
+                      showTimedFill &&
+                        (activeIsUrgent
+                          ? "text-red-600 dark:text-red-400"
+                          : activeIsAmber
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-emerald-700 dark:text-emerald-300"),
+                    )}
+                  />
+                )}
+
+                <span className="relative z-10 flex min-w-0 flex-1 flex-col">
+                  <span className="flex items-start justify-between gap-2">
+                    <span className={cn("min-w-0 break-words leading-snug", isCurrent && "font-medium")}>
+                      {visibleLabel}
+                    </span>
+                    {durationBadge && (
+                      <span
+                        data-testid={`stage-duration-badge-${index}`}
+                        className={cn(
+                          "shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none tabular-nums",
+                          showTimedFill
+                            ? activeIsAmber
+                              ? "bg-amber-500/20 text-amber-800 dark:text-amber-200"
+                              : "bg-emerald-600/15 text-emerald-900 dark:bg-emerald-400/20 dark:text-emerald-100"
+                            : isCurrent
+                              ? "bg-primary-foreground/20 text-primary-foreground"
+                              : "bg-muted text-muted-foreground",
+                        )}
+                      >
+                        {durationBadge}
+                      </span>
+                    )}
+                  </span>
+                  {statusSubtext && (
+                    <span
+                      className={cn(
+                        "mt-0.5 text-[11px] leading-tight tabular-nums",
+                        activeIsUrgent
+                          ? "font-medium text-red-700 dark:text-red-300"
+                          : activeIsAmber
+                            ? "font-medium text-amber-800 dark:text-amber-200"
+                            : "text-emerald-900/80 dark:text-emerald-100/85",
+                      )}
+                    >
+                      {statusSubtext}
+                    </span>
+                  )}
+                </span>
+              </button>
             );
           })}
         </div>
@@ -124,17 +293,34 @@ export function ProgressSidebar({ caseItem, stages, currentStageIndex, onStageSe
 
       <div className="border-t p-4">
         <div className="text-sm text-muted-foreground">
+          {sessionElapsedText && (
+            <div
+              data-testid="sidebar-session-timer"
+              className="mb-2 flex items-center justify-between text-xs tabular-nums"
+            >
+              <span className="inline-flex items-center gap-1">
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                Session time
+              </span>
+              <span className="font-medium text-foreground">
+                {sessionElapsedText}
+                {sessionTotalText ? (
+                  <span className="font-normal text-muted-foreground"> / {sessionTotalText}</span>
+                ) : null}
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <span>Progress</span>
             <span>
-              {stages.filter((s) => s.completed).length}/{stages.length}
+              {completedCount}/{stages.length}
             </span>
           </div>
           <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
             <div
               className="h-full bg-primary transition-all"
               style={{
-                width: `${(stages.filter((s) => s.completed).length / stages.length) * 100}%`,
+                width: `${stages.length > 0 ? (completedCount / stages.length) * 100 : 0}%`,
               }}
             />
           </div>

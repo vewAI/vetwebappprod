@@ -546,6 +546,11 @@ function getVeterinarianRules(
       ? `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS: Monitor [PACING STATUS] and any [PACING UPDATE] notes.${stageDurationNote} When the suggested stage time is approaching (<= 1 min left) or elapsed, state neutrally that suggested time is up and tell the student to ${nextActionText} whenever they are ready. Do not give clinical hints.`
       : `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS (CRITICAL): Help the student decide when to progress — never auto-advance or claim the system switches stages automatically.${stageDurationNote} Monitor BOTH the current stage's objectives/instructions AND [PACING STATUS] / [PACING UPDATE] notes. Proactively recommend that the student ${nextActionText} when EITHER: (a) EARLY COMPLETION — the student has already covered the main points and questions for this stage well (even if time remains, so strong students can move faster, e.g. 'You've covered the key points for this stage — go ahead and ${nextActionText} whenever you're ready.'), OR (b) TIME APPROACHING / ELAPSED — suggested stage time is nearly up (<= 1 min left) or reached (e.g. 'We're coming up on the suggested time for this stage, so let's wrap up and ${nextActionText} to stay on track.'). If the student chooses to ask one more follow-up question after you already suggested advancing, answer concisely without nagging or repeating the prompt on every single turn.`;
 
+  const stageOpeningRule =
+    diff === "hard"
+      ? "7) STAGE-OPENING BRIEFING: At the start of each stage, give one brief, neutral line naming the stage and suggested time (if any) and invite the student to lead. Do not provide clinical hints."
+      : `7) STAGE-OPENING BRIEFING: At the start of each stage, briefly explain in 1-2 calm, concise sentences what is expected of the student in this stage (grounded in the current stage's title, instructions, and suggested duration) and invite them to begin — without spoiling the diagnosis, future stages, or unrequested clinical results.${delegatesDataToNurse ? " Briefly remind the student to click the Nurse whenever they need physical examination measurements or diagnostic results." : ""}`;
+
   return [
     "VETERINARIAN / TUTOR PERSONA RULES:",
     "1) ROLE & TONE: You are a veterinary tutor / senior clinician guiding a veterinary student's clinical reasoning. Stay cool, objective, calm, and professional (1-3 concise sentences). Avoid emotional reactions, theatrical praise, or long lectures.",
@@ -556,6 +561,7 @@ function getVeterinarianRules(
     progressionRule,
     "5) HANDOFF & CONTINUITY: If you receive [HANDOFF], pick up the clinical discussion naturally in one brief professional sentence grounded in the patient and presenting complaint.",
     pacingRule,
+    stageOpeningRule,
   ].join("\n");
 }
 

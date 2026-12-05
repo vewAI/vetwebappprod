@@ -49,6 +49,46 @@ describe("LiveControls persona switcher", () => {
     expect(html).toContain('data-persona="veterinary-nurse"');
     expect(html).not.toContain('data-persona="owner"');
     expect(html).toContain("You are talking to VET");
+    expect(html).toContain('data-testid="switch-callout-veterinary-nurse"');
+    expect(html).toContain("Click to talk to nurse");
+    expect(html).not.toContain('data-testid="switch-callout-veterinarian"');
+
+    const nurseActiveHtml = renderToStaticMarkup(
+      <LiveControls
+        status="connected"
+        isRecording={false}
+        isSpeaking={false}
+        isTextMode={false}
+        textInput=""
+        canAdvance={false}
+        isMuted={false}
+        showAdvanceHint={false}
+        personas={[
+          {
+            roleKey: "veterinarian",
+            label: "VET",
+            fallbackText: "VET",
+            isActive: false,
+          },
+          {
+            roleKey: "veterinary-nurse",
+            label: "NURSE",
+            fallbackText: "NUR",
+            isActive: true,
+          },
+        ]}
+        onToggleMic={vi.fn()}
+        onSelectPersona={vi.fn()}
+        onTextInputChange={vi.fn()}
+        onSendText={vi.fn()}
+        onAdvanceStage={vi.fn()}
+        onEndSession={vi.fn()}
+        onToggleMute={vi.fn()}
+      />,
+    );
+    expect(nurseActiveHtml).toContain('data-testid="switch-callout-veterinarian"');
+    expect(nurseActiveHtml).toContain("Click to talk to vet");
+    expect(nurseActiveHtml).not.toContain('data-testid="switch-callout-veterinary-nurse"');
   });
 });
 

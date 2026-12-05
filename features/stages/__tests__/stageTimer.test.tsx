@@ -2,9 +2,11 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
+  computeStageElapsedRatio,
   extractSuggestedDurationsByTitle,
   formatElapsedClock,
   formatPacingStatusForPrompt,
+  formatStageDurationBadge,
   formatStageTimerDisplay,
   getStagePacingMilestone,
   matchSuggestedMinutesForStage,
@@ -14,6 +16,9 @@ import {
 } from "@/features/stages/utils/stageTimer";
 import { normalizeExtractedStages } from "@/features/stages/services/stageExtractor";
 import { LiveControls } from "@/features/live/components/live-controls";
+import { ProgressSidebar } from "@/features/chat/components/progress-sidebar";
+import type { Case } from "@/features/case-selection/models/case";
+import type { Stage } from "@/features/stages/types";
 
 describe("stageTimer helpers & coughing horse 45-minute schedule", () => {
   const scheduleDoc = `
@@ -207,5 +212,87 @@ Total — 45 min, including group discussion.
     expect(html).toContain("data-testid=\"suggested-stage-timer\"");
     expect(html).toContain("00:45");
     expect(html).toContain("border-amber-400");
+  });
+
+  it("computes clamped stage elapsed ratio and renders per-stage duration badges + live fill bar in ProgressSidebar without spoiling upcoming stage titles", () => {
+    expect(computeStageElapsedRatio(360, 360)).toBe(0);
+    expect(computeStageElapsedRatio(180, 360)).toBe(0.5);
+    expect(computeStageElapsedRatio(0, 360)).toBe(1);
+    expect(computeStageElapsedRatio(-45, 360)).toBe(1);
+    expect(formatStageDurationBadge(6)).toBe("6 min");
+    expect(formatStageDurationBadge(4.5)).toBe("4.5 min");
+
+    const mockCase = {
+      id: "case-horse",
+      title: "Chronic Coughing Horse",
+      species: "Equine",
+      category: "Internal Medicine",
+    } as unknown as Case;
+
+    const stages: Stage[] = [
+      {
+        id: "s1",
+        title: "History and examination",
+        completed: true,
+        role: "Veterinarian",
+        settings: { suggested_duration_minutes: 6, timer_mode: "suggested" },
+      } as unknown as Stage,
+      {
+        id: "s2",
+        title: "Initial investigations and haematology",
+        completed: false,
+        role: "Veterinarian",
+        settings: { suggested_duration_minutes: 7, timer_mode: "suggested" },
+      } as unknown as Stage,
+      {
+        id: "s3",
+        title: "Bronchoalveolar lavage (BAL)",
+        completed: false,
+        role: "Veterinarian",
+        settings: { suggested_duration_minutes: 4, timer_mode: "suggested" },
+      } as unknown as Stage,
+    ];
+
+    const midHtml = renderToStaticMarkup(
+      <ProgressSidebar
+        caseItem={mockCase}
+        stages={stages}
+        currentStageIndex={1}
+        onStageSelect={vi.fn()}
+        stageSecondsLeft={210}
+        stageDurationSeconds={420}
+        stageTimerMode="suggested"
+        sessionElapsedText="09:30"
+        sessionTotalText="17:00"
+      />,
+    );
+    expect(midHtml).toContain("History and examination");
+    expect(midHtml).toContain("Initial investigations and haematology");
+    expect(midHtml).toContain("Upcoming Stage");
+    expect(midHtml).not.toContain("Bronchoalveolar lavage (BAL)");
+    expect(midHtml).toContain("6 min");
+    expect(midHtml).toContain("7 min");
+    expect(midHtml).toContain("4 min");
+    expect(midHtml).toContain('data-testid="active-stage-time-fill"');
+    expect(midHtml).toContain('value="0.5"');
+    expect(midHtml).toContain("03:30 remaining");
+    expect(midHtml).toContain('data-testid="sidebar-session-timer"');
+    expect(midHtml).toContain("09:30");
+    expect(midHtml).toContain("/ 17:00");
+
+    const overtimeHtml = renderToStaticMarkup(
+      <ProgressSidebar
+        caseItem={mockCase}
+        stages={stages}
+        currentStageIndex={1}
+        onStageSelect={vi.fn()}
+        stageSecondsLeft={-30}
+        stageDurationSeconds={420}
+        stageTimerMode="suggested"
+      />,
+    );
+    expect(overtimeHtml).toContain('value="1"');
+    expect(overtimeHtml).toContain("+00:30 over suggested time");
+    expect(overtimeHtml).toContain("border-amber-500/50");
   });
 });

@@ -2,7 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Mic, MicOff, Send, SkipForward, PhoneOff, Volume2, VolumeX, Hand, Pause, Play, Clock } from "lucide-react";
+import { Mic, MicOff, Send, SkipForward, PhoneOff, Volume2, VolumeX, Hand, Pause, Play, Clock, ChevronLeft, ChevronRight } from "lucide-react";
 import type { LiveSessionStatus } from "../types";
 import { StageAdvanceHint } from "./stage-advance-hint";
 import { PersonaButton } from "@/features/chat/components/PersonaButton";
@@ -10,6 +10,19 @@ import { PersonaButton } from "@/features/chat/components/PersonaButton";
 import type { StageTimerMode } from "@/features/stages/utils/stageTimer";
 
 export type LivePersonaRoleKey = "owner" | "veterinary-nurse" | "veterinarian" | "lab-technician";
+
+function getSwitchPersonaCallout(roleKey: LivePersonaRoleKey): string {
+  switch (roleKey) {
+    case "veterinary-nurse":
+      return "Click to talk to nurse";
+    case "veterinarian":
+      return "Click to talk to vet";
+    case "owner":
+      return "Click to talk to owner";
+    case "lab-technician":
+      return "Click to talk to lab tech";
+  }
+}
 
 export type LivePersonaDef = {
   roleKey: LivePersonaRoleKey;
@@ -143,22 +156,34 @@ export function LiveControls({
       )}
 
       {/* Legacy-style persona switcher around the central microphone. */}
-      <div className="flex w-full max-w-3xl items-center justify-center gap-1.5 sm:gap-4">
+      <div className="flex w-full max-w-4xl items-center justify-center gap-1.5 sm:gap-4">
         {leftPersonas.length > 0 && (
           <div className="flex items-center gap-2 sm:gap-3">
             {leftPersonas.map((persona) => (
-              <PersonaButton
-                key={persona.roleKey}
-                roleKey={persona.roleKey}
-                label={persona.label}
-                portraitUrl={persona.portraitUrl}
-                fallbackText={persona.fallbackText}
-                isActive={persona.isActive}
-                onClick={() => onSelectPersona(persona.roleKey)}
-                testId={`live-persona-${persona.roleKey}`}
-                align="end"
-                compact
-              />
+              <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
+                {!persona.isActive && personas.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPersona(persona.roleKey)}
+                    data-testid={`switch-callout-${persona.roleKey}`}
+                    className="hidden sm:inline-flex items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span>{getSwitchPersonaCallout(persona.roleKey)}</span>
+                    <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  </button>
+                )}
+                <PersonaButton
+                  roleKey={persona.roleKey}
+                  label={persona.label}
+                  portraitUrl={persona.portraitUrl}
+                  fallbackText={persona.fallbackText}
+                  isActive={persona.isActive}
+                  onClick={() => onSelectPersona(persona.roleKey)}
+                  testId={`live-persona-${persona.roleKey}`}
+                  align="end"
+                  compact
+                />
+              </div>
             ))}
           </div>
         )}
@@ -201,18 +226,30 @@ export function LiveControls({
         <div className="flex items-center gap-2 sm:gap-3">
           {rightPersonas.map((persona) =>
             persona ? (
-              <PersonaButton
-                key={persona.roleKey}
-                roleKey={persona.roleKey}
-                label={persona.label}
-                portraitUrl={persona.portraitUrl}
-                fallbackText={persona.fallbackText}
-                isActive={persona.isActive}
-                onClick={() => onSelectPersona(persona.roleKey)}
-                testId={`live-persona-${persona.roleKey}`}
-                align="start"
-                compact
-              />
+              <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
+                <PersonaButton
+                  roleKey={persona.roleKey}
+                  label={persona.label}
+                  portraitUrl={persona.portraitUrl}
+                  fallbackText={persona.fallbackText}
+                  isActive={persona.isActive}
+                  onClick={() => onSelectPersona(persona.roleKey)}
+                  testId={`live-persona-${persona.roleKey}`}
+                  align="start"
+                  compact
+                />
+                {!persona.isActive && personas.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPersona(persona.roleKey)}
+                    data-testid={`switch-callout-${persona.roleKey}`}
+                    className="hidden sm:inline-flex items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ChevronLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{getSwitchPersonaCallout(persona.roleKey)}</span>
+                  </button>
+                )}
+              </div>
             ) : null,
           )}
         </div>

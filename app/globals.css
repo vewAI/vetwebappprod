@@ -241,3 +241,36 @@ html {
   scrollbar-width: none;
 }
 
+/* Semantic native <progress> fill used behind active Case Progress stage rows. */
+progress.stage-progress-bar {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  background: transparent;
+}
+
+progress.stage-progress-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.stage-progress-bar::-webkit-progress-value {
+  background: var(--stage-progress-fill, rgb(16 185 129 / 0.28));
+  transition: inline-size 1s linear, background-color 0.3s ease;
+}
+
+progress.stage-progress-bar::-moz-progress-bar {
+  background: var(--stage-progress-fill, rgb(16 185 129 / 0.28));
+  transition: inline-size 1s linear, background-color 0.3s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.stage-progress-bar::-webkit-progress-value {
+    transition: none;
+  }
+
+  progress.stage-progress-bar::-moz-progress-bar {
+    transition: none;
+  }
+}
+

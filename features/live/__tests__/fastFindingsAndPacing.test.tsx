@@ -4,7 +4,7 @@ import { parseRequestedKeys } from "@/features/chat/services/physFinder";
 import { resolveUnrecordedWithNormalSimulation } from "@/features/live/services/normalRangeSimulator";
 import { DEFAULT_EQUINE_NURSE } from "@/features/personas/data/defaultNurseSpecializations";
 import { buildPersonaSystemInstruction } from "@/features/live/services/systemInstructionBuilder";
-import { buildConversationContext } from "@/features/live/utils/conversationContext";
+import { buildConversationContext, buildTutorStageBriefingTrigger } from "@/features/live/utils/conversationContext";
 import { DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
 import type { Case } from "@/features/case-selection/models/case";
 import type { Stage } from "@/features/stages/types";
@@ -215,8 +215,41 @@ describe("fast-path findings, expanded equine normal-range baseline, and tutor p
 
     expect(vetPrompt).toContain(DISCLAIMER_SUPPRESSION);
     expect(vetPrompt).toContain("STAGE PACING & NEXT-STAGE RECOMMENDATIONS");
+    expect(vetPrompt).toContain("STAGE-OPENING BRIEFING");
     expect(vetPrompt).toContain("Initial investigations and haematology");
     expect(vetPrompt).toContain("6 min");
+
+    const stage1Trigger = buildTutorStageBriefingTrigger({
+      stageTitle: "History and examination",
+      stageDescription: "Review history and perform physical exam",
+      suggestedMinutes: 6,
+      isFirstStage: true,
+      hasNurse: true,
+      difficulty: "Medium",
+    });
+    expect(stage1Trigger.startsWith("[SYS_TRIGGER]")).toBe(true);
+    expect(stage1Trigger).toContain("History and examination");
+    expect(stage1Trigger).toContain("6 min");
+    expect(stage1Trigger).toContain("click the Nurse");
+
+    const stage2Trigger = buildTutorStageBriefingTrigger({
+      stageTitle: "Initial investigations and haematology",
+      suggestedMinutes: 7,
+      isFirstStage: false,
+      hasNurse: true,
+      difficulty: "Medium",
+    });
+    expect(stage2Trigger).toContain("Do NOT re-introduce yourself");
+    expect(stage2Trigger).toContain("7 min");
+
+    const hardTrigger = buildTutorStageBriefingTrigger({
+      stageTitle: "Tracheal wash",
+      suggestedMinutes: 5,
+      isFirstStage: false,
+      hasNurse: true,
+      difficulty: "Hard",
+    });
+    expect(hardTrigger).toContain("Do not provide clinical hints");
   });
 
   it("includes [PACING STATUS] in replayed context for veterinarian tutor only", () => {

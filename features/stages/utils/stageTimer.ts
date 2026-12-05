@@ -133,6 +133,25 @@ export function resolveStageDurationMinutes(stage: StageTimerLike | undefined | 
   return Math.round((seconds / 60) * 10) / 10;
 }
 
+/**
+ * Formats a stage duration in minutes for compact sidebar badges (e.g. "6 min", "4.5 min").
+ */
+export function formatStageDurationBadge(minutes: number): string {
+  const rounded = Math.round(minutes * 10) / 10;
+  return `${rounded} min`;
+}
+
+/**
+ * Returns the fraction of the current stage's duration elapsed in [0, 1]
+ * (0 at stage start, 1 once suggested time is reached or exceeded).
+ */
+export function computeStageElapsedRatio(secondsLeft: number, durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 0;
+  if (!Number.isFinite(secondsLeft)) return 0;
+  const elapsed = durationSeconds - secondsLeft;
+  return Math.max(0, Math.min(1, elapsed / durationSeconds));
+}
+
 function formatMmSs(totalSeconds: number): string {
   const abs = Math.max(0, Math.floor(Math.abs(totalSeconds)));
   const m = Math.floor(abs / 60);

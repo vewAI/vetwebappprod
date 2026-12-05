@@ -30,7 +30,7 @@ import {
   exportTranscriptToText,
   copyTranscriptToClipboard,
 } from "../services/transcriptExport";
-import { buildConversationContext } from "../utils/conversationContext";
+import { buildConversationContext, buildTutorStageBriefingTrigger } from "../utils/conversationContext";
 import { normalizeStageType, inferStageTypeFromText, resolveLiveStageType } from "../utils/normalizeStageType";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
@@ -47,6 +47,7 @@ import {
   formatStageTimerDisplay,
   getStagePacingMilestone,
   resolveExplicitStageDurationSeconds,
+  resolveStageDurationMinutes,
   resolveTotalCaseDurationSeconds,
   type StageTimerMode,
 } from "@/features/stages/utils/stageTimer";
@@ -950,11 +951,25 @@ export function LiveSession({
   // earlier stage must NOT tell that persona to "step aside and stay silent".
   const stageAdvancePendingRef = useRef(false);
   const prevStageIndexRef = useRef(initialStageIndex);
+  // Automatic Tutor stage-opening briefing: tracks which stages Dr. Aaron has already
+  // introduced so Stage 1 (on fresh start) and each forward stage advance get ONE calm
+  // 1-2 sentence overview without ever auto-swapping away from the Nurse.
+  const briefedStagesRef = useRef<Set<number>>(
+    new Set(initialMessages.length > 0 ? [initialStageIndex] : []),
+  );
+  const [pendingTutorBriefingStage, setPendingTutorBriefingStage] = useState<number | null>(
+    initialMessages.length === 0 ? initialStageIndex : null,
+  );
   useEffect(() => {
     if (progress.currentStageIndex !== prevStageIndexRef.current) {
-      stageAdvancePendingRef.current =
-        progress.currentStageIndex > prevStageIndexRef.current;
+      const movedForward = progress.currentStageIndex > prevStageIndexRef.current;
+      stageAdvancePendingRef.current = movedForward;
       prevStageIndexRef.current = progress.currentStageIndex;
+      if (movedForward && !briefedStagesRef.current.has(progress.currentStageIndex)) {
+        setPendingTutorBriefingStage(progress.currentStageIndex);
+      } else {
+        setPendingTutorBriefingStage(null);
+      }
       if (isTutorNurseCase) {
         // Preserve whichever persona (VET or NURSE) the student is currently speaking with —
         // switching between Vet and Nurse is strictly manual.
@@ -1499,6 +1514,103 @@ export function LiveSession({
     sessionTotalText,
   ]);
 
+  // Automatic one-shot Tutor stage briefing when Stage 1 connects fresh or on forward
+  // Next Stage movement. Keeps Vet<->Nurse switching strictly manual: if the student
+  // advances while on Nurse, waits quietly until they click back to Vet. Never interrupts
+  // paused sessions, muted mic-off discussions, active speech, or spontaneous openings.
+  useEffect(() => {
+    const stageIdx = progress.currentStageIndex;
+    if (pendingTutorBriefingStage !== stageIdx) return;
+    if (isRecheckTransition || !visiblePersonaRoles.includes("veterinarian")) {
+      setPendingTutorBriefingStage(null);
+      return;
+    }
+    if (briefedStagesRef.current.has(stageIdx)) {
+      setPendingTutorBriefingStage(null);
+      return;
+    }
+    const isVetRole = (role?: string | null) =>
+      role === "veterinarian" || String(role ?? "").startsWith("veterinarian-");
+    const vetAlreadySpokeOrAskedInStage = live.messages.some(
+      (m) => m.stageIndex === stageIdx && isVetRole(m.personaRoleKey),
+    );
+    if (vetAlreadySpokeOrAskedInStage) {
+      briefedStagesRef.current.add(stageIdx);
+      setPendingTutorBriefingStage(null);
+      return;
+    }
+    if (
+      live.status !== "connected" ||
+      !persona ||
+      !isVetRole(persona.roleKey) ||
+      !isViewingVet ||
+      isPaused ||
+      live.isSpeaking ||
+      Boolean(live.pendingInput)
+    ) {
+      return;
+    }
+
+    const expectedPersonaStageKey = `${persona.roleKey}:${stageIdx}`;
+    const isFreshOpening = stageIdx === 0 && live.messages.length === 0;
+    const graceMs = isFreshOpening ? 2200 : 1200;
+    const assistantAtSchedule = assistantCountRef.current;
+    const userAtSchedule = userCountRef.current;
+
+    const timer = setTimeout(() => {
+      if (briefedStagesRef.current.has(stageIdx)) return;
+      if (
+        live.status !== "connected" ||
+        isPausedRef.current ||
+        (!micEnabledRef.current && !isTextModeRef.current) ||
+        live.isSpeaking ||
+        Boolean(live.pendingInput) ||
+        switchedPersonaRoleRef.current !== expectedPersonaStageKey
+      ) {
+        return;
+      }
+      // Cancel if either Dr. Aaron opened spontaneously or the student already spoke.
+      if (
+        assistantCountRef.current !== assistantAtSchedule ||
+        userCountRef.current !== userAtSchedule
+      ) {
+        briefedStagesRef.current.add(stageIdx);
+        setPendingTutorBriefingStage(null);
+        return;
+      }
+
+      briefedStagesRef.current.add(stageIdx);
+      setPendingTutorBriefingStage(null);
+      live.sendText(
+        buildTutorStageBriefingTrigger({
+          stageTitle: currentStage?.title || `Stage ${stageIdx + 1}`,
+          stageDescription: currentStage?.description,
+          suggestedMinutes: resolveStageDurationMinutes(currentStage),
+          isFirstStage: stageIdx === 0,
+          hasNurse:
+            visiblePersonaRoles.includes("veterinary-nurse") ||
+            visiblePersonaRoles.includes("lab-technician"),
+          difficulty: caseItem.difficulty,
+        }),
+      );
+    }, graceMs);
+
+    return () => clearTimeout(timer);
+  }, [
+    pendingTutorBriefingStage,
+    progress.currentStageIndex,
+    isRecheckTransition,
+    visiblePersonaRoles,
+    live,
+    persona,
+    isViewingVet,
+    isPaused,
+    isTextMode,
+    mic.isRecording,
+    currentStage,
+    caseItem.difficulty,
+  ]);
+
   // P3.6: Export handlers + click-outside close
   const exportMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1583,6 +1695,11 @@ export function LiveSession({
           guidedMode={guidedMode}
           onRestartCase={handleRestartCase}
           isRestarting={isRestarting}
+          stageSecondsLeft={stageSecondsLeft}
+          stageDurationSeconds={stageDuration}
+          stageTimerMode={stageTimerMode}
+          sessionElapsedText={sessionElapsedText}
+          sessionTotalText={sessionTotalText}
         />
       </div>
 
@@ -1604,6 +1721,11 @@ export function LiveSession({
               guidedMode={guidedMode}
               onRestartCase={handleRestartCase}
               isRestarting={isRestarting}
+              stageSecondsLeft={stageSecondsLeft}
+              stageDurationSeconds={stageDuration}
+              stageTimerMode={stageTimerMode}
+              sessionElapsedText={sessionElapsedText}
+              sessionTotalText={sessionTotalText}
             />
           </div>
         </div>

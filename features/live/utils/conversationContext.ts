@@ -95,3 +95,39 @@ export function buildConversationContext(
 
   return blocks.join("\n\n");
 }
+
+/**
+ * Builds the hidden `[SYS_TRIGGER]` prompt that asks the Veterinary Tutor to
+ * briefly explain what is expected at the start of Stage 1 or each newly entered stage.
+ * Always prefixed with `[SYS_TRIGGER]` so it is excluded from transcripts and replays.
+ */
+export function buildTutorStageBriefingTrigger(params: {
+  stageTitle: string;
+  stageDescription?: string | null;
+  suggestedMinutes?: number | null;
+  isFirstStage: boolean;
+  hasNurse: boolean;
+  difficulty?: string | null;
+}): string {
+  const title = params.stageTitle.trim() || "this stage";
+  const desc = (params.stageDescription ?? "").trim().replace(/\s+/g, " ").slice(0, 260);
+  const timingNote =
+    typeof params.suggestedMinutes === "number" && params.suggestedMinutes > 0
+      ? ` (suggested time: ${Math.round(params.suggestedMinutes * 10) / 10} min)`
+      : "";
+  const diff = (params.difficulty ?? "Medium").trim().toLowerCase();
+
+  if (diff === "hard") {
+    return `[SYS_TRIGGER] ${params.isFirstStage ? "The session is starting" : "The student has moved"} on stage "${title}"${timingNote}. In ONE brief, neutral sentence, introduce the stage${params.isFirstStage ? " and your role" : " without re-introducing yourself"} and invite the student to proceed. Do not provide clinical hints, unrequested values, or spoilers.`;
+  }
+
+  const nurseReminder = params.hasNurse
+    ? " If raw exam measurements or diagnostic results are needed here, briefly remind them they can click the Nurse to request them."
+    : "";
+  const objectiveHint = desc ? ` Stage focus: ${desc}.` : "";
+  const opener = params.isFirstStage
+    ? `This is the start of Stage 1: "${title}"${timingNote}.`
+    : `The student has just advanced to "${title}"${timingNote}. Do NOT re-introduce yourself and do NOT repeat previous stages.`;
+
+  return `[SYS_TRIGGER] ${opener}${objectiveHint} In 1-2 brief, calm sentences, explain what is expected of the student in this stage and invite them to begin.${nurseReminder} Follow any stage-specific or persona instructions you hold, and do NOT give away the diagnosis, upcoming stages, or unrequested exam/lab findings.`;
+}
