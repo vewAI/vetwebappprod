@@ -51,6 +51,7 @@ import {
   formatElapsedClock,
   formatPacingStatusForPrompt,
   formatStageTimerDisplay,
+  formatStageTimerResetNote,
   getStagePacingMilestone,
   resolveCaseStageDurationsSeconds,
   resolveExplicitStageDurationSeconds,
@@ -349,6 +350,8 @@ export function LiveSession({
     }
     return count > 0 ? total : null;
   }, [stageDurationsSeconds]);
+  const currentStageDuration = getStageDuration(currentStage, progress.currentStageIndex);
+  const [timedStageIndex, setTimedStageIndex] = useState(progress.currentStageIndex);
   const [stageDuration, setStageDuration] = useState(() =>
     getStageDuration(currentStage, progress.currentStageIndex),
   );
@@ -361,51 +364,106 @@ export function LiveSession({
     index: progress.currentStageIndex,
     duration: stageDuration,
   });
+  // Suggested-pacing Tutor guidance milestone refs (declared early so stage-reset
+  // clears them synchronously whenever the student enters a new stage).
+  const approachingSentStageRef = useRef<number | null>(null);
+  const elapsedHintShownStageRef = useRef<number | null>(null);
+  const elapsedTriggeredStageRef = useRef<number | null>(null);
+  const pendingElapsedPromptStageRef = useRef<number | null>(null);
+
+  // Guard first-render state after a stage change so leftover overtime seconds from
+  // the previous stage (e.g. -45s) can NEVER trigger an instant "elapsed" alarm in
+  // the newly entered stage before the sync effect commits.
+  const isStageTimerSynced =
+    timedStageIndex === progress.currentStageIndex && stageDuration === currentStageDuration;
+  const effectiveStageDuration = isStageTimerSynced ? stageDuration : currentStageDuration;
+  const effectiveStageSecondsLeft = isStageTimerSynced ? stageSecondsLeft : currentStageDuration;
+
+  const resetStageTimerForIndex = useCallback(
+    (targetIndex: number) => {
+      const targetStage = progress.stages[targetIndex];
+      const nextDur = getStageDuration(targetStage, targetIndex);
+      prevTimedStageRef.current = { index: targetIndex, duration: nextDur };
+      stageDurationRef.current = nextDur;
+      stageWallStartRef.current = Date.now();
+      stageSecondsLeftRef.current = nextDur;
+      pendingElapsedPromptStageRef.current = null;
+      if (approachingSentStageRef.current === targetIndex) approachingSentStageRef.current = null;
+      if (elapsedHintShownStageRef.current === targetIndex) elapsedHintShownStageRef.current = null;
+      if (elapsedTriggeredStageRef.current === targetIndex) elapsedTriggeredStageRef.current = null;
+      setTimedStageIndex(targetIndex);
+      setStageDuration(nextDur);
+      setStageSecondsLeft(nextDur);
+      setStageTimeReachedHint(false);
+      setShowAdvanceHint(false);
+    },
+    [progress.stages, getStageDuration],
+  );
 
   const stageProgress =
     stageTimerMode === "none"
       ? 1
-      : Math.max(0, Math.min(1, stageSecondsLeft / (stageDuration || 1)));
-  const timerDisplay = formatStageTimerDisplay(stageSecondsLeft, stageTimerMode);
+      : Math.max(0, Math.min(1, effectiveStageSecondsLeft / (effectiveStageDuration || 1)));
+  const timerDisplay = formatStageTimerDisplay(effectiveStageSecondsLeft, stageTimerMode);
   const pacingMilestone =
     stageTimerMode === "suggested"
-      ? getStagePacingMilestone(stageSecondsLeft, stageDuration)
+      ? getStagePacingMilestone(effectiveStageSecondsLeft, effectiveStageDuration)
       : "ok";
   const isTimeApproaching = stageTimerMode === "suggested" && pacingMilestone === "approaching";
   const sessionElapsedText = formatElapsedClock(sessionElapsedSeconds);
   const sessionTotalText =
     totalCaseSeconds !== null ? formatElapsedClock(totalCaseSeconds) : undefined;
 
-  const buildCurrentPacingStatus = useCallback(() => {
-    return formatPacingStatusForPrompt({
-      stageTitle: currentStage?.title || `Stage ${progress.currentStageIndex + 1}`,
-      nextStageTitle: nextStage?.title ?? null,
-      stageSecondsLeft: stageTimerMode === "none" ? null : stageSecondsLeftRef.current,
-      stageDurationSeconds: stageTimerMode === "none" ? null : stageDurationRef.current,
-      sessionElapsedSeconds: sessionElapsedRef.current,
+  const buildCurrentPacingStatus = useCallback(
+    (opts?: { justEnteredNewStage?: boolean }) => {
+      const expectedDur = getStageDuration(currentStage, progress.currentStageIndex);
+      const isSynced =
+        prevTimedStageRef.current.index === progress.currentStageIndex &&
+        prevTimedStageRef.current.duration === expectedDur;
+      const liveStageDuration = isSynced ? stageDurationRef.current : expectedDur;
+      const liveStageSecondsLeft =
+        !isSynced || opts?.justEnteredNewStage
+          ? liveStageDuration
+          : stageTimerMode === "suggested"
+            ? liveStageDuration - Math.floor((Date.now() - stageWallStartRef.current) / 1000)
+            : stageSecondsLeftRef.current;
+
+      const status = formatPacingStatusForPrompt({
+        stageTitle: currentStage?.title || `Stage ${progress.currentStageIndex + 1}`,
+        nextStageTitle: nextStage?.title ?? null,
+        stageSecondsLeft: stageTimerMode === "none" ? null : liveStageSecondsLeft,
+        stageDurationSeconds: stageTimerMode === "none" ? null : liveStageDuration,
+        sessionElapsedSeconds: sessionElapsedRef.current,
+        totalCaseSeconds,
+        awaitingNurseResults: awaitingNurseResultsRef.current,
+      });
+
+      if (opts?.justEnteredNewStage) {
+        const resetNote = formatStageTimerResetNote({
+          stageNumber: progress.currentStageIndex + 1,
+          stageTitle: currentStage?.title || `Stage ${progress.currentStageIndex + 1}`,
+          stageDurationSeconds: stageTimerMode === "none" ? null : liveStageDuration,
+        });
+        return `${resetNote}\n${status}`;
+      }
+      return status;
+    },
+    [
+      currentStage,
+      progress.currentStageIndex,
+      getStageDuration,
+      nextStage?.title,
+      stageTimerMode,
       totalCaseSeconds,
-      awaitingNurseResults: awaitingNurseResultsRef.current,
-    });
-  }, [
-    currentStage?.title,
-    progress.currentStageIndex,
-    nextStage?.title,
-    stageTimerMode,
-    totalCaseSeconds,
-  ]);
+    ],
+  );
 
   useEffect(() => {
     const dur = getStageDuration(currentStage, progress.currentStageIndex);
     const prev = prevTimedStageRef.current;
     if (prev.index === progress.currentStageIndex && prev.duration === dur) return;
-    prevTimedStageRef.current = { index: progress.currentStageIndex, duration: dur };
-    stageDurationRef.current = dur;
-    stageWallStartRef.current = Date.now();
-    stageSecondsLeftRef.current = dur;
-    setStageDuration(dur);
-    setStageSecondsLeft(dur);
-    setStageTimeReachedHint(false);
-  }, [progress.currentStageIndex, currentStage, getStageDuration]);
+    resetStageTimerForIndex(progress.currentStageIndex);
+  }, [progress.currentStageIndex, currentStage, getStageDuration, resetStageTimerForIndex]);
 
   useEffect(() => {
     const syncTimers = () => {
@@ -1088,6 +1146,10 @@ export function LiveSession({
   // Switch persona whenever the effective persona changes: on stage advance AND
   // on manual OWNER↔NURSE↔LAB switches (override is reset on stage change).
   const switchedPersonaRoleRef = useRef<string | null>(null);
+  // Tracks the last stage index for which the Veterinary Tutor received an explicit
+  // [STAGE TIMER RESET] banner (covers both VET→VET inline stage switches AND
+  // advancing while on NURSE before clicking back to VET).
+  const lastVetResetStageRef = useRef<number>(initialStageIndex);
   // Set when the stage index changes so the incoming persona (any role) opens
   // the conversation. Only FORWARD movement is a handoff: going back to an
   // earlier stage must NOT tell that persona to "step aside and stay silent".
@@ -1129,6 +1191,21 @@ export function LiveSession({
     if (personaStageKey === switchedPersonaRoleRef.current) return;
 
     if (live.status === "connected") {
+      // Detect stage change so same-voice WebSocket sessions receive an explicit
+      // [STAGE TIMER RESET] banner clearing any prior stage's overtime history.
+      const prevSwitched = switchedPersonaRoleRef.current;
+      const prevStageFromKey = prevSwitched ? Number(prevSwitched.split(":").pop()) : null;
+      const isTargetVet =
+        persona.roleKey === "veterinarian" || persona.roleKey.startsWith("veterinarian-");
+      const stageChanged =
+        (prevStageFromKey !== null &&
+          Number.isFinite(prevStageFromKey) &&
+          prevStageFromKey !== progress.currentStageIndex) ||
+        (isTargetVet && lastVetResetStageRef.current !== progress.currentStageIndex);
+      if (isTargetVet) {
+        lastVetResetStageRef.current = progress.currentStageIndex;
+      }
+
       // Commit the switch only when it actually runs, so a switch requested
       // while reconnecting is retried once the status flips to connected.
       switchedPersonaRoleRef.current = personaStageKey;
@@ -1141,7 +1218,7 @@ export function LiveSession({
           revealedFindings: revealedFindingsRef.current,
           currentStageIndex: progress.currentStageIndex,
           allStageTitles,
-          pacingStatus: buildCurrentPacingStatus(),
+          pacingStatus: buildCurrentPacingStatus({ justEnteredNewStage: stageChanged }),
         }),
       );
 
@@ -1304,10 +1381,13 @@ export function LiveSession({
       }
     }
     // Advance FIRST — the case must never stall on a save error.
+    // Reset the stage wall-clock synchronously BEFORE advancing so the very first
+    // render of the new stage starts with its full suggested time and cleared alarms.
     const nextIndex = progress.currentStageIndex + 1;
+    resetStageTimerForIndex(nextIndex);
     progress.advanceStage();
     void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
-  }, [progress, saveProgress, live, player, isMuted, setTextMode, startMicIfInteractive]);
+  }, [progress, saveProgress, live, player, isMuted, setTextMode, startMicIfInteractive, resetStageTimerForIndex]);
 
   const handleContinueRecheck = useCallback(() => {
     if (!nextStage) return;
@@ -1318,9 +1398,10 @@ export function LiveSession({
     live.setMicInputEnabled(shouldResumeMic);
     player.setMuted(isMuted);
     const nextIndex = progress.currentStageIndex + 1;
+    resetStageTimerForIndex(nextIndex);
     progress.advanceStage();
     void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
-  }, [nextStage, progress, saveProgress, live, player, isMuted]);
+  }, [nextStage, progress, saveProgress, live, player, isMuted, resetStageTimerForIndex]);
 
   const handleCancelAdvance = useCallback(() => {
     setShowAdvanceConfirm(false);
@@ -1332,8 +1413,10 @@ export function LiveSession({
         setIsPaused(false);
         player.setMuted(false);
       }
+      const nextIndex = progress.currentStageIndex + 1;
+      resetStageTimerForIndex(nextIndex);
       progress.advanceStage();
-      void saveProgress(progress.currentStageIndex, live.messages, timeSpentRef.current).catch(() => {});
+      void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
     } else {
       // Timer still running — resume the session if it was paused by the banner.
       if (isPausedRef.current) {
@@ -1350,7 +1433,7 @@ export function LiveSession({
         }
       }
     }
-  }, [nextStage, progress, saveProgress, live, player, isMuted, setTextMode, startMicIfInteractive]);
+  }, [nextStage, progress, saveProgress, live, player, isMuted, setTextMode, startMicIfInteractive, resetStageTimerForIndex]);
 
   // MANUAL-ONLY STAGE TRANSITIONS: NLP intent detection still runs for
   // orientation hints and logging, but no longer auto-advances.
@@ -1532,7 +1615,7 @@ export function LiveSession({
   const timerExpiredRef = useRef(false);
   useEffect(() => {
     if (stageTimerMode !== "countdown") return;
-    if (stageSecondsLeft > 0) {
+    if (effectiveStageSecondsLeft > 0) {
       autoAdvancedRef.current = false;
       timerExpiredRef.current = false;
       return;
@@ -1551,17 +1634,12 @@ export function LiveSession({
       console.log("[Session] Final stage time expired, ending session");
       void handleEndSession();
     }
-  }, [stageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, stageTimerMode]);
+  }, [effectiveStageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, stageTimerMode]);
 
   // Suggested-pacing Tutor guidance: never auto-advance or talk during pauses / mic-off
   // group discussions. Approaching sends a silent note (turnComplete: false); elapsed
   // highlights Next Stage immediately and queues ONE gentle Tutor voice suggestion once
   // the student is actively connected with Dr. Aaron and idle between turns.
-  const approachingSentStageRef = useRef<number | null>(null);
-  const elapsedHintShownStageRef = useRef<number | null>(null);
-  const elapsedTriggeredStageRef = useRef<number | null>(null);
-  const pendingElapsedPromptStageRef = useRef<number | null>(null);
-
   useEffect(() => {
     if (
       pendingElapsedPromptStageRef.current !== null &&
@@ -1572,8 +1650,21 @@ export function LiveSession({
   }, [progress.currentStageIndex]);
 
   useEffect(() => {
-    if (stageTimerMode !== "suggested") return;
+    if (stageTimerMode !== "suggested") {
+      setStageTimeReachedHint(false);
+      pendingElapsedPromptStageRef.current = null;
+      return;
+    }
     const stageIdx = progress.currentStageIndex;
+
+    if (pacingMilestone !== "elapsed") {
+      // Always switch off the overtime alarm immediately when back on time
+      // (e.g. entering a new stage with fresh time or extending duration).
+      setStageTimeReachedHint(false);
+      if (pendingElapsedPromptStageRef.current === stageIdx) {
+        pendingElapsedPromptStageRef.current = null;
+      }
+    }
 
     if (
       pacingMilestone === "approaching" &&
@@ -1587,6 +1678,8 @@ export function LiveSession({
     }
 
     if (pacingMilestone === "elapsed") {
+      // Never flag elapsed if the timer ref still belongs to an earlier stage.
+      if (prevTimedStageRef.current.index !== stageIdx) return;
       // Do NOT propose moving to Next Stage until required results from the nurse
       // have been received in this stage (manual Next Stage button stays clickable).
       if (awaitingNurseResults) {
@@ -1618,6 +1711,19 @@ export function LiveSession({
 
     const tryDeliverElapsedSuggestion = () => {
       if (pendingElapsedPromptStageRef.current !== stageIdx) return;
+      if (prevTimedStageRef.current.index !== stageIdx) {
+        pendingElapsedPromptStageRef.current = null;
+        setStageTimeReachedHint(false);
+        return;
+      }
+      // Double-check live wall-clock remaining seconds before firing any voice alert
+      const liveRemaining =
+        stageDurationRef.current - Math.floor((Date.now() - stageWallStartRef.current) / 1000);
+      if (liveRemaining > 0) {
+        pendingElapsedPromptStageRef.current = null;
+        setStageTimeReachedHint(false);
+        return;
+      }
       if (elapsedTriggeredStageRef.current === stageIdx) {
         pendingElapsedPromptStageRef.current = null;
         return;
@@ -2032,15 +2138,16 @@ export function LiveSession({
           stages={progress.stages}
           currentStageIndex={progress.currentStageIndex}
           onStageSelect={(index) => {
-            if (index <= progress.currentStageIndex) {
+            if (index < progress.currentStageIndex) {
+              resetStageTimerForIndex(index);
               progress.setStageIndex(index);
             }
           }}
           guidedMode={guidedMode}
           onRestartCase={handleRestartCase}
           isRestarting={isRestarting}
-          stageSecondsLeft={stageSecondsLeft}
-          stageDurationSeconds={stageDuration}
+          stageSecondsLeft={effectiveStageSecondsLeft}
+          stageDurationSeconds={effectiveStageDuration}
           stageTimerMode={stageTimerMode}
           stageDurationsSeconds={stageDurationsSeconds}
           sessionElapsedText={sessionElapsedText}
@@ -2058,7 +2165,8 @@ export function LiveSession({
               stages={progress.stages}
               currentStageIndex={progress.currentStageIndex}
               onStageSelect={(index) => {
-                if (index <= progress.currentStageIndex) {
+                if (index < progress.currentStageIndex) {
+                  resetStageTimerForIndex(index);
                   progress.setStageIndex(index);
                 }
                 setSidebarOpen(false);
@@ -2066,8 +2174,8 @@ export function LiveSession({
               guidedMode={guidedMode}
               onRestartCase={handleRestartCase}
               isRestarting={isRestarting}
-              stageSecondsLeft={stageSecondsLeft}
-              stageDurationSeconds={stageDuration}
+              stageSecondsLeft={effectiveStageSecondsLeft}
+              stageDurationSeconds={effectiveStageDuration}
               stageTimerMode={stageTimerMode}
               stageDurationsSeconds={stageDurationsSeconds}
               sessionElapsedText={sessionElapsedText}
@@ -2292,7 +2400,7 @@ export function LiveSession({
             isMuted={isMuted}
             showAdvanceHint={showAdvanceHint}
             elapsedTime={timerDisplay?.text}
-            stageSecondsLeft={stageSecondsLeft}
+            stageSecondsLeft={effectiveStageSecondsLeft}
             timerMode={stageTimerMode}
             timerLabel={timerDisplay?.label}
             isOvertime={timerDisplay?.isOvertime}

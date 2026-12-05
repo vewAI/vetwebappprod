@@ -59,13 +59,19 @@ export function buildConversationContext(
   const isNurse = isClinicalStaffViewer(viewerRoleKey);
   const pacingStatus = isVet && opts?.pacingStatus?.trim() ? opts.pacingStatus.trim() : "";
 
-  if ((!isVet && !isNurse) || (opts?.revealedFindings === undefined && !pacingStatus)) {
+  if ((!isVet && !isNurse) || (opts?.revealedFindings === undefined && !pacingStatus && !(isNurse && transcript))) {
     return transcript;
   }
 
   const findings = opts?.revealedFindings;
   const blocks: string[] = [];
   if (transcript) blocks.push(transcript);
+
+  if (isNurse && transcript) {
+    blocks.push(
+      "[ROLE REMINDER FOR NURSE: Earlier turns above may include the Veterinary Tutor's clinical, parasite/life-cycle, or interpretation questions. Those belong strictly to the Veterinary Tutor — NEVER continue, echo, or ask clinical/interpretation questions or provide explanations yourself. Fulfill requested Result Panel items concisely and neutrally, following any case-specific and innate nurse instructions above all default templates.]",
+    );
+  }
 
   if (isVet && findings !== undefined) {
     const statusBlock =
@@ -117,17 +123,21 @@ export function buildTutorStageBriefingTrigger(params: {
       : "";
   const diff = (params.difficulty ?? "Medium").trim().toLowerCase();
 
+  const timerResetNote = !params.isFirstStage
+    ? " The stage timer has just reset for this new stage with the full suggested time remaining — completely disregard any earlier overtime notices or Next Stage reminders from previous stages."
+    : "";
+
   if (diff === "hard") {
-    return `[SYS_TRIGGER] ${params.isFirstStage ? "The session is starting" : "The student has moved"} on stage "${title}"${timingNote}. In ONE brief, neutral sentence, introduce the stage${params.isFirstStage ? " and your role" : " without re-introducing yourself"} and invite the student to proceed. Do not provide clinical hints, unrequested values, or spoilers.`;
+    return `[SYS_TRIGGER] ${params.isFirstStage ? "The session is starting" : "The student has moved"} on stage "${title}"${timingNote}.${timerResetNote} In ONE brief, neutral sentence, introduce the stage${params.isFirstStage ? " and your role" : " without re-introducing yourself"} and invite the student to proceed. Do not provide clinical hints, unrequested values, or spoilers.`;
   }
 
   const nurseReminder = params.hasNurse
-    ? " If raw exam measurements or diagnostic results are needed here, briefly remind them they can click the Nurse to request them."
+    ? " If raw exam measurements or diagnostic results are needed here, briefly mention that you will plan and justify the full list together first before they click the Nurse once to collect all the results."
     : "";
   const objectiveHint = desc ? ` Stage focus: ${desc}.` : "";
   const opener = params.isFirstStage
     ? `This is the start of Stage 1: "${title}"${timingNote}.`
-    : `The student has just advanced to "${title}"${timingNote}. Do NOT re-introduce yourself and do NOT repeat previous stages.`;
+    : `The student has just advanced to "${title}"${timingNote}.${timerResetNote} Do NOT re-introduce yourself and do NOT repeat previous stages.`;
 
   return `[SYS_TRIGGER] ${opener}${objectiveHint} In 1-2 brief, calm sentences, explain what is expected of the student in this stage and invite them to begin.${nurseReminder} Follow any stage-specific or persona instructions you hold, and do NOT give away the diagnosis, upcoming stages, or unrequested exam/lab findings.`;
 }

@@ -175,6 +175,28 @@ export async function GET(request: NextRequest) {
                 synthesizedNurse,
               ];
             }
+          } else if (
+            nursePersona &&
+            nursePersona.generated_by === "system" &&
+            typeof expectedNurse.behaviorPrompt === "string" &&
+            (nursePersona.behavior_prompt ?? "").trim() !== expectedNurse.behaviorPrompt.trim()
+          ) {
+            // Keep existing auto-assigned case nurses synced with updated Admin innate behavior_prompt
+            basePersonas = basePersonas.map((p) =>
+              p.id === nursePersona.id
+                ? { ...p, behavior_prompt: expectedNurse.behaviorPrompt }
+                : p,
+            );
+            void adminDb
+              .from("case_personas")
+              .update({ behavior_prompt: expectedNurse.behaviorPrompt })
+              .eq("id", nursePersona.id)
+              .eq("generated_by", "system")
+              .then(({ error: syncErr }) => {
+                if (syncErr) {
+                  console.warn("[personas GET] Failed to persist synced nurse behavior_prompt", syncErr);
+                }
+              });
           }
         }
       } else {

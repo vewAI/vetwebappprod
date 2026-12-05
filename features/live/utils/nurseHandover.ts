@@ -129,19 +129,25 @@ function stripNegatedClauses(rawText: string): string {
 function extractNurseDirectiveFromTutorReply(tutorText: string): string {
   if (!tutorText || typeof tutorText !== "string") return "";
   // Only pull an explicit positive handoff clause ("ask the nurse for ...",
-  // "request ... from the nurse", "check ... with the nurse").
+  // "click the nurse (icon/tab) to pick up / collect ...", "request ... from the nurse").
   const match =
     tutorText.match(
-      /\b(?:ask|click(?:\s+on)?|switch\s+to)\s+(?:the\s+)?nurse(?:\s+(?:to|for|to\s+run|to\s+check|to\s+provide|to\s+give\s+you))?\s+(?:for\s+)?([^.!?]{3,140})/i,
+      /\b(?:ask|click(?:\s+on)?|switch\s+to)\s+(?:the\s+)?nurse(?:\s+(?:icon|tab|button|avatar))?(?:\s+(?:to\s+(?:pick\s+up|collect|get|obtain|request|run|check|provide|give\s+you)|to|for))?\s+(?:for\s+|the\s+)?([^.!?]{3,220})/i,
     ) ??
     tutorText.match(
-      /\b(?:request|collect|get|obtain|check)\s+(?:the\s+)?([^.!?]{3,120}?)\s+from\s+(?:the\s+)?nurse\b/i,
+      /\b(?:request|collect|pick\s+up|get|obtain|check)\s+(?:the\s+)?([^.!?]{3,200}?)\s+(?:from|with)\s+(?:the\s+)?nurse\b/i,
     );
   if (!match?.[1]) return "";
   const candidate = match[1]
-    .replace(/\b(?:and\s+then|then\s+(?:return|come\s+back|tell|let|we'?ll)|so\s+we\s+can)\b.*$/i, "")
+    .replace(/\b(?:and\s+then|then\s+(?:return|come\s+back|tell|let|we'?ll)|so\s+we\s+can|together\b|all\s+at\s+once\b)\b.*$/i, "")
+    .replace(/\bresults?\s*$/i, "")
     .trim();
-  if (!candidate || /\b(?:those|them|that|these|it|results?|findings?)\s*$/i.test(candidate) && candidate.split(/\s+/).length <= 3) {
+  if (
+    !candidate ||
+    /^(?:those|them|that|these|it|all\s+of\s+(?:those|them|these)|the\s+agreed|the\s+planned|your|our)?\s*(?:results?|findings?|tests?|values?|parameters?|checks?)?$/i.test(
+      candidate,
+    )
+  ) {
     return "";
   }
   return stripNegatedClauses(candidate);
@@ -210,11 +216,35 @@ export function extractPendingVetRequestQuery(params: {
 
   // If the student only gave a short confirmation ("Yes, let's do that") after
   // Dr. Aaron explicitly asked them to request a named test from the nurse,
-  // carry that directive forward too.
-  if (cleanedUserParts.length === 0 && sawShortAgreement && lastVetAssistantBeforeAgreement) {
-    const directive = extractNurseDirectiveFromTutorReply(lastVetAssistantBeforeAgreement);
-    if (directive) {
-      cleanedUserParts.push(directive);
+  // carry that directive forward too. Also, in the 4-step workflow where Dr. Aaron
+  // recommends a missing test and summarizes the full agreed list in his final single
+  // handoff turn right before the student clicks Nurse, merge any extra named tests
+  // from that summary directive (without re-forwarding already-consumed turns).
+  if (consumedMessageIds.length > 0) {
+    if (cleanedUserParts.length === 0 && sawShortAgreement && lastVetAssistantBeforeAgreement) {
+      const directive = extractNurseDirectiveFromTutorReply(lastVetAssistantBeforeAgreement);
+      if (directive) {
+        cleanedUserParts.push(directive);
+      }
+    } else {
+      let lastVetAssistant = "";
+      for (let i = recentSlice.length - 1; i >= 0; i--) {
+        const m = recentSlice[i];
+        if (m.role !== "user" && isVeterinarianRoleKey(m.personaRoleKey)) {
+          lastVetAssistant = m.content.trim();
+          break;
+        }
+      }
+      if (lastVetAssistant) {
+        const directive = extractNurseDirectiveFromTutorReply(lastVetAssistant);
+        if (directive) {
+          const existingNorm = cleanedUserParts.join(" ").toLowerCase().replace(/\s+/g, " ");
+          const directiveNorm = directive.toLowerCase().replace(/\s+/g, " ");
+          if (directiveNorm && !existingNorm.includes(directiveNorm)) {
+            cleanedUserParts.push(directive);
+          }
+        }
+      }
     }
   }
 

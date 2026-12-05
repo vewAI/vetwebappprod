@@ -99,22 +99,96 @@ export function isResourceOrUrlEntry(label: string, value: string): boolean {
   return false;
 }
 
+function normalizeRangeComparisonKey(text: string): string {
+  return normalizeSuperscripts(String(text || ""))
+    .toLowerCase()
+    .replace(/^(?:ref(?:erence)?(?:\s+range|\s+interval)?|r\.?i\.?|normal(?:\s+range)?|rr)\s*[:=]?\s*/i, "")
+    .replace(/[,;]\s*(?:high|low|elevated|decreased|normal|wnl|abnormal)\s*$/i, "")
+    .replace(/[–—−]/g, "-")
+    .replace(/[×*]/g, "x")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+function extractRangeNumberSignature(text: string): string {
+  const cleaned = normalizeSuperscripts(String(text || ""))
+    .replace(/([×x*]\s*10(?:\^?\d+))/gi, "")
+    .replace(/[–—−]/g, "-");
+  const nums = cleaned.match(/[<>≤≥]?\s*\d+(?:\.\d+)?/g);
+  if (!nums || nums.length === 0) return "";
+  return nums.map((n) => n.replace(/\s+/g, "")).join("|");
+}
+
 /**
- * Splits an inline reference range embedded at the end of a measured value, e.g.:
+ * Splits and strips an inline reference range embedded inside a measured value, e.g.:
  *   "14.2 × 10⁹/L (ref: 5.5–12.5 × 10⁹/L)" -> { value: "14.2 × 10⁹/L", referenceRange: "5.5–12.5 × 10⁹/L" }
  *   "68 g/L [57–79 g/L]"                   -> { value: "68 g/L", referenceRange: "57–79 g/L" }
  *   "2.4 mmol/L (0.5–1.5 mmol/L)"          -> { value: "2.4 mmol/L", referenceRange: "0.5–1.5 mmol/L" }
+ *   "38% (32–48%)"                         -> { value: "38%", referenceRange: "32–48%" }
+ *   "500 U/L (150–400 U/L) High"           -> { value: "500 U/L High", referenceRange: "150–400 U/L" }
+ *
+ * When `knownReferenceRange` is already supplied from a structured table or species profile,
+ * any duplicate inline parenthetical/bracketed copy is ALWAYS stripped from `value` so the
+ * Result Panel never displays `value (ref range)` next to a separate `Reference Range` column.
  */
-export function splitInlineReferenceRange(rawValue: string): {
+export function splitInlineReferenceRange(
+  rawValue: string,
+  knownReferenceRange?: string,
+): {
   value: string;
   referenceRange?: string;
 } {
   const trimmed = String(rawValue || "").trim();
-  if (!trimmed) return { value: "" };
+  const knownRef = typeof knownReferenceRange === "string" ? knownReferenceRange.trim() : "";
+  if (!trimmed) return knownRef ? { value: "", referenceRange: knownRef } : { value: "" };
+
+  const finalize = (cleanedVal: string, extractedRef?: string) => ({
+    value: cleanedVal
+      .replace(/\s*[;,]\s*$/, "")
+      .replace(/\s{2,}/g, " ")
+      .trim(),
+    referenceRange: knownRef || extractedRef || undefined,
+  });
+
+  // 0. If caller already has a known reference range, strip any matching inline (...) or [...] copy
+  if (knownRef) {
+    const knownKey = normalizeRangeComparisonKey(knownRef);
+    const knownNums = extractRangeNumberSignature(knownRef);
+    const stripped = trimmed.replace(/\s*[(\[]\s*([^()\[\]]+?)\s*[)\]]/g, (full, inside: string, offset: number) => {
+      // Never erase the entire string if the value itself starts with parentheses
+      if (offset === 0) return full;
+      const inKey = normalizeRangeComparisonKey(inside);
+      if (
+        knownKey &&
+        inKey &&
+        (inKey === knownKey ||
+          (knownKey.startsWith(inKey) && /\d/.test(inKey) && /(?:[-–—]|\bto\b|[<>≤≥])/i.test(inside)))
+      ) {
+        return "";
+      }
+      if (knownNums && /(?:[-–—]|\bto\b|^[<>≤≥])/i.test(inside.trim())) {
+        const inNums = extractRangeNumberSignature(inside);
+        if (inNums && inNums === knownNums) {
+          return "";
+        }
+      }
+      return full;
+    });
+    const candidate = stripped.replace(/\s{2,}/g, " ").trim();
+    if (candidate && candidate !== trimmed) {
+      return finalize(candidate, knownRef);
+    }
+  }
+
+  const tailFlagPattern =
+    "((?:[↑↓*]+|\\b(?:high|low|elevated|decreased|normal|wnl|abnormal|H|L)\\b|\\(\\s*(?:H|L|high|low|normal|abnormal|wnl)\\s*\\)|\\[\\s*(?:H|L|high|low|normal|abnormal|wnl)\\s*\\]|\\s)*)";
 
   // 1. Explicitly labeled parenthetical/bracketed ref range anywhere near end
   const labeledMatch = trimmed.match(
-    /^(.*?)\s*[(\[]\s*(?:ref(?:erence)?(?:\s+range|\s+interval)?|r\.?i\.?|normal(?:\s+range)?|rr)\s*[:=]?\s*([^)\]]+?)\s*[)\]]\s*([↑↓HL*()\[\]\s]*)$/i,
+    new RegExp(
+      `^(.*?)\\s*[(\\[]\\s*(?:ref(?:erence)?(?:\\s+range|\\s+interval)?|r\\.?i\\.?|normal(?:\\s+range)?|rr)\\s*[:=]?\\s*([^)\\]]+?)\\s*[)\\]]\\s*${tailFlagPattern}$`,
+      "i",
+    ),
   );
   if (labeledMatch && labeledMatch[1].trim().length > 0 && /\d/.test(labeledMatch[2])) {
     const tailFlag = labeledMatch[3]?.trim();
@@ -123,38 +197,43 @@ export function splitInlineReferenceRange(rawValue: string): {
       .replace(/[,;]\s*(?:high|low|elevated|decreased|normal|wnl|abnormal)\s*$/i, "")
       .trim();
     if (cleanedRef) {
-      return { value: cleanedVal, referenceRange: cleanedRef };
+      return finalize(cleanedVal, cleanedRef);
     }
   }
 
   // 2. Trailing semicolon/comma-separated labeled ref: "14.2 × 10^9/L; ref: 5.5–12.5"
   const semiMatch = trimmed.match(
-    /^(.+?)[;,]\s*(?:ref(?:erence)?(?:\s+range|\s+interval)?|r\.?i\.?|normal(?:\s+range)?)\s*[:=]\s*([^;,]+)$/i,
+    /^(.+?)[;,]\s*(?:ref(?:erence)?(?:\s+range|\s+interval)?|r\.?i\.?|normal(?:\s+range)?|rr)\s*[:=]\s*([^;,]+)$/i,
   );
   if (semiMatch && /\d/.test(semiMatch[2])) {
-    return {
-      value: semiMatch[1].trim(),
-      referenceRange: semiMatch[2].trim(),
-    };
+    return finalize(semiMatch[1].trim(), semiMatch[2].trim());
   }
 
-  // 3. Unlabeled trailing bracketed numeric range when value starts with a single number
+  // 3. Unlabeled trailing bracketed numeric range when value starts with a number (including < / > / <= / >=
+  //    and scientific units like × 10⁹/L, x 10^9/L, 10e9/L, /mm3)
   const bareBracketMatch = trimmed.match(
-    /^(-?\d+(?:[.,]\d+)?(?:\s*(?:[×x*]\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+))?\s*[^(\[\d][^(\[]*?)?)\s*[(\[]\s*((?:[<>≤≥]\s*)?-?\d+(?:\.\d+)?(?:\s*(?:[–—-]|to)\s*[+-]?\d+(?:\.\d+)?)?[^)\]]*)\s*[)\]]\s*([↑↓]*)$/i,
+    new RegExp(
+      `^((?:[<>≤≥]\\s*)?-?\\d+(?:[.,]\\d+)?(?:\\s*(?:[×x*]\\s*10(?:\\^?\\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|e\\d+)?\\s*[^(\\[]*?)?)\\s*[(\\[]\\s*((?:[<>≤≥]\\s*)?-?\\d+(?:[.,]\\d+)?(?:\\s*(?:[–—−-]|to)\\s*[+-]?\\d+(?:[.,]\\d+)?)?[^)\\]]*)\\s*[)\\]]\\s*${tailFlagPattern}$`,
+      "i",
+    ),
   );
   if (bareBracketMatch) {
+    const before = bareBracketMatch[1].trim();
     const inside = bareBracketMatch[2].trim();
-    const looksLikeRange = /(?:[–—-]|\bto\b|^[<>≤≥])/i.test(inside) && !/\b(?:foal|year|month|day|hour|adult\s+only)\b/i.test(inside);
-    if (looksLikeRange) {
+    const looksLikeRange =
+      /(?:[–—−-]|\bto\b|^[<>≤≥])/i.test(inside) &&
+      !/\b(?:foal|year|month|day|hour|adult\s+only|mg\/kg|ml\/kg)\b/i.test(inside);
+    if (before.length > 0 && looksLikeRange) {
       const tail = bareBracketMatch[3]?.trim();
-      return {
-        value: `${bareBracketMatch[1].trim()}${tail ? ` ${tail}` : ""}`.trim(),
-        referenceRange: inside,
-      };
+      const cleanedVal = `${before}${tail ? ` ${tail}` : ""}`.trim();
+      const cleanedRef = inside
+        .replace(/[,;]\s*(?:high|low|elevated|decreased|normal|wnl|abnormal)\s*$/i, "")
+        .trim();
+      return finalize(cleanedVal, cleanedRef);
     }
   }
 
-  return { value: trimmed };
+  return finalize(trimmed);
 }
 
 function normalizeSuperscripts(s: string): string {
@@ -572,12 +651,9 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
   const map = new Map<string, GroupedResultPanel<T>>();
 
   findings.forEach((raw, originalIndex) => {
-    const split =
-      raw.referenceRange && raw.referenceRange.trim().length > 0
-        ? { value: raw.value, referenceRange: raw.referenceRange.trim() }
-        : splitInlineReferenceRange(raw.value);
+    const split = splitInlineReferenceRange(raw.value, raw.referenceRange);
 
-    const refRange = split.referenceRange;
+    const refRange = raw.referenceRange?.trim() || split.referenceRange;
     const flag = raw.abnormalFlag ?? evaluateAbnormalFlag(split.value, refRange, raw.simulated);
     const panel =
       raw.panelId && raw.panelTitle

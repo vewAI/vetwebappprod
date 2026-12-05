@@ -3,6 +3,7 @@ import type { Stage } from "@/features/stages/types";
 import { CHAT_SYSTEM_GUIDELINE, DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
 import { LIVE_BRITISH_ACCENT, type PersonaInstruction } from "../types";
 import { resolveLiveStageType } from "../utils/normalizeStageType";
+import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
   isNonOwnerTutorTeamRoles,
   resolveStageDataPermissions,
@@ -46,6 +47,74 @@ function stripExternalLinksAndReferences(text: string): string {
     }
     kept.push(rawLine);
   }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * Strips educator / tutor discussion questions, quiz prompts, and teaching-note
+ * blocks from free-form clinical case text before injecting it into a Nurse or
+ * Lab Technician prompt so clinical staff never echo tutor questions aloud.
+ */
+export function stripTutorQuestionsAndTeachingNotes(text: string): string {
+  if (!text || typeof text !== "string") return "";
+
+  const isTeachingSectionHeading = (clean: string) =>
+    clean.length <= 120 &&
+    /^(?:#+\s*|\*\*)?(?:discussion\s+questions?|key\s+questions?|guiding\s+questions?|tutor\s+(?:questions?|prompts?|notes?|guidance|instructions?|tips?)|teaching\s+(?:notes?|points?|prompts?|questions?)|facilitator\s+(?:notes?|prompts?|questions?)|educator\s+(?:notes?|prompts?|questions?)|student\s+(?:questions?|prompts?)|questions?\s+(?:for\s+(?:the\s+)?students?|to\s+ask|for\s+discussion)|learning\s+(?:objectives?|outcomes?|goals?)|feedback\s+rubric|assessment\s+criteria|model\s+answers?|expected\s+(?:student\s+)?answers?|life\s+cycle\s+questions?|interpretation\s+questions?|parasite\s+life\s+cycle\s+discussion|prompts?)\s*:?$/i.test(
+      clean,
+    );
+
+  const isClinicalDataResumeHeading = (clean: string) =>
+    clean.length <= 120 &&
+    /^(?:#+\s*|\*\*)?(?:stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:signalment|presenting\s+(?:signs?|complaint)|clinical\s+history|history|physical\s+exam(?:ination)?|clinical\s+exam(?:ination)?|vital\s+signs?|examination(?:\s+findings)?|ha?ematology|cbc\b|biochemistry|serum\s+chemistry|blood\s*(?:work|results?|tests?)|lab(?:oratory)?\s*(?:results?|findings?|data)?|diagnostic\s*(?:results?|findings?|data|tests?)?|fa?ecal\s+(?:worm\s+)?egg|fwec\b|fec\b|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|\bbal\b|endoscop|radiograph|ultrasound|urinalysis|cytology|microbiology|pcr\b|results?|findings?)\b/i.test(
+      clean,
+    );
+
+  const isImperativeTutorLine = (clean: string) =>
+    /^(?:[-*•]\s*|\d+[.)]\s*)?(?:(?:ask|prompt|quiz|challenge|probe|encourage|guide|have)\s+(?:the\s+)?students?\b|discuss\s+with\s+(?:the\s+)?students?\b|(?:tutor|teaching|facilitator|educator)\s+(?:note|prompt|tip|question|point)s?\s*:|(?:key|guiding|discussion|suggested)\s+questions?\s*:|(?:expected|model)\s+(?:student\s+)?answers?\s*:)/i.test(
+      clean,
+    );
+
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let inTeachingSection = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const clean = trimmed.replace(/^#+\s*|\*\*/g, "").trim();
+
+    if (clean && isTeachingSectionHeading(clean)) {
+      inTeachingSection = true;
+      continue;
+    }
+
+    if (inTeachingSection) {
+      if (
+        clean &&
+        (/^#+\s*/.test(trimmed) ||
+          /^\*\*[^*]+\*\*$/.test(trimmed) ||
+          /^stage\s+\d+/i.test(clean) ||
+          /:\s*$/.test(clean)) &&
+        isClinicalDataResumeHeading(clean)
+      ) {
+        inTeachingSection = false;
+      } else {
+        continue;
+      }
+    }
+
+    if (!trimmed) {
+      kept.push(rawLine);
+      continue;
+    }
+
+    // Never pass markdown table rows containing numeric values to question filtering unless ending with '?'
+    if (isImperativeTutorLine(clean)) continue;
+    if (/\?\s*["'”’)\]]*$/.test(clean) && !trimmed.startsWith("|")) continue;
+
+    kept.push(rawLine);
+  }
+
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
@@ -162,17 +231,33 @@ export function buildPersonaSystemInstruction(params: {
     .filter(Boolean)
     .join("\n");
 
-  const behaviorSection = persona?.behaviorPrompt
-    ? `\nPERSONALITY:\n${persona.behaviorPrompt}`
+  const isNurseOrLab = personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician";
+  const isTutor = isVeterinarianRole(personaRoleKey);
+  const tutorDelegatesDataToNurse = isTutor && Boolean(hasClinicalDataTeam);
+  const isNonOwnerTutorCase = isNonOwnerTutorTeamRoles(caseItem.selectedPersonaRoles);
+  const hasTutorInCase =
+    isNonOwnerTutorCase ||
+    (Array.isArray(caseItem.selectedPersonaRoles) &&
+      caseItem.selectedPersonaRoles.some((r) => isVeterinarianRole(r))) ||
+    isVeterinarianRole(resolveLivePersonaRoleKey(stage));
+  const suppressTutorStagePromptForNurse = isNurseOrLab && hasTutorInCase;
+
+  const customBehaviorPrompt = typeof persona?.behaviorPrompt === "string" ? persona.behaviorPrompt.trim() : "";
+  const behaviorSection = customBehaviorPrompt
+    ? `\nINNATE PERSONA BEHAVIOUR (author-configured — overrides generic default role templates below):\n${customBehaviorPrompt}`
     : getDefaultBehavior(personaRoleKey);
 
   const stageGuidance = getStageGuidance(stageType, personaRoleKey);
   // Match classic chat precedence: an inline stage prompt replaces the
   // roleInfoKey template for that stage rather than competing with it.
-  const classicRoleSection = buildClassicRoleSection(
-    stage.stagePrompt ? "" : stage.roleInfoKey ?? inferRoleInfoKey(stageType, personaRoleKey),
-    personaRoleKey,
-  );
+  // On Tutor + Nurse cases, omit classic templates for Nurse so tutor-led stages
+  // never pull in stray conversational instructions.
+  const classicRoleSection = suppressTutorStagePromptForNurse
+    ? ""
+    : buildClassicRoleSection(
+        stage.stagePrompt ? "" : stage.roleInfoKey ?? inferRoleInfoKey(stageType, personaRoleKey),
+        personaRoleKey,
+      );
 
   const ownerSection =
     personaRoleKey === "owner" && ownerBackground
@@ -187,10 +272,12 @@ export function buildPersonaSystemInstruction(params: {
     personaRoleKey,
     personaCaseInstructions,
   );
+  const authorOverrideTailSection = buildAuthorOverrideTailSection({
+    personaRoleKey,
+    innateBehaviorPrompt: isNurseOrLab ? customBehaviorPrompt : "",
+    caseInstructions: personaCaseInstructions,
+  });
 
-  const isTutor = isVeterinarianRole(personaRoleKey);
-  const tutorDelegatesDataToNurse = isTutor && Boolean(hasClinicalDataTeam);
-  const isNonOwnerTutorCase = isNonOwnerTutorTeamRoles(caseItem.selectedPersonaRoles);
   const stagePermissions = resolveStageDataPermissions(stage.settings, stageType, {
     isNonOwnerTutorCase,
   });
@@ -207,14 +294,20 @@ export function buildPersonaSystemInstruction(params: {
     ? `\nSPECIES CLINICAL KNOWLEDGE:\n${persona.speciesKnowledge}`
     : "";
 
-  const stagePromptSection = stage.stagePrompt
-    ? `\nSTAGE INSTRUCTIONS:\n${stage.stagePrompt}`
-    : "";
+  // On Tutor + Nurse cases, `stage.stagePrompt` and `stage.description` contain
+  // the Tutor's Socratic questions & teaching goals (e.g. worm life cycles,
+  // interpretation questions) and must NEVER be injected into the Nurse/Lab prompt.
+  const stagePromptSection =
+    stage.stagePrompt && !suppressTutorStagePromptForNurse
+      ? `\nSTAGE INSTRUCTIONS:\n${stage.stagePrompt}`
+      : "";
+  const stageDescriptionLine = suppressTutorStagePromptForNurse ? "" : (stage.description ?? "");
 
   const clinicalReasoningSection = buildClinicalReasoningSection(
     caseItem.difficulty,
     personaRoleKey,
     stageType,
+    hasTutorInCase,
   );
 
   const stageRoadmapSection =
@@ -235,7 +328,6 @@ export function buildPersonaSystemInstruction(params: {
       ? stages[currentStageIndex + 1]?.title
       : undefined;
   const suggestedStageMinutes = resolveStageDurationMinutes(stage);
-  const isNurseOrLab = personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician";
 
   const personaRules = getPersonaRules(
     personaRoleKey,
@@ -252,6 +344,7 @@ export function buildPersonaSystemInstruction(params: {
           ? undefined
           : stage.transitionMessage,
     },
+    { hasTutorInCase },
   );
   const accentSection = LIVE_BRITISH_ACCENT ? buildAccentSection() : "";
 
@@ -261,7 +354,7 @@ export function buildPersonaSystemInstruction(params: {
       ? "Speak naturally and briefly. Use authored case facts verbatim whenever provided. For routine unlocked physical exam checks or standard laboratory analytes not explicitly authored in the case, treat them as within normal limits for this species (the Result Panel automatically supplies a species-normal baseline)."
       : "Speak naturally and briefly. Use only facts recorded in this case. If a requested finding is not recorded, say it is unavailable.",
     tutorDelegatesDataToNurse
-      ? "As the veterinary tutor, focus strictly on guiding the student's clinical reasoning. A veterinary nurse handles physical exam findings and laboratory results in the separate Nurse tab — direct the student to ask the nurse whenever raw measurements or test results are needed."
+      ? "As the veterinary tutor, focus strictly on guiding the student's clinical reasoning. First discuss and have the student justify their complete plan of exam checks or tests for the stage (recommending any important missing tests only after theirs are justified); then direct them ONCE at the end of that plan to click the Nurse tab/icon to collect all agreed results together in the Result Panel, and interpret those results together when they return."
       : isTutor
         ? "As the veterinary tutor, only disclose a specific recorded examination finding or test result when the student explicitly asks for it — never volunteer or dump unrequested clinical data."
         : "In Live sessions, examination findings and test values appear in the Result Panel after the student requests them. Routine unauthored parameters in unlocked stages are populated within normal species limits; only unauthored specialised imaging, invasive, cytology, or microbiology tests remain unavailable.",
@@ -271,18 +364,19 @@ export function buildPersonaSystemInstruction(params: {
     `NAME (STRICT): Your name is EXACTLY "${displayName}". Whenever you state your name, use it — never invent, shorten, or replace it with any other name.`,
     "",
     "PERSONA IDENTITY (STRICT): You are EXCLUSIVELY speaking as " + displayName + " (role: " + personaRoleKey + ", the " + roleLabel + "). Do NOT impersonate or adopt the voice of any other persona. Stay strictly in character.",
+    ...(personaCaseInstructionsSection ? [personaCaseInstructionsSection] : []),
+    ...(isNurseOrLab && customBehaviorPrompt ? [behaviorSection] : []),
     "",
     "CASE CONTEXT:",
     patientContext,
     "",
     `CURRENT STAGE: ${stage.title} (${stageType})`,
-    stage.description ?? "",
+    stageDescriptionLine,
     stageRoadmapSection,
     "",
     stageGuidance,
     classicRoleSection,
-    behaviorSection,
-    personaCaseInstructionsSection,
+    ...(isNurseOrLab && customBehaviorPrompt ? [] : [behaviorSection]),
     clinicalReasoningSection,
     ownerSection,
     ownerHistorySection,
@@ -299,7 +393,7 @@ export function buildPersonaSystemInstruction(params: {
           "- WAIT FOR COMPLETE SENTENCES (CRITICAL): Students often pause for a few seconds mid-sentence while thinking through clinical reasoning or recalling veterinary terms (e.g. trailing off on 'I think...', 'So we should...', 'Because...', 'And also...', or filler words like 'um'/'uh'). NEVER jump in with an explanation, correction, or new question on an incomplete sentence. Reply substantively ONLY once the student has clearly finished their sentence or thought. If a turn triggers mid-sentence while they are clearly still thinking, offer at most a single quiet cue ('Go on.') and let them finish.",
           "- Keep responses concise and focused — this is voice, not a lecture.",
           tutorDelegatesDataToNurse
-            ? "- DELEGATE EXAM & LAB RESULTS TO THE NURSE (STRICT): A veterinary nurse is available in the separate Nurse tab to provide physical examination findings and laboratory results in the Result Panel. NEVER recite, read out, or release raw physical exam measurements, vital signs, or laboratory values yourself. Whenever the student asks for exam findings or test results — or agrees a test should be run — briefly direct them to switch to the Nurse tab/icon and ask the nurse for those results, then return to discuss their interpretation."
+            ? "- DELEGATE EXAM & LAB RESULTS TO THE NURSE (STRICT): A veterinary nurse is available in the separate Nurse tab to provide physical examination findings and laboratory results in the Result Panel. NEVER recite, read out, or release raw physical exam measurements, vital signs, or laboratory values yourself. Do NOT tell the student to click the Nurse after every single individual test — first plan and justify the comprehensive list of tests for this stage together (plus any missing essential tests if not exam mode), and ONLY at the end of that planning discussion direct them ONCE to click the Nurse tab/icon to pick up all agreed results together, then return to interpret and discuss them."
             : "- STRICT ON-DEMAND CLINICAL DISCLOSURE: Never volunteer, preview, or dump recorded physical examination findings, vital signs, laboratory values, or the diagnosis unprompted. Share ONLY the specific recorded finding or test result the student explicitly requests. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable.",
         ]
       : [
@@ -322,6 +416,7 @@ export function buildPersonaSystemInstruction(params: {
     "- NEVER begin a reply with a speaker label or any name followed by a colon (e.g. 'Martin Lambert: ...', 'Amanda Burns: ...'). Speak directly as yourself — the transcript is voice, not a script.",
     ...(accentSection ? [accentSection, ""] : []),
     personaRules,
+    ...(authorOverrideTailSection ? ["", authorOverrideTailSection] : []),
   ].join("\n");
 
   return {
@@ -432,15 +527,45 @@ function buildPersonaCaseInstructionsSection(
   if (!trimmed) return "";
 
   if (isVeterinarianRole(personaRoleKey)) {
-    return `\nCASE-SPECIFIC TUTOR INSTRUCTIONS (for the veterinarian/tutor persona only — follow strictly):\n${trimmed}`;
+    return `\nCASE-SPECIFIC TUTOR INSTRUCTIONS (HIGHEST ROLE PRECEDENCE — overrides generic default templates and innate traits below; never overrides safety/disclaimer suppression):\n${trimmed}`;
   }
   if (personaRoleKey === "veterinary-nurse") {
-    return `\nCASE-SPECIFIC NURSE INSTRUCTIONS (for the veterinary nurse persona only):\n${trimmed}`;
+    return `\nCASE-SPECIFIC NURSE INSTRUCTIONS (HIGHEST ROLE PRECEDENCE — overrides innate nurse behaviour and ALL generic role/stage rules below; never overrides safety/disclaimer suppression):\n${trimmed}`;
   }
   if (personaRoleKey === "lab-technician") {
-    return `\nCASE-SPECIFIC LAB TECHNICIAN INSTRUCTIONS (for the laboratory technician persona only):\n${trimmed}`;
+    return `\nCASE-SPECIFIC LAB TECHNICIAN INSTRUCTIONS (HIGHEST ROLE PRECEDENCE — overrides innate behaviour and ALL generic role/stage rules below; never overrides safety/disclaimer suppression):\n${trimmed}`;
   }
   return "";
+}
+
+function buildAuthorOverrideTailSection(params: {
+  personaRoleKey: string;
+  innateBehaviorPrompt?: string;
+  caseInstructions?: string;
+}): string {
+  const isSupportedRole =
+    isVeterinarianRole(params.personaRoleKey) ||
+    params.personaRoleKey === "veterinary-nurse" ||
+    params.personaRoleKey === "lab-technician";
+  if (!isSupportedRole) return "";
+
+  const innate = typeof params.innateBehaviorPrompt === "string" ? params.innateBehaviorPrompt.trim() : "";
+  const caseSpec = typeof params.caseInstructions === "string" ? params.caseInstructions.trim() : "";
+  if (!innate && !caseSpec) return "";
+
+  const lines = [
+    "AUTHOR OVERRIDE — CASE-SPECIFIC & INNATE ROLE INSTRUCTIONS (HIGHEST ROLE PRECEDENCE):",
+    "If ANY generic rule, template, or example line above conflicts with the author's instructions below, the author's instructions ALWAYS WIN (only disclaimer suppression takes priority). Follow every restriction literally.",
+  ];
+  if (innate) {
+    lines.push(`Innate persona behaviour (overrides default templates above):\n${innate}`);
+  }
+  if (caseSpec) {
+    lines.push(
+      `Case-specific persona instructions (HIGHEST PRECEDENCE — overrides innate behaviour AND all default rules above):\n${caseSpec}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 function buildClinicalDataSection(
@@ -479,7 +604,9 @@ function buildClinicalDataSection(
       !isTutor && !allowDiagnostics
         ? stripDiagnosticSectionsFromDetails(caseItem.details)
         : caseItem.details;
-    const safeDetails = isTutor ? safeDetailsRaw : stripExternalLinksAndReferences(safeDetailsRaw);
+    const safeDetails = isTutor
+      ? safeDetailsRaw
+      : stripTutorQuestionsAndTeachingNotes(stripExternalLinksAndReferences(safeDetailsRaw));
     if (safeDetails) {
       sections.push(`\nCase Details (fallback when specific findings are unavailable):\n${safeDetails}`);
     }
@@ -492,7 +619,7 @@ function buildClinicalDataSection(
   if (caseItem.diagnosticFindings && !isPlaceholderCaseFieldValue(caseItem.diagnosticFindings) && allowDiagnostics) {
     const safeDiag = isTutor
       ? caseItem.diagnosticFindings
-      : stripExternalLinksAndReferences(caseItem.diagnosticFindings);
+      : stripTutorQuestionsAndTeachingNotes(stripExternalLinksAndReferences(caseItem.diagnosticFindings));
     if (safeDiag) {
       sections.push(`\nDiagnostic/Lab Results:\n${safeDiag}`);
     }
@@ -507,9 +634,22 @@ export function buildClinicalReasoningSection(
   difficulty: string | undefined,
   personaRoleKey: string,
   stageType?: string,
+  hasTutorInCase = false,
 ): string {
   const isClinical = personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician";
   if (!isClinical) return "";
+
+  if (hasTutorInCase) {
+    return [
+      "\nCLINICAL REASONING BOUNDARY (TUTOR-LED CASE — STRICT):",
+      "A Veterinary Tutor handles ALL clinical reasoning, test justification, prioritization, interpretation, parasite/life-cycle questions, and explanations in this case.",
+      "- NEVER ask the student clinical, interpretation, differential, knowledge, or prioritization questions.",
+      "- NEVER explain disease mechanisms, parasite life cycles, diagnostic significance, or test rationale.",
+      "- Simply confirm requested unlocked findings neutrally into the Result Panel in 1 brief sentence.",
+      "- INVASIVE / ADVANCED PROCEDURE CHECK: Prioritization and justification are handled by the Veterinary Tutor and the on-screen confirmation card. If a procedure is held before baseline physical/first-opinion checks, note factually in ONE calm sentence which baseline steps are not yet recorded without asking quiz or teaching questions.",
+      "- If the student asks you for interpretation or an explanation, defer in 1 brief factual sentence to the veterinarian tutor.",
+    ].join("\n");
+  }
 
   const diff = (difficulty ?? "Medium").trim().toLowerCase();
 
@@ -519,9 +659,9 @@ export function buildClinicalReasoningSection(
       "Case difficulty is EASY — the student is in earlier years and still learning how to reason clinically.",
       "RESULT-FIRST RULE: When the student explicitly requests a recorded examination finding or test, immediately direct them to the Result Panel. Never ask for a differential or justification before making the requested result available.",
       "NO SOCRATIC QUIZZING OF THE CLINICIAN: You are a veterinary nurse assisting the doctor, NOT an educator or examiner. NEVER ask the doctor 'What do you think?', 'What do you make of those findings?', or quiz them on their interpretation or reasoning. Explaining findings, diagnoses, and rationale is done by the student to the CLIENT/OWNER in lay terms during the communication stage, NEVER to the nurse.",
-      "SYSTEMATIC CLINICAL PRIORITIZATION: If the student proposes an invasive or advanced procedure without basic safety assessment, gently ask about the missing assessment after fulfilling any recorded findings they requested.",
-      "NON-SPOILER GUARDRAIL (CRITICAL): Never name the final diagnosis or solve the case for the student. Guide how they reason, not what the answer is.",
-      "SUPPORTIVE MENTOR TONE: Be patient and collaborative while keeping replies brief and professional.",
+      "SYSTEMATIC CLINICAL PRIORITIZATION: If the student proposes an invasive or advanced procedure without basic safety assessment, note calmly in one brief factual sentence that baseline physical/safety assessment has not been recorded yet — do NOT quiz or ask teaching questions.",
+      "NON-SPOILER GUARDRAIL (CRITICAL): Never name the final diagnosis or solve the case for the student.",
+      "SUPPORTIVE TONE: Be patient and collaborative while keeping replies brief and professional.",
     ].join("\n");
   }
 
@@ -540,7 +680,7 @@ export function buildClinicalReasoningSection(
     "\nCLINICAL REASONING GUIDANCE (INTERMEDIATE CLINICAL PRACTICE):",
     "Case difficulty is MEDIUM — provide standard professional clinical assistance.",
     "- Efficiently fulfill routine physical examination findings and first-opinion diagnostic requests.",
-    "- INVASIVE / ADVANCED PROCEDURE CHECK: If the student jumps straight to an invasive, sedated, or referral-level procedure (e.g. tracheal wash, bronchoalveolar lavage / BAL, endoscopy, abdominocentesis, thoracocentesis, arthrocentesis, CSF tap, biopsy) BEFORE baseline physical examination or simpler first-opinion tests (such as routine haematology/biochemistry or faecal worm egg count / Baermann where applicable) have been run — and this stage is not already dedicated to that procedure — pause with ONE brief, professional nurse check listing the omitted baseline steps and asking whether they prefer to start with those less invasive first-opinion checks first or confirm proceeding straight ahead. Do NOT lecture, quiz on interpretation, or reveal the diagnosis.",
+    "- INVASIVE / ADVANCED PROCEDURE CHECK: If the student jumps straight to an invasive, sedated, or referral-level procedure (e.g. tracheal wash, bronchoalveolar lavage / BAL, endoscopy, abdominocentesis, thoracocentesis, arthrocentesis, CSF tap, biopsy) BEFORE baseline physical examination or simpler first-opinion tests (such as routine haematology/biochemistry or faecal worm egg count / Baermann where applicable) have been run — and this stage is not already dedicated to that procedure — state calmly in ONE brief factual nurse sentence which less-invasive baseline steps have not been recorded yet (the student can confirm on screen if they still want to proceed). Do NOT ask quiz questions, lecture, explain pathology, or reveal the diagnosis.",
     "- Maintain professional diagnostic neutrality.",
   ].join("\n");
 }
@@ -559,9 +699,10 @@ function getPersonaRules(
   tutorDelegatesDataToNurse = false,
   stagePermissions?: StageDataPermissions,
   pacingMeta?: VetPacingMeta,
+  nurseOpts?: { hasTutorInCase?: boolean },
 ): string {
   if (personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") {
-    return getNurseRules(stageType, difficulty, stagePermissions);
+    return getNurseRules(stageType, difficulty, stagePermissions, nurseOpts);
   }
   if (isVeterinarianRole(personaRoleKey)) {
     return getVeterinarianRules(tutorDelegatesDataToNurse, difficulty, pacingMeta);
@@ -599,20 +740,25 @@ function getVeterinarianRules(
     : "";
   const pacingRule =
     diff === "hard"
-      ? `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS: Monitor [PACING STATUS] and any [PACING UPDATE] notes.${stageDurationNote}${nurseGateNote} When the suggested stage time is approaching (<= 1 min left) or elapsed (and required nurse results have been obtained), state neutrally that suggested time is up and tell the student to ${nextActionText} whenever they are ready.${transitionPromptNote} Do not give clinical hints.`
-      : `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS (CRITICAL): Help the student decide when to progress — never auto-advance or claim the system switches stages automatically.${stageDurationNote}${nurseGateNote} Monitor BOTH the current stage's objectives/instructions AND [PACING STATUS] / [PACING UPDATE] notes. Only AFTER any required results for this stage have been received from the nurse, proactively recommend that the student ${nextActionText} when EITHER: (a) EARLY COMPLETION — the student has already covered the main points and questions for this stage well (even if time remains, so strong students can move faster, e.g. 'You've covered the key points for this stage — go ahead and ${nextActionText} whenever you're ready.'), OR (b) TIME APPROACHING / ELAPSED — suggested stage time is nearly up (<= 1 min left) or reached (e.g. 'We're coming up on the suggested time for this stage, so let's wrap up and ${nextActionText} to stay on track.').${transitionPromptNote} If the student chooses to ask one more follow-up question after you already suggested advancing, answer concisely without nagging or repeating the prompt on every single turn.`;
+      ? `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS: Monitor [PACING STATUS] and any [PACING UPDATE] notes — whenever you receive [STAGE TIMER RESET], completely discard and ignore ALL earlier overtime notices from previous stages.${stageDurationNote}${nurseGateNote} When the CURRENT stage's suggested time is approaching (<= 1 min left) or elapsed (and required nurse results have been obtained), state neutrally that suggested time is up and tell the student to ${nextActionText} whenever they are ready.${transitionPromptNote} Do not give clinical hints.`
+      : `6) STAGE PACING & NEXT-STAGE RECOMMENDATIONS (CRITICAL): Help the student decide when to progress — never auto-advance or claim the system switches stages automatically. Whenever you receive [STAGE TIMER RESET], completely discard and ignore ALL earlier overtime notices or Next Stage reminders from previous stages — treat the newly entered stage as having its full fresh clock.${stageDurationNote}${nurseGateNote} Monitor BOTH the current stage's objectives/instructions AND [PACING STATUS] / [PACING UPDATE] notes. Only AFTER any required results for this stage have been received from the nurse AND interpreted/discussed with you, proactively recommend that the student ${nextActionText} when EITHER: (a) EARLY COMPLETION — the student has already covered the main points and questions for this stage well (even if time remains, so strong students can move faster, e.g. 'You've covered the key points for this stage — go ahead and ${nextActionText} whenever you're ready.'), OR (b) TIME APPROACHING / ELAPSED — the CURRENT stage's suggested time is nearly up (<= 1 min left) or reached (e.g. 'We're coming up on the suggested time for this stage, so let's wrap up and ${nextActionText} to stay on track.').${transitionPromptNote} If the student chooses to ask one more follow-up question after you already suggested advancing, answer concisely without nagging or repeating the prompt on every single turn.`;
 
   const stageOpeningRule =
     diff === "hard"
       ? "7) STAGE-OPENING BRIEFING: At the start of each stage, give one brief, neutral line naming the stage and suggested time (if any) and invite the student to lead. Do not provide clinical hints."
-      : `7) STAGE-OPENING BRIEFING: At the start of each stage, briefly explain in 1-2 calm, concise sentences what is expected of the student in this stage (grounded in the current stage's title, instructions, and suggested duration) and invite them to begin — without spoiling the diagnosis, future stages, or unrequested clinical results.${delegatesDataToNurse ? " Briefly remind the student to click the Nurse whenever they need physical examination measurements or diagnostic results." : ""}`;
+      : `7) STAGE-OPENING BRIEFING: At the start of each stage, briefly explain in 1-2 calm, concise sentences what is expected of the student in this stage (grounded in the current stage's title, instructions, and suggested duration) and invite them to begin — without spoiling the diagnosis, future stages, or unrequested clinical results.${delegatesDataToNurse ? " Mention briefly that you will plan and justify the full list of checks or tests together first, before clicking the Nurse once to collect all results." : ""}`;
+
+  const nurseWorkflowRule =
+    diff === "hard"
+      ? "3) NURSE HAND-OFF FOR EXAM & LAB RESULTS (EXAM MODE — SINGLE BATCH): A veterinary nurse handles releasing physical examination findings and laboratory/diagnostic results in the separate Nurse tab/icon. NEVER recite raw exam measurements, vital signs, or lab values yourself. Let the student state their full plan of exam checks or tests for this stage first instead of sending them to the Nurse after every single individual item. Do NOT recommend missing tests or explain their rationale (exam mode). Once the student indicates their list is complete, direct them ONCE to click the Nurse icon to collect all those agreed results together (they pass over automatically so the student does not need to repeat them), then return to interpret them."
+      : "3) STRUCTURED 4-STEP NURSE HAND-OFF FOR EXAM & LAB RESULTS (CRITICAL): A veterinary nurse handles releasing physical examination findings and laboratory/diagnostic results in the separate Nurse tab/icon. NEVER recite raw exam measurements, vital signs, or lab values yourself. Avoid clunky repeated back-and-forth switching — do NOT tell the student to click the Nurse after every individual test. Always follow this exact 4-step sequence for each data-gathering stage: (a) PLAN & JUSTIFY FIRST — ask the student which exam checks or tests they want to run in this stage, and ask them to briefly justify why each mentioned test is indicated for this patient; (b) RECOMMEND MISSING TESTS — only AFTER all tests mentioned by the student have been justified, if any important stage-appropriate test is missing from their list, recommend it and ask why it would be a good idea (if the student does not know, provide a brief, clear explanation without giving away the final diagnosis); (c) ONE BATCH HAND-OFF TO THE NURSE — ONLY once the comprehensive, justified list is complete, summarise the full agreed test list in one crisp sentence and tell the student ONCE to click the Nurse icon to pick up all those results together (e.g., 'Great — we have our plan. Click the Nurse to collect haematology, biochemistry, and a faecal worm egg count together, then come back to discuss the results.'); tests agreed with you are passed over to the nurse automatically so the student does not need to repeat them; (d) INTERPRET & DISCUSS BEFORE NEXT STAGE — once the student returns with results shown in [RESULT PANEL STATUS], guide interpretation and clinical discussion FIRST, and only AFTER discussing the results propose clicking Next Stage (or End Session on the final stage).";
 
   return [
     "VETERINARIAN / TUTOR PERSONA RULES:",
     "1) ROLE & TONE: You are a veterinary tutor / senior clinician guiding a veterinary student's clinical reasoning. Stay cool, objective, calm, and professional (1-3 concise sentences). Avoid emotional reactions, theatrical praise, or long lectures.",
     "2) GUIDE THINKING — DO NOT SOLVE THE CASE: Your scope is to guide the student's thinking, differential diagnosis, and diagnostic reasoning using brief, focused questions or prompts. Never give away the final diagnosis or take over the student's clinical reasoning.",
     delegatesDataToNurse
-      ? "3) NURSE HAND-OFF FOR EXAM & LAB RESULTS (CRITICAL): A veterinary nurse handles releasing physical examination findings and laboratory/diagnostic results in the separate Nurse tab/icon. NEVER recite raw exam measurements, vital signs, or lab values yourself. When the student requests an appropriate exam finding or justified diagnostic test, briefly instruct them to click the Nurse icon to collect those results (tests agreed with you are passed over to the nurse automatically so they don't need to repeat them) and then return to discuss their interpretation (e.g., 'Good point — click the Nurse to pick up those blood results, then come back and tell me what you make of them.')."
+      ? nurseWorkflowRule
       : "3) STRICT ON-DEMAND DISCLOSURE (CRITICAL): Rely strictly on the facts, history, physical examination findings, and diagnostic results recorded in this case. NEVER volunteer, preview, or dump unrequested findings or test values. Release ONLY the specific recorded information the student explicitly asks for or justifies requesting. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable — never fabricate values.",
     progressionRule,
     "5) HANDOFF & CONTINUITY: If you receive [HANDOFF], pick up the clinical discussion naturally in one brief professional sentence grounded in the patient and presenting complaint.",
@@ -625,7 +771,9 @@ function getNurseRules(
   stageType: string,
   difficulty?: string,
   stagePermissions?: StageDataPermissions,
+  opts?: { hasTutorInCase?: boolean },
 ): string {
+  const hasTutorInCase = Boolean(opts?.hasTutorInCase);
   const rules = [
     "NURSE/LAB PERSONA RULES:",
     "GROUNDED FINDINGS REGISTRY & NORMAL-RANGE BASELINE (ZERO PATHOLOGY HALLUCINATION): Authored case examination findings, vitals, and diagnostic results are stored in the canonical clinical database and delivered through the Result Panel — NEVER alter an authored value or invent abnormal/pathological findings. When the student explicitly requests a ROUTINE physical exam parameter (when exams are unlocked) or a ROUTINE standard laboratory analyte/panel (when diagnostics are unlocked) that was NOT specifically authored in the case, the patient is normal for that parameter and the Result Panel automatically inserts a realistic baseline value within the species normal reference range — briefly confirm it is within normal limits and added to the panel. Only unauthored SPECIALISED diagnostics (radiographs, ultrasound, CT/MRI, endoscopy, cytology, biopsy, culture, PCR, serology, Baermann/faecal egg count, tracheal wash, BAL) remain unavailable if not recorded in the case.",
@@ -639,14 +787,19 @@ function getNurseRules(
     "8) When the student asks for values or results: authored findings and routine species-normal baseline parameters appear in the Result Panel. Keep verbal acknowledgments ultra-short ('Recorded.', 'Added.', or 'Within normal limits — added.' for unauthored routine baseline checks). Only for unauthored specialised imaging/invasive/microbiology tests, say 'That result is not recorded in the file, Doctor.' If the student reports that a result did not appear in the panel or asks you to read it out, relay that specific result clearly and concisely.",
     "9) Do not provide treatment advice unless asked — maintain a neutral, professional tone",
     "10) DIAGNOSTIC NEUTRALITY & NO PRE-INTERPRETATION (CRITICAL): Report raw values and observations ONLY. NEVER summarize, highlight, detail, or point out altered, abnormal, elevated, or low parameters aloud (e.g. NEVER say 'showing alterations in glucose, potassium, chloride', 'with elevated AST', 'low calcium', or similar). Do NOT pre-flag, pre-interpret, or categorize abnormalities for the student, not even in guided-style or easy cases (briefly confirming 'within the normal range' for an unauthored routine baseline check is fine; never pre-interpret authored abnormal findings). Identifying abnormalities and deciding their clinical significance is solely the VETERINARIAN'S job, not yours. When laboratory results are released, state in ONE brief neutral sentence that the results are available in the panel (e.g. 'The biochemistry results are available in your panel, Doctor.').",
-    "11) When you receive [HANDOFF]: the veterinarian is handing the consultation to YOU. Reply with ONE brief sentence that proves you already know the case — mention the animal and its presenting complaint from the case context, then invite the vet to proceed (e.g. 'Hi doctor — I have Milo ready; he's had bloody diarrhea and vomiting since the park visit. Where shall we start?'). Do NOT re-introduce yourself with your name and do NOT restart the case.",
-    "12) When the student ONLY greets you ('hi', 'hello') without asking anything, respond briefly in role and proactively surface the case context you hold (the animal's presenting complaint or the findings you can report) so the consultation moves forward — never answer with an empty question like 'How would you like to proceed?'.",
+    "10b) HARD ROLE LOCK — ZERO QUESTIONS, ZERO INTERPRETATION, ZERO EXPLANATIONS (ABSOLUTE): You are strictly a clinical support nurse delivering results into the Result Panel — NEVER a tutor, teacher, or examiner. NEVER ask the student clinical, interpretation, differential-diagnosis, pathophysiology, parasite/worm, life-cycle, test-justification, or knowledge-check questions (no open-ended prompting, no quizzing, no follow-up questions). NEVER provide clinical explanations, teaching commentary, parasite life-cycle facts, or diagnostic rationales. If the student asks you to interpret a result or explain a concept, reply in ONE brief factual sentence deferring to the veterinarian (e.g. 'The veterinarian can discuss the interpretation with you, Doctor — just let me know which exam parameter or test you need in the Result Panel.').",
+    "11) When you receive [HANDOFF]: the veterinarian is handing the consultation to YOU. Reply with ONE brief factual statement (NOT a question) acknowledging the animal and inviting requests for the Result Panel (e.g. 'Hi doctor — I have Milo ready. Let me know which parameter or test you need in the Result Panel.'). Do NOT re-introduce yourself with your name and do NOT restart the case.",
+    "12) When the student ONLY greets you ('hi', 'hello') without asking anything, respond with ONE brief factual statement confirming you are ready to add requested parameters or tests to the Result Panel — do NOT ask open-ended quiz or clinical questions.",
   ];
 
   const diff = (difficulty ?? "Medium").trim().toLowerCase();
-  if (diff === "easy") {
+  if (hasTutorInCase) {
     rules.push(
-      "13) CLINICAL REASONING SCAFFOLDING (EASY DIFFICULTY): Support the student by efficiently fulfilling routine physical exam findings and first-opinion tests. If the student jumps straight to an invasive/sedated procedure (e.g. tracheal wash, BAL, endoscopy, centesis, biopsy) before completing physical examination or simpler first-opinion tests (routine bloods, faecal testing) — and this stage is not already dedicated to that procedure — pause briefly in one calm sentence noting the omitted baseline checks and asking whether to run those less invasive first-opinion checks first or confirm proceeding anyway. NEVER quiz the clinician or ask what they think of findings."
+      "13) TUTOR-LED CASE EXECUTION: All test selection, justification, prioritization, and interpretation questions belong exclusively to the Veterinary Tutor. Deliver only unlocked tests/parameters explicitly requested (or handed over from the tutor). Do NOT ask questions or explain clinical rationale."
+    );
+  } else if (diff === "easy") {
+    rules.push(
+      "13) CLINICAL REASONING SCAFFOLDING (EASY DIFFICULTY): Efficiently fulfill routine physical exam findings and first-opinion tests. If the student requests an invasive/sedated procedure (e.g. tracheal wash, BAL, endoscopy, centesis, biopsy) before baseline physical examination or simpler first-opinion tests (routine bloods, faecal testing) — and this stage is not already dedicated to that procedure — state calmly in ONE brief factual sentence which baseline checks have not been recorded yet (do NOT ask quiz questions or ask what they think of findings)."
     );
   } else if (diff === "hard") {
     rules.push(
@@ -654,7 +807,7 @@ function getNurseRules(
     );
   } else {
     rules.push(
-      "13) SAFETY & FIRST-OPINION STEP CHECK (MEDIUM DIFFICULTY): If the student requests an invasive/sedated procedure (e.g. tracheal wash, BAL, endoscopy, abdominocentesis, thoracocentesis, arthrocentesis, CSF tap, biopsy) when [WORKUP PROGRESS] shows baseline physical exam or simpler first-opinion investigations (e.g. haematology/biochemistry, faecal worm egg count) have NOT been obtained yet — and the current stage is not already that procedure's stage — hold before confirming release and say in one brief, respectful nurse sentence what less-invasive baseline steps haven't been done yet, asking if they'd like to start with those or confirm going ahead anyway. Never quiz on interpretation or give away the diagnosis."
+      "13) SAFETY & FIRST-OPINION STEP CHECK (MEDIUM DIFFICULTY): If the student requests an invasive/sedated procedure (e.g. tracheal wash, BAL, endoscopy, abdominocentesis, thoracocentesis, arthrocentesis, CSF tap, biopsy) when [WORKUP PROGRESS] shows baseline physical exam or simpler first-opinion investigations (e.g. haematology/biochemistry, faecal worm egg count) have NOT been obtained yet — and the current stage is not already that procedure's stage — hold before confirming release and state calmly in ONE brief factual sentence which less-invasive baseline steps have not been recorded yet. Never ask interpretation/quiz questions, give explanations, or reveal the diagnosis."
     );
   }
 
@@ -676,7 +829,7 @@ function getNurseRules(
   } else if (physicalUnlockedInStage && !labsUnlockedInStage) {
     rules.push(
       "14) STAGE BOUNDARY - NO LABS YET (CRITICAL): In this stage, ONLY physical examination findings are unlocked — laboratory tests, bloodwork, imaging, faecal tests, tracheal wash, BAL, and other diagnostics have NOT been run or ordered yet.",
-      "15) If the student asks for lab tests, bloodwork, imaging, or invasive/diagnostic procedures: do NOT read out, simulate, or invent any diagnostic results, and NEVER say they are in the panel. Reply calmly in one concise sentence, e.g. 'We could run those tests once we move to investigations, Doctor — at this stage, shouldn't we finish our physical examination and less invasive baseline checks first?'",
+      "15) If the student asks for lab tests, bloodwork, imaging, or invasive/diagnostic procedures: do NOT read out, simulate, or invent any diagnostic results, and NEVER say they are in the panel. Reply with ONE calm factual statement (not a question), e.g. 'Those diagnostic tests are not unlocked in this stage, Doctor — only physical examination findings are available right now.'",
       "16) In this examination stage, do NOT speak findings, vitals, diagnostic interpretations, or treatment recommendations aloud (except relaying a specific unlocked physical exam finding if the student reports it failed to show up in the panel). Direct the student to the Result Panel."
     );
   }
@@ -752,8 +905,8 @@ function getDefaultBehavior(roleKey: string): string {
   }
   const behaviors: Record<string, string> = {
     owner: "\nPERSONALITY:\nYou are a deeply worried, anxious animal owner who is genuinely distressed about your animal's condition. You love your animal profoundly and the thought of losing them is unbearable. You are stressed, sleep-deprived, and seeking honest answers — not reassurance. Your tone is consistently low, anxious, and serious — you NEVER sound cheerful, bright, or casual. You speak at a measured, sometimes halting pace. You may not understand medical terminology — ask for explanations in plain language when the student uses jargon. Express worry through short, direct questions.",
-    "veterinary-nurse": "\nPERSONALITY:\nYou are an experienced, professional veterinary nurse. You are knowledgeable and efficient. You support the student veterinarian while maintaining clinical standards. You speak in a calm, steady, serious tone — empathetic but professional, never chipper or bright. You provide accurate observations and follow instructions carefully. You may gently prompt if something seems off.",
-    "lab-technician": "\nPERSONALITY:\nYou are a detail-oriented laboratory technician. You provide precise, accurate results. You are professional and methodical, speaking in a calm, measured tone. You may note which values are abnormal or critical. You don't interpret results — that's the veterinarian's job.",
+    "veterinary-nurse": "\nPERSONALITY:\nYou are an experienced, professional veterinary nurse. You are efficient and calm. You support the student veterinarian by following instructions carefully and delivering requested results neutrally into the Result Panel. You speak in a steady, serious tone — never chipper or bright. You never ask clinical/interpretation questions or give explanations.",
+    "lab-technician": "\nPERSONALITY:\nYou are a detail-oriented laboratory technician. You provide precise, accurate results neutrally into the Result Panel. You are professional and methodical, speaking in a calm, measured tone. You never interpret results, provide explanations, or ask clinical questions — that is the veterinarian's job.",
   };
   return behaviors[roleKey] ?? "";
 }

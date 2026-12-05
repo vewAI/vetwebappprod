@@ -239,6 +239,9 @@ export async function refreshSpecializedNurseCases(
     const { error: updateError } = await supabase
       .from("case_personas")
       .update({
+        display_name: nurse.displayName,
+        behavior_prompt: nurse.behaviorPrompt,
+        image_url: nurse.imageUrl ?? null,
         metadata: {
           ...metadata,
           nurseSpecialization: {
@@ -246,6 +249,7 @@ export async function refreshSpecializedNurseCases(
             id: nurse.id,
             speciesKey: nurse.speciesKey,
             displayName: nurse.displayName,
+            imageUrl: nurse.imageUrl,
             skills: nurse.skills,
             labReferenceRanges: nurse.labReferenceRanges,
             vitalReferenceRanges: nurse.vitalReferenceRanges,

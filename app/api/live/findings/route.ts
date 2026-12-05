@@ -2306,10 +2306,8 @@ export async function POST(request: Request) {
       if (isResourceOrUrlEntry(item.label, item.value)) continue;
       const noUrlVal = stripUrlsAndCitations(item.value);
       if (!noUrlVal) continue;
-      const split = item.referenceRange
-        ? { value: noUrlVal, referenceRange: item.referenceRange.trim() }
-        : splitInlineReferenceRange(noUrlVal);
-      let refRange = split.referenceRange;
+      const split = splitInlineReferenceRange(noUrlVal, item.referenceRange);
+      let refRange = item.referenceRange?.trim() || split.referenceRange;
       if (!refRange && nurseProfile) {
         if (item.source === "diagnostic") {
           const refHit = findMatchingReferenceEntry(item.label, nurseProfile.labReferenceRanges);

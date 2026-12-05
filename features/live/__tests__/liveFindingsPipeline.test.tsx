@@ -296,13 +296,15 @@ describe("Live Result Panel pipeline regression tests", () => {
       // Deterministic across repeated requests for the same caseId
       expect(data1.items).toEqual(data2.items);
 
-      const items = data1.items as Array<{ label: string; value: string; source: string }>;
+      const items = data1.items as Array<{ label: string; value: string; referenceRange?: string; source: string }>;
       const rr = items.find((i) => i.label.toLowerCase().includes("respiratory rate"));
       expect(rr).toBeDefined();
       const rrNum = Number(rr?.value.match(/^\d+(?:\.\d+)?/)?.[0]);
       expect(rrNum).toBeGreaterThanOrEqual(10);
       expect(rrNum).toBeLessThanOrEqual(16);
-      expect(rr?.value).toContain("ref 10–16 breaths/min");
+      // Reference range lives solely in its own column — never duplicated inside `value`
+      expect(rr?.value).not.toContain("ref ");
+      expect(rr?.referenceRange).toContain("10–16 breaths/min");
 
       expect(items.some((i) => i.label.toLowerCase().includes("sinus percussion"))).toBe(true);
       expect(items.some((i) => i.label.toLowerCase().includes("musculoskeletal"))).toBe(true);

@@ -461,6 +461,25 @@ export function getStagePacingMilestone(
 }
 
 /**
+ * Explicit reset banner injected into the Veterinary Tutor's context whenever
+ * the student transitions to a different stage on the same open Live session.
+ * Prevents stale overtime `[PACING UPDATE]` / `[SYS_TRIGGER]` messages from a
+ * prior stage's WebSocket history from firing in the new stage.
+ */
+export function formatStageTimerResetNote(params: {
+  stageNumber: number;
+  stageTitle: string;
+  stageDurationSeconds: number | null;
+}): string {
+  const title = params.stageTitle.trim() || `Stage ${params.stageNumber}`;
+  const timing =
+    typeof params.stageDurationSeconds === "number" && params.stageDurationSeconds > 0
+      ? `with the FULL ${formatMmSs(params.stageDurationSeconds)} suggested time remaining`
+      : "(no fixed stage timer)";
+  return `[STAGE TIMER RESET — You have entered a BRAND NEW stage: Stage ${params.stageNumber} ("${title}") ${timing}. COMPLETELY DISREGARD all earlier overtime notices, time-elapsed alerts, or Next Stage reminders from previous stages — this new stage is NOT over time.]`;
+}
+
+/**
  * Compact pacing status block injected silently into the Veterinary Tutor's context
  * so the tutor knows real wall-clock session time and suggested stage remaining time.
  */
