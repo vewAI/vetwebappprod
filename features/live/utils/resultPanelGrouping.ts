@@ -641,9 +641,106 @@ function rowOrderIndex(panelId: string, label: string): number {
   return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
 }
 
+export const CANONICAL_AUSCULTATION_AT_REST = "Respiratory auscultation (at rest)";
+export const CANONICAL_AUSCULTATION_REBREATHING = "Respiratory auscultation (with rebreathing bag)";
+
+const FINDING_DESCRIPTOR_RE =
+  /\b(?:normal|unremarkable|wnl|abnormal|audible|inaudible|crackle\w*|wheeze\w*|stridor|rattle|rub\w*|murmur\w*|arrhythmia\w*|bronchovesicular|vesicular|harsh|muffled|reduced|decreased|increased|elevated|low|high|mild\w*|moderate\w*|marked\w*|severe\w*|present|absent|none|negative|positive|pink|pale|moist|tacky|dry|cyanotic|icteric|hyperaemic|hyperemic|toxic|strong|weak|bounding|regular|irregular|resonant|dull\w*|painful|non[- ]painful|soft|firm|enlarged|symmetrical|asymmetrical|bilateral\w*|unilateral\w*|clear|serous|mucoid|mucopurulent|purulent|bloody|induc\w*|cough\w*|bar\b|qar\b|quiet|alert|bright|responsive|depressed|lethargic|eupneic|dyspneic|tachypneic|tachycardic|bradycardic|pyrexic|febrile|afebrile|sound\s+at|lame\w*|epg\b|larva\w*|eggs?\b)\b/i;
+
+/**
+ * Returns true when a label/value string is merely a bare heading (e.g.
+ * "Auscultation at rest" or "Rebreathing examination") carrying no measured
+ * number and no descriptive clinical finding word.
+ */
+export function isBareClinicalHeading(text: string): boolean {
+  const clean = String(text || "").replace(/\*\*/g, "").replace(/:\s*$/, "").trim();
+  if (!clean || clean.length > 64) return false;
+  if (/\d/.test(clean)) return false;
+  if (FINDING_DESCRIPTOR_RE.test(clean)) return false;
+  if (/^(?:auscultat\w*(?:\s+at\s+rest)?|resting\s+(?:lung\s+|thoracic\s+|respiratory\s+)?auscultat\w*|respiratory\s+(?:auscultat\w*|exam(?:ination)?|system|tract|rate|effort)|thoracic\s+(?:auscultat\w*|percuss\w*|exam(?:ination)?)|lung\s+(?:auscultat\w*|sounds?|fields?)|chest\s+(?:auscultat\w*|exam(?:ination)?)|pulmonary\s+auscultat\w*|rebreath\w*(?:\s+(?:bag|exam(?:ination)?|test|procedure))?|tracheal\s+(?:auscultat\w*|palpat\w*|pinch|reflex|wash)|cardiac\s+(?:auscultat\w*|exam(?:ination)?)|cardiovascular(?:\s+exam(?:ination)?)?|physical\s+exam(?:ination)?|clinical\s+exam(?:ination)?|vital\s+signs?|sinus(?:es)?(?:\s+percuss\w*)?|lymph\s+nodes?|mucous\s+membranes?|capillary\s+refill(?:\s+time)?|heart\s+rate|temperature|rectal\s+(?:temperature|exam(?:ination)?)|gut\s+sounds?|borborygmi|abdomen|abdominal\s+(?:auscultat\w*|palpat\w*|exam(?:ination)?)|oral\s+(?:exam(?:ination)?|cavity)|dental\s+exam(?:ination)?|nasal\s+(?:discharge|airflow|exam(?:ination)?)|digital\s+pulses?|peripheral\s+pulses?|pulses?|hydration(?:\s+status)?|demeanou?r|mentation|body\s+condition(?:\s+score)?|body\s+weight|musculoskeletal(?:\s+exam(?:ination)?)?|neurological\s+exam(?:ination)?|ophthalmic\s+exam(?:ination)?|skin(?:\s+and\s+coat)?|ha?ematology|biochemistry|cbc|initial\s+investigations?|diagnostics?|laboratory|lab\s+results?)$/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a finding's label/value to eliminate duplicated `label === value`
+ * heading artifacts (e.g. `Auscultation at rest | Auscultation at rest` or
+ * `Crackles audible with the rebreathing bag | Crackles audible...`) and
+ * consolidates respiratory auscultation into exactly two clean labels:
+ *   1. `Respiratory auscultation (at rest)`
+ *   2. `Respiratory auscultation (with rebreathing bag)`
+ *
+ * Returns `null` when the row is a bare valueless heading that should be dropped.
+ */
+export function normalizeResultRowLabelAndValue(
+  label: string,
+  value: string,
+  source: "physical" | "diagnostic",
+): { label: string; value: string } | null {
+  const rawLabel = String(label || "").trim();
+  const rawValue = String(value || "").trim();
+  if (!rawLabel || !rawValue) return null;
+
+  const normLbl = normToken(rawLabel);
+  const normVal = normToken(rawValue);
+  const isDuplicateText = normLbl.length > 0 && normLbl === normVal;
+
+  if (isDuplicateText) {
+    if (isBareClinicalHeading(rawLabel)) {
+      return null;
+    }
+    if (source === "physical") {
+      if (/\brebreath/i.test(rawValue)) {
+        return { label: CANONICAL_AUSCULTATION_REBREATHING, value: rawValue };
+      }
+      if (
+        /\b(?:bronchovesicular|vesicular|lung\s+sounds?|breath\s+sounds?|audible\s+at\s+rest|crackles?|wheezes?|pleural\s+friction)\b/i.test(
+          rawValue,
+        ) &&
+        !/\b(?:trachea|cardiac|heart|murmur|s1|s2)\b/i.test(rawValue)
+      ) {
+        return { label: CANONICAL_AUSCULTATION_AT_REST, value: rawValue };
+      }
+      if (/\b(?:dentition|oral\s+mucosa|teeth)\b/i.test(rawValue)) {
+        return { label: "Oral examination", value: rawValue };
+      }
+    }
+  }
+
+  if (source === "physical") {
+    // Drop non-duplicate rows whose value is literally still just a bare heading copy
+    if (isBareClinicalHeading(rawValue) && normVal.includes(normLbl)) {
+      return null;
+    }
+
+    const isTracheal = /\btrachea/i.test(rawLabel);
+    const isCardiac = /\b(?:cardiac|heart)\b/i.test(rawLabel);
+    const isPercussion = /\bpercuss/i.test(rawLabel);
+    const isEffort = /\b(?:effort|rate|pattern)\b/i.test(rawLabel);
+
+    if (!isTracheal && !isCardiac && !isPercussion && !isEffort) {
+      if (/\brebreath/i.test(rawLabel) || /^bag\s+test$/i.test(normLbl)) {
+        return { label: CANONICAL_AUSCULTATION_REBREATHING, value: rawValue };
+      }
+      if (
+        /^(?:auscultat\w*\s+at\s+rest|resting\s+(?:lung\s+|thoracic\s+|respiratory\s+)?auscultat\w*|(?:respiratory|thoracic|lung|chest|pulmonary)\s+auscultat\w*(?:\s+at\s+rest)?|(?:lung|pulmonary|breath)\s+sounds?(?:\s+at\s+rest)?|respiratory\s+thoracic\s+auscultat\w*)$/i.test(
+          normLbl,
+        )
+      ) {
+        return { label: CANONICAL_AUSCULTATION_AT_REST, value: rawValue };
+      }
+    }
+  }
+
+  return { label: rawLabel, value: rawValue };
+}
+
 /**
  * Normalizes a finding's value/referenceRange/abnormalFlag and assigns it to its panel box.
- * Preserves Haematology before Biochemistry, and places each distinct test in its own box.
+ * Preserves Haematology before Biochemistry, places each distinct test in its own box,
+ * strips duplicate `label === value` bare headings, and consolidates respiratory auscultation
+ * into exactly two rows (`at rest` and `with rebreathing bag`).
  */
 export function groupFindingsIntoPanels<T extends PanelFindingInput>(
   findings: ReadonlyArray<T>,
@@ -651,7 +748,10 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
   const map = new Map<string, GroupedResultPanel<T>>();
 
   findings.forEach((raw, originalIndex) => {
-    const split = splitInlineReferenceRange(raw.value, raw.referenceRange);
+    const normalizedRow = normalizeResultRowLabelAndValue(raw.label, raw.value, raw.source);
+    if (!normalizedRow) return;
+
+    const split = splitInlineReferenceRange(normalizedRow.value, raw.referenceRange);
 
     const refRange = raw.referenceRange?.trim() || split.referenceRange;
     const flag = raw.abnormalFlag ?? evaluateAbnormalFlag(split.value, refRange, raw.simulated);
@@ -660,12 +760,13 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
         ? {
             id: raw.panelId,
             title: raw.panelTitle,
-            order: classifyFindingPanel(raw).order,
+            order: classifyFindingPanel({ ...raw, label: normalizedRow.label }).order,
           }
-        : classifyFindingPanel(raw);
+        : classifyFindingPanel({ ...raw, label: normalizedRow.label });
 
     const enriched = {
       ...raw,
+      label: normalizedRow.label,
       value: split.value,
       referenceRange: refRange,
       abnormalFlag: flag,
@@ -686,10 +787,32 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
       };
       map.set(panel.id, group);
     }
-    group.items.push(enriched);
-    if (flag === "high" || flag === "low" || flag === "abnormal") {
-      group.abnormalCount += 1;
+
+    // Deduplicate consolidated respiratory auscultation categories so ONLY two
+    // categories appear (`at rest` and `with rebreathing bag`), always preferring
+    // non-simulated authored findings over simulated baselines.
+    if (
+      raw.source === "physical" &&
+      (normalizedRow.label === CANONICAL_AUSCULTATION_AT_REST ||
+        normalizedRow.label === CANONICAL_AUSCULTATION_REBREATHING)
+    ) {
+      const dupIdx = group.items.findIndex((it) => it.label === normalizedRow.label);
+      if (dupIdx !== -1) {
+        const existing = group.items[dupIdx];
+        const existingIsSim = existing.simulated === true;
+        const incomingIsSim = raw.simulated === true;
+        const incomingBetter =
+          (existingIsSim && !incomingIsSim) ||
+          (existingIsSim === incomingIsSim &&
+            normalizedRow.value.length > String(existing.value || "").length);
+        if (incomingBetter) {
+          group.items[dupIdx] = enriched;
+        }
+        return;
+      }
     }
+
+    group.items.push(enriched);
   });
 
   const groups = Array.from(map.values()).sort((a, b) => {
@@ -700,12 +823,25 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
   });
 
   for (const g of groups) {
-    g.items.sort((a, b) => {
-      const ra = rowOrderIndex(g.id, a.label);
-      const rb = rowOrderIndex(g.id, b.label);
-      if (ra !== rb) return ra - rb;
-      return ((a as { _origIdx?: number })._origIdx ?? 0) - ((b as { _origIdx?: number })._origIdx ?? 0);
-    });
+    if (g.source === "physical") {
+      // Keep "at rest" immediately before "with rebreathing bag" when both are present
+      const restIdx = g.items.findIndex((it) => it.label === CANONICAL_AUSCULTATION_AT_REST);
+      const rebIdx = g.items.findIndex((it) => it.label === CANONICAL_AUSCULTATION_REBREATHING);
+      if (restIdx !== -1 && rebIdx !== -1 && restIdx > rebIdx) {
+        const [restItem] = g.items.splice(restIdx, 1);
+        g.items.splice(rebIdx, 0, restItem);
+      }
+    } else {
+      g.items.sort((a, b) => {
+        const ra = rowOrderIndex(g.id, a.label);
+        const rb = rowOrderIndex(g.id, b.label);
+        if (ra !== rb) return ra - rb;
+        return ((a as { _origIdx?: number })._origIdx ?? 0) - ((b as { _origIdx?: number })._origIdx ?? 0);
+      });
+    }
+    g.abnormalCount = g.items.filter(
+      (it) => it.abnormalFlag === "high" || it.abnormalFlag === "low" || it.abnormalFlag === "abnormal",
+    ).length;
     g.items = g.items.map((it) => {
       const copy = { ...it } as Record<string, unknown>;
       delete copy._origIdx;

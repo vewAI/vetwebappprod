@@ -34,6 +34,7 @@ import { buildConversationContext, buildTutorStageBriefingTrigger } from "../uti
 import {
   buildNurseHandoverAnnouncementTrigger,
   doesStageExpectNurseResults,
+  extractEarlierDeferredTests,
   extractPendingVetRequestQuery,
   hasReceivedStageResultsFromNurse,
 } from "../utils/nurseHandover";
@@ -1007,6 +1008,13 @@ export function LiveSession({
               currentStageIndex: progress.currentStageIndex,
               allStageTitles,
               pacingStatus: buildCurrentPacingStatus(),
+              earlierMentionedTests: extractEarlierDeferredTests({
+                messages: live.messages,
+                stages: progress.stages,
+                currentStageIndex: progress.currentStageIndex,
+                revealedFindings: revealedFindingsRef.current,
+                isNonOwnerTutorCase: isTutorNurseCase,
+              }),
             }),
           );
         } else if (persona.roleKey === "owner") {
@@ -1100,6 +1108,13 @@ export function LiveSession({
               currentStageIndex: progress.currentStageIndex,
               allStageTitles,
               pacingStatus: buildCurrentPacingStatus(),
+              earlierMentionedTests: extractEarlierDeferredTests({
+                messages: live.messages,
+                stages: progress.stages,
+                currentStageIndex: progress.currentStageIndex,
+                revealedFindings: revealedFindingsRef.current,
+                isNonOwnerTutorCase: isTutorNurseCase,
+              }),
             }),
           );
         } else if (persona.roleKey === "owner") {
@@ -1219,6 +1234,13 @@ export function LiveSession({
           currentStageIndex: progress.currentStageIndex,
           allStageTitles,
           pacingStatus: buildCurrentPacingStatus({ justEnteredNewStage: stageChanged }),
+          earlierMentionedTests: extractEarlierDeferredTests({
+            messages: live.messages,
+            stages: progress.stages,
+            currentStageIndex: progress.currentStageIndex,
+            revealedFindings: revealedFindingsRef.current,
+            isNonOwnerTutorCase: isTutorNurseCase,
+          }),
         }),
       );
 
@@ -1649,6 +1671,23 @@ export function LiveSession({
     }
   }, [progress.currentStageIndex]);
 
+  // Stabilize primitive/callback fields from `useGeminiLive()` so the 1-second
+  // wall-clock timer tick (`setSessionElapsedSeconds`) NEVER resets delayed
+  // one-shot effects (such as the 1-second Tutor stage-opening briefing timer!).
+  const liveStatus = live.status;
+  const liveIsSpeaking = live.isSpeaking;
+  const liveHasPendingInput = Boolean(live.pendingInput);
+  const liveSendText = live.sendText;
+  const liveSendPacingUpdate = live.sendPacingUpdate;
+  const liveMessagesRef = useRef(live.messages);
+  liveMessagesRef.current = live.messages;
+  const liveStatusRef = useRef(liveStatus);
+  liveStatusRef.current = liveStatus;
+  const liveIsSpeakingRef = useRef(liveIsSpeaking);
+  liveIsSpeakingRef.current = liveIsSpeaking;
+  const liveHasPendingInputRef = useRef(liveHasPendingInput);
+  liveHasPendingInputRef.current = liveHasPendingInput;
+
   useEffect(() => {
     if (stageTimerMode !== "suggested") {
       setStageTimeReachedHint(false);
@@ -1669,11 +1708,11 @@ export function LiveSession({
     if (
       pacingMilestone === "approaching" &&
       approachingSentStageRef.current !== stageIdx &&
-      live.status === "connected" &&
+      liveStatus === "connected" &&
       isViewingVet
     ) {
       approachingSentStageRef.current = stageIdx;
-      live.sendPacingUpdate(buildCurrentPacingStatus());
+      liveSendPacingUpdate(buildCurrentPacingStatus());
       return;
     }
 
@@ -1700,7 +1739,8 @@ export function LiveSession({
     pacingMilestone,
     awaitingNurseResults,
     progress.currentStageIndex,
-    live,
+    liveStatus,
+    liveSendPacingUpdate,
     isViewingVet,
     buildCurrentPacingStatus,
   ]);
@@ -1729,14 +1769,14 @@ export function LiveSession({
         return;
       }
       if (
-        live.status !== "connected" ||
+        liveStatusRef.current !== "connected" ||
         isPausedRef.current ||
         !isViewingVet ||
         awaitingNurseResultsRef.current ||
-        live.isSpeaking ||
-        Boolean(live.pendingInput) ||
+        liveIsSpeakingRef.current ||
+        liveHasPendingInputRef.current ||
         (!micEnabledRef.current && !isTextModeRef.current) ||
-        live.messages.length === 0
+        liveMessagesRef.current.length === 0
       ) {
         return;
       }
@@ -1752,7 +1792,7 @@ export function LiveSession({
       const triggerText = nextStage
         ? `[SYS_TRIGGER] Suggested time for "${stageTitle}" has been reached (overall case time: ${clockText}). In ONE brief, calm, supportive sentence, let the student know we've reached the suggested time for this stage and recommend clicking Next Stage to move on to "${nextStage.title}" whenever they are ready (or wrapping up one quick final thought first). Never claim the system advances automatically.`
         : `[SYS_TRIGGER] Suggested time for the final stage "${stageTitle}" has been reached (overall case time: ${clockText}). In ONE brief, calm, supportive sentence, let the student know we've reached the suggested time and recommend clicking End Session whenever they are ready to conclude and review feedback.`;
-      live.sendText(triggerText);
+      liveSendText(triggerText);
     };
 
     tryDeliverElapsedSuggestion();
@@ -1762,7 +1802,8 @@ export function LiveSession({
     stageTimerMode,
     stageTimeReachedHint,
     progress.currentStageIndex,
-    live,
+    liveStatus,
+    liveSendText,
     isViewingVet,
     isPaused,
     currentStage?.title,
@@ -1770,10 +1811,12 @@ export function LiveSession({
     sessionTotalText,
   ]);
 
-  // Automatic one-shot Tutor stage briefing when Stage 1 connects fresh or on forward
-  // Next Stage movement. Keeps Vet<->Nurse switching strictly manual: if the student
-  // advances while on Nurse, waits quietly until they click back to Vet. Never interrupts
-  // paused sessions, muted mic-off discussions, active speech, or spontaneous openings.
+  // Automatic one-shot Tutor stage briefing 1 second after Stage 1 connects fresh
+  // or after each forward Next Stage movement (no student prompt required).
+  // Uses stable primitive deps (NOT the fresh-per-render `live` object) so the
+  // 1-second wall-clock timer tick can never cancel the briefing timeout!
+  // Keeps Vet<->Nurse switching strictly manual: if the student advances while on
+  // Nurse, waits quietly until they click back to Vet. Never interrupts pauses.
   useEffect(() => {
     const stageIdx = progress.currentStageIndex;
     if (pendingTutorBriefingStage !== stageIdx) return;
@@ -1787,7 +1830,7 @@ export function LiveSession({
     }
     const isVetRole = (role?: string | null) =>
       role === "veterinarian" || String(role ?? "").startsWith("veterinarian-");
-    const vetAlreadySpokeOrAskedInStage = live.messages.some(
+    const vetAlreadySpokeOrAskedInStage = liveMessagesRef.current.some(
       (m) => m.stageIndex === stageIdx && isVetRole(m.personaRoleKey),
     );
     if (vetAlreadySpokeOrAskedInStage) {
@@ -1796,36 +1839,33 @@ export function LiveSession({
       return;
     }
     if (
-      live.status !== "connected" ||
+      liveStatus !== "connected" ||
       !persona ||
       !isVetRole(persona.roleKey) ||
       !isViewingVet ||
       isPaused ||
-      live.isSpeaking ||
-      Boolean(live.pendingInput)
+      liveIsSpeaking ||
+      liveHasPendingInput
     ) {
       return;
     }
 
     const expectedPersonaStageKey = `${persona.roleKey}:${stageIdx}`;
-    const isFreshOpening = stageIdx === 0 && live.messages.length === 0;
-    const graceMs = isFreshOpening ? 2200 : 1200;
     const assistantAtSchedule = assistantCountRef.current;
     const userAtSchedule = userCountRef.current;
 
     const timer = setTimeout(() => {
       if (briefedStagesRef.current.has(stageIdx)) return;
       if (
-        live.status !== "connected" ||
+        liveStatusRef.current !== "connected" ||
         isPausedRef.current ||
-        (!micEnabledRef.current && !isTextModeRef.current) ||
-        live.isSpeaking ||
-        Boolean(live.pendingInput) ||
+        liveIsSpeakingRef.current ||
+        liveHasPendingInputRef.current ||
         switchedPersonaRoleRef.current !== expectedPersonaStageKey
       ) {
         return;
       }
-      // Cancel if either Dr. Aaron opened spontaneously or the student already spoke.
+      // Cancel if either Dr. Aaron already opened spontaneously or the student spoke.
       if (
         assistantCountRef.current !== assistantAtSchedule ||
         userCountRef.current !== userAtSchedule
@@ -1837,7 +1877,14 @@ export function LiveSession({
 
       briefedStagesRef.current.add(stageIdx);
       setPendingTutorBriefingStage(null);
-      live.sendText(
+      const earlierMentionedTests = extractEarlierDeferredTests({
+        messages: liveMessagesRef.current,
+        stages: progress.stages,
+        currentStageIndex: stageIdx,
+        revealedFindings: revealedFindingsRef.current,
+        isNonOwnerTutorCase: isTutorNurseCase,
+      });
+      liveSendText(
         buildTutorStageBriefingTrigger({
           stageTitle: currentStage?.title || `Stage ${stageIdx + 1}`,
           stageDescription: currentStage?.description,
@@ -1850,22 +1897,26 @@ export function LiveSession({
             visiblePersonaRoles.includes("veterinary-nurse") ||
             visiblePersonaRoles.includes("lab-technician"),
           difficulty: caseItem.difficulty,
+          earlierMentionedTests,
         }),
       );
-    }, graceMs);
+    }, 1000);
 
     return () => clearTimeout(timer);
   }, [
     pendingTutorBriefingStage,
     progress.currentStageIndex,
+    progress.stages,
     isRecheckTransition,
+    isTutorNurseCase,
     visiblePersonaRoles,
-    live,
+    liveStatus,
+    liveIsSpeaking,
+    liveHasPendingInput,
+    liveSendText,
     persona,
     isViewingVet,
     isPaused,
-    isTextMode,
-    mic.isRecording,
     currentStage,
     explicitStageSeconds,
     caseItem.difficulty,
@@ -2015,12 +2066,12 @@ export function LiveSession({
     if (
       !isViewingClinicalStaff ||
       pending.stageIndex !== progress.currentStageIndex ||
-      live.status !== "connected" ||
+      liveStatus !== "connected" ||
       !persona ||
       persona.roleKey !== pending.personaRoleKey ||
       isPaused ||
-      live.isSpeaking ||
-      Boolean(live.pendingInput)
+      liveIsSpeaking ||
+      liveHasPendingInput
     ) {
       return;
     }
@@ -2030,11 +2081,10 @@ export function LiveSession({
       const current = pendingNurseAnnouncementRef.current;
       if (!current || current.stageIndex !== progress.currentStageIndex) return;
       if (
-        live.status !== "connected" ||
+        liveStatusRef.current !== "connected" ||
         isPausedRef.current ||
-        (!micEnabledRef.current && !isTextModeRef.current) ||
-        live.isSpeaking ||
-        Boolean(live.pendingInput) ||
+        liveIsSpeakingRef.current ||
+        liveHasPendingInputRef.current ||
         switchedPersonaRoleRef.current !== expectedKey
       ) {
         return;
@@ -2046,7 +2096,7 @@ export function LiveSession({
         return;
       }
       pendingNurseAnnouncementRef.current = null;
-      live.sendText(current.triggerText);
+      liveSendText(current.triggerText);
     }, 650);
 
     return () => clearTimeout(timer);
@@ -2054,11 +2104,12 @@ export function LiveSession({
     pendingNurseAnnouncementNonce,
     isViewingClinicalStaff,
     progress.currentStageIndex,
-    live,
+    liveStatus,
+    liveIsSpeaking,
+    liveHasPendingInput,
+    liveSendText,
     persona,
     isPaused,
-    isTextMode,
-    mic.isRecording,
   ]);
 
   // P3.6: Export handlers + click-outside close

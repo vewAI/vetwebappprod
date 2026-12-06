@@ -200,9 +200,9 @@ const PHYSICAL_DISPLAY_LABELS: Record<string, string> = {
   mucous_membranes: "Mucous membranes",
   capillary_refill_time: "Capillary refill time",
   hydration: "Hydration",
-  thoracic_auscultation: "Respiratory auscultation",
+  thoracic_auscultation: "Respiratory auscultation (at rest)",
   tracheal_auscultation: "Tracheal auscultation",
-  rebreathing: "Rebreathing bag test",
+  rebreathing: "Respiratory auscultation (with rebreathing bag)",
   sinus_percussion: "Sinus percussion",
   nasal_discharge: "Nasal discharge",
   lymph_nodes: "Lymph nodes",
@@ -232,7 +232,7 @@ const LABEL_PHRASE_TO_PHYS_CANON: Array<{ re: RegExp; key: string }> = [
   { re: /\brebreath/i, key: "rebreathing" },
   { re: /\b(?:trachea|cough\s+reflex|windpipe)/i, key: "tracheal_auscultation" },
   { re: /\b(?:cardiac|heart)\s+(?:auscultat|sounds?)|\bmurmurs?\b|\barrhythmia|\bcardiovascular\b/i, key: "cardiac_auscultation" },
-  { re: /\b(?:thoracic|respiratory|lung|chest|pulmonary)\s+(?:auscultat|sounds?|exam)/i, key: "thoracic_auscultation" },
+  { re: /\b(?:thoracic|respiratory|lung|chest|pulmonary|resting)\s+(?:auscultat|sounds?|exam)|\bauscultat\w*\s+at\s+rest\b/i, key: "thoracic_auscultation" },
   { re: /\b(?:respiratory|breathing|abdominal)\s+effort\b|\bheave\s+line\b|\bnostril\s+flare\b|\bdyspn[oe]a\b|\bbreathing\s+pattern\b/i, key: "respiratory_effort" },
   { re: /\bbody\s+condition|\bbcs\b|\bbody\s+weight\b/i, key: "body_condition" },
   { re: /\bjugular\b/i, key: "jugular_refill" },
@@ -564,8 +564,11 @@ function isFindingAlreadyCovered(
       if (canonKey === "sinus_percussion" && combined.includes("sinus")) return true;
       if (
         canonKey === "thoracic_auscultation" &&
+        !itemNorm.includes("rebreath") &&
         (itemNorm.includes("respiratory auscultat") ||
           itemNorm.includes("thoracic auscultat") ||
+          itemNorm.includes("auscultation at rest") ||
+          itemNorm.includes("resting auscultat") ||
           itemNorm.includes("lung sounds") ||
           itemNorm === "respiratory")
       ) {
@@ -951,4 +954,485 @@ export function resolveUnrecordedWithNormalSimulation(params: {
   }
 
   return { simulatedItems, remainingNotRecorded };
+}
+
+export type AuthorLabOverride = {
+  /** Canonical lab display label (e.g. "Neutrophils", "Monocytes"). */
+  label: string;
+  /** Formatted value (e.g. "9.63 × 10⁹/L" or "0.7 × 10⁹/L"). */
+  value: string;
+  referenceRange?: string;
+  /** True only when the author explicitly asked for a normal/within-range baseline. */
+  isNormalDirective: boolean;
+  /** Canonical alias group key for deduplication / precedence overrides. */
+  aliasKey: string;
+};
+
+const CANONICAL_ANALYTE_DISPLAY: Record<string, string> = {
+  wbc: "WBC",
+  rbc: "RBC",
+  pcv: "PCV",
+  hemoglobin: "Haemoglobin",
+  mcv: "MCV",
+  mch: "MCH",
+  mchc: "MCHC",
+  platelets: "Platelets",
+  neutrophils: "Neutrophils",
+  lymphocytes: "Lymphocytes",
+  monocytes: "Monocytes",
+  eosinophils: "Eosinophils",
+  basophils: "Basophils",
+  fibrinogen: "Fibrinogen",
+  "total protein": "Total Protein",
+  albumin: "Albumin",
+  globulin: "Globulin",
+  glucose: "Glucose",
+  bun: "BUN",
+  creatinine: "Creatinine",
+  sdma: "SDMA",
+  ast: "AST",
+  ggt: "GGT",
+  gldh: "GLDH",
+  alp: "ALP",
+  alt: "ALT",
+  sdh: "SDH",
+  ldh: "LDH",
+  ck: "CK",
+  "total bilirubin": "Total Bilirubin",
+  "bile acids": "Bile Acids",
+  calcium: "Calcium",
+  phosphorus: "Phosphorus",
+  magnesium: "Magnesium",
+  sodium: "Sodium",
+  potassium: "Potassium",
+  chloride: "Chloride",
+  triglycerides: "Triglycerides",
+  nefa: "NEFA",
+  bhb: "BHB",
+  lactate: "Lactate",
+  "serum amyloid a": "Serum Amyloid A",
+  bicarbonate: "Bicarbonate",
+  usg: "USG",
+};
+
+const EXTRA_DIRECTIVE_ALIASES: Array<{ alias: string; canonical: string; display: string }> = [
+  { alias: "band neutrophils", canonical: "band neutrophils", display: "Band Neutrophils" },
+  { alias: "bands", canonical: "band neutrophils", display: "Band Neutrophils" },
+  { alias: "segmented neutrophils", canonical: "neutrophils", display: "Neutrophils" },
+  { alias: "neutrophil count", canonical: "neutrophils", display: "Neutrophils" },
+  { alias: "neutrophils", canonical: "neutrophils", display: "Neutrophils" },
+  { alias: "neutrophil", canonical: "neutrophils", display: "Neutrophils" },
+  { alias: "lymphocyte count", canonical: "lymphocytes", display: "Lymphocytes" },
+  { alias: "lymphocytes", canonical: "lymphocytes", display: "Lymphocytes" },
+  { alias: "lymphocyte", canonical: "lymphocytes", display: "Lymphocytes" },
+  { alias: "monocyte count", canonical: "monocytes", display: "Monocytes" },
+  { alias: "monocytes", canonical: "monocytes", display: "Monocytes" },
+  { alias: "monocyte", canonical: "monocytes", display: "Monocytes" },
+  { alias: "eosinophil count", canonical: "eosinophils", display: "Eosinophils" },
+  { alias: "eosinophils", canonical: "eosinophils", display: "Eosinophils" },
+  { alias: "eosinophil", canonical: "eosinophils", display: "Eosinophils" },
+  { alias: "basophil count", canonical: "basophils", display: "Basophils" },
+  { alias: "basophils", canonical: "basophils", display: "Basophils" },
+  { alias: "basophil", canonical: "basophils", display: "Basophils" },
+  { alias: "platelet count", canonical: "platelets", display: "Platelets" },
+  { alias: "direct bilirubin", canonical: "direct bilirubin", display: "Direct Bilirubin" },
+  { alias: "cholesterol", canonical: "cholesterol", display: "Cholesterol" },
+  { alias: "troponin i", canonical: "troponin i", display: "Troponin I" },
+  { alias: "troponin", canonical: "troponin i", display: "Troponin I" },
+  { alias: "a g ratio", canonical: "a g ratio", display: "A:G Ratio" },
+  { alias: "albumin globulin ratio", canonical: "a g ratio", display: "A:G Ratio" },
+];
+
+const SORTED_DIRECTIVE_ALIASES: Array<{ alias: string; canonical: string; display: string }> = (() => {
+  const map = new Map<string, { alias: string; canonical: string; display: string }>();
+  for (const item of EXTRA_DIRECTIVE_ALIASES) {
+    map.set(item.alias, item);
+  }
+  for (const group of LAB_ALIAS_GROUPS) {
+    const canonical = normalizeKey(group[0]);
+    const display = CANONICAL_ANALYTE_DISPLAY[canonical] ?? group[0];
+    for (const term of group) {
+      const norm = normalizeKey(term);
+      // Avoid ultra-short 1-letter symbols ("p", "k") causing false hits in prose directives
+      if (norm.length < 2) continue;
+      if (!map.has(norm)) {
+        map.set(norm, { alias: norm, canonical, display });
+      }
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.alias.length - a.alias.length);
+})();
+
+function extractUnitFromRange(rangeText: string | undefined): string {
+  if (!rangeText) return "";
+  const primary = extractPrimaryRangeClause(rangeText);
+  const m =
+    primary.match(/^[+-]?\d+(?:\.\d+)?\s*(?:[–—-]|\bto\b)\s*[+-]?\d+(?:\.\d+)?\s*(.*)$/i) ??
+    primary.match(/^(?:<|≤|<=|>|≥|>=)\s*\d+(?:\.\d+)?\s*(.*)$/);
+  return m?.[1]?.trim() ?? "";
+}
+
+/**
+ * Generates a deterministic value shifted cleanly relative to a reference range
+ * for educator directives such as "monocytes just above it", "mildly elevated",
+ * "markedly increased", "slightly below range", or "within the selected interval".
+ */
+export function simulateRelativeValueFromRange(
+  rangeText: string,
+  direction: "normal" | "slightly_above" | "above" | "slightly_below" | "below",
+  seed: string,
+): string {
+  const primary = extractPrimaryRangeClause(rangeText);
+  if (!primary) return "";
+  if (direction === "normal") {
+    return simulateValueFromReferenceRange(rangeText, seed).replace(/\s*\(ref\s+[^)]+\)\s*$/i, "").trim();
+  }
+
+  const u = deterministicUnitFloat(seed);
+  const bounded = primary.match(
+    /^([+-]?\d+(?:\.\d+)?)\s*(?:[–—-]|\bto\b)\s*([+-]?\d+(?:\.\d+)?)(.*)$/i,
+  );
+  if (bounded) {
+    const minStr = bounded[1];
+    const maxStr = bounded[2];
+    const unitRaw = bounded[3].trim();
+    const min = Number(minStr);
+    const max = Number(maxStr);
+    if (Number.isFinite(min) && Number.isFinite(max) && max > min) {
+      const span = max - min;
+      let decimals = Math.max(countDecimals(minStr), countDecimals(maxStr));
+      if (decimals === 0 && span <= 4 && max <= 12) decimals = 1;
+      const step = Math.pow(10, -decimals);
+      let target: number;
+      if (direction === "slightly_above") {
+        target = Math.max(max + step, max + span * (0.1 + 0.08 * u));
+      } else if (direction === "above") {
+        target = Math.max(max + 2 * step, max + span * (0.28 + 0.18 * u));
+      } else if (direction === "slightly_below") {
+        target = Math.max(0, Math.min(min - step, min - span * (0.1 + 0.08 * u)));
+      } else {
+        target = Math.max(0, Math.min(min - 2 * step, min - span * (0.28 + 0.18 * u)));
+      }
+      const rounded = Number(target.toFixed(decimals));
+      // Guarantee strict inequality outside the reference bound after rounding
+      const finalNum =
+        direction === "slightly_above" || direction === "above"
+          ? rounded <= max
+            ? Number((max + step).toFixed(decimals))
+            : rounded
+          : min > 0 && rounded >= min
+            ? Math.max(0, Number((min - step).toFixed(decimals)))
+            : rounded;
+      const formattedNum = decimals > 0 ? finalNum.toFixed(decimals) : String(Math.round(finalNum));
+      const needsSpace = unitRaw.length > 0 && !unitRaw.startsWith("%") && !unitRaw.startsWith("°");
+      return unitRaw ? `${formattedNum}${needsSpace ? " " : ""}${unitRaw}` : formattedNum;
+    }
+  }
+
+  const upper = primary.match(/^(?:<|≤|<=)\s*(\d+(?:\.\d+)?)(.*)$/);
+  if (upper && (direction === "slightly_above" || direction === "above")) {
+    const maxStr = upper[1];
+    const unitRaw = upper[2].trim();
+    const max = Number(maxStr);
+    if (Number.isFinite(max) && max > 0) {
+      let decimals = countDecimals(maxStr);
+      if (decimals === 0 && max <= 5) decimals = 1;
+      const step = Math.pow(10, -decimals);
+      const mult = direction === "slightly_above" ? 1.15 + 0.1 * u : 1.5 + 0.35 * u;
+      const rounded = Math.max(max + step, Number((max * mult).toFixed(decimals)));
+      const formattedNum = decimals > 0 ? rounded.toFixed(decimals) : String(Math.round(rounded));
+      const needsSpace = unitRaw.length > 0 && !unitRaw.startsWith("%") && !unitRaw.startsWith("°");
+      return unitRaw ? `${formattedNum}${needsSpace ? " " : ""}${unitRaw}` : formattedNum;
+    }
+  }
+
+  return "";
+}
+
+/**
+ * Parses explicit no-colon and semicolon/prose laboratory overrides AND relative
+ * range directives from educator instructions, stage prompts, `diagnostic_findings`,
+ * or `details`, e.g.:
+ *   "Haematology\nneutrophils 9.63 × 10⁹/L; lymphocytes within the selected interval;
+ *    monocytes just above it; eosinophils within range. summ of these should give WBC value"
+ *
+ * Strictly ignores reference-range pairs (e.g. "Neutrophils 2.3–7.5 × 10⁹/L") so
+ * template ranges are never mistaken for measured patient results.
+ */
+export function parseAuthorLabDirectives(params: {
+  text: string;
+  caseId: string;
+  labReferenceRanges?: Record<string, string> | null;
+}): AuthorLabOverride[] {
+  const { text, caseId, labReferenceRanges } = params;
+  if (!text || typeof text !== "string") return [];
+
+  // Split on newlines, semicolons, pipe separators (not markdown range cols), and sentence-ending periods
+  // (never splitting decimal numbers like "9.63").
+  const rawClauses = text
+    .replace(/\*\*/g, "")
+    .split(/\r?\n|;|(?<!\d)\.(?:\s+|$)/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const results = new Map<string, AuthorLabOverride>();
+
+  for (const rawClause of rawClauses) {
+    if (rawClause.includes("|") || rawClause.includes("?")) continue;
+    // Strip leading bullets / panel labels like "- Haematology: neutrophils 9.63..."
+    const clause = rawClause
+      .replace(/^[-*•\d.)]+\s*/, "")
+      .replace(/^(?:ha?ematology|cbc|complete\s+blood\s+count|biochemistry|serum\s+biochemistry|blood\s*work|differential(?:\s+count)?)\s*(?:[:–—-]\s*|\s+(?=(?:wbc|rbc|pcv|hb|hgb|neutrophil|lymphocyte|monocyte|eosinophil|basophil|platelet|fibrinogen|ast|ggt|alb|globulin|total\s+protein|glucose|urea|bun|creatinine|saa)\b))/i, "")
+      .trim();
+    if (!clause || clause.length > 160) continue;
+
+    // Skip reference-range definitions & instructional sum lines
+    if (/^(?:ref(?:erence)?\s*(?:range|interval)|normal\s*(?:range|interval)|summ?\s+of|total\s+of)\b/i.test(clause)) {
+      continue;
+    }
+
+    const normClause = clause
+      .toLowerCase()
+      .replace(/ae/g, "e")
+      .replace(/oe/g, "e");
+
+    let matchedSpec: { alias: string; canonical: string; display: string } | null = null;
+    let remainder = "";
+
+    for (const spec of SORTED_DIRECTIVE_ALIASES) {
+      const aliasPattern = spec.alias
+        .split(" ")
+        .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("[\\s:/-]+");
+      const re = new RegExp(
+        `^${aliasPattern}(?:\\s*[:=]\\s*|\\s+(?:is|are|was|were|at|of|should\\s+be|set\\s+to)\\s+|\\s+)(.+)$`,
+        "i",
+      );
+      const m = normClause.match(re);
+      if (m) {
+        // Slice remainder from original `clause` preserving superscripts / unit casing (e.g. × 10⁹/L, U/L, g/L)
+        const origRe = new RegExp(
+          `^${aliasPattern.replace(/e/g, "(?:ae|oe|e)")}(?:\\s*[:=]\\s*|\\s+(?:is|are|was|were|at|of|should\\s+be|set\\s+to)\\s+|\\s+)(.+)$`,
+          "i",
+        );
+        const om = clause.match(origRe);
+        matchedSpec = spec;
+        remainder = (om?.[1] ?? m[1]).trim();
+        break;
+      }
+    }
+
+    if (!matchedSpec || !remainder) continue;
+    // Do not treat narrative sentences mentioning a ref range definition as a value
+    if (/^(?:ref(?:erence)?\s*(?:range|interval)|normal\s+range)\s*[:=]/i.test(remainder)) continue;
+    // Skip short 2-letter acronyms ("na", "ca", "ck", "tp", "hb") unless followed by `:` / `=` / digit
+    if (matchedSpec.alias.length <= 2 && !/^(?:[<>≤≥~≈]?\s*\d)/i.test(remainder)) continue;
+
+    const refHit = findMatchingReferenceEntry(matchedSpec.display, labReferenceRanges, [
+      matchedSpec.alias,
+      matchedSpec.canonical,
+    ]);
+    const refRange = refHit?.range;
+    const displayLabel = refHit?.label ?? matchedSpec.display;
+
+    // 1. Explicit numeric measured value (e.g. "9.63 × 10⁹/L", "9.63 x 10^9/L", "9.63", "29%", "< 0.5 mg/L")
+    const numMatch = remainder.match(
+      /^(?:~|≈|approx\.?\s*|around\s+|about\s+)?([<>≤≥]?\s*\d+(?:\.\d+)?)(.*)$/i,
+    );
+    if (numMatch) {
+      const numPart = numMatch[1].replace(/\s+/g, " ").trim();
+      const tailRaw = numMatch[2].trim();
+      // Reject range intervals like "2.3–7.5 × 10⁹/L" or "2.3 to 7.5"
+      if (/^(?:[–—−-]|\bto\b)\s*\d/i.test(tailRaw)) continue;
+      // Extract clinical unit if present (stop before commentary words or parenthetical ref)
+      const unitMatch = tailRaw.match(
+        /^((?:[×x*]\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*\/\s*[a-zµμ]+|[%°]|(?:m(?:mol|g|Eq|L|U)|µmol|umol|g|ng|pg|IU|U|K|G|fL|sec(?:onds?)?|s|epg|cells?)\s*(?:\/\s*(?:[a-zµμ]+(?:\^\d+)?|dL|L|mL|uL|µL|hpf))?))/i,
+      );
+      let unitStr = unitMatch?.[1]?.trim() ?? "";
+      if (!unitStr && refRange) {
+        unitStr = extractUnitFromRange(refRange);
+      }
+      // Reject trailing non-unit plain prose when the number wasn't followed by a unit or end-of-clause
+      // (e.g. "WBC 2 days ago was...")
+      if (!unitMatch && tailRaw.length > 0 && /^(?:days?|weeks?|months?|hours?|minutes?|years?|times?|percent\s+of\s+students|stages?)\b/i.test(tailRaw)) {
+        continue;
+      }
+      const needsSpace = unitStr.length > 0 && !unitStr.startsWith("%") && !unitStr.startsWith("°");
+      const formattedValue = unitStr ? `${numPart}${needsSpace ? " " : ""}${unitStr}` : numPart;
+      results.set(matchedSpec.canonical, {
+        label: displayLabel,
+        value: formattedValue,
+        ...(refRange ? { referenceRange: refRange } : {}),
+        isNormalDirective: false,
+        aliasKey: matchedSpec.canonical,
+      });
+      continue;
+    }
+
+    // 2. Qualitative relative-to-range directives (requires a known species reference range)
+    if (!refRange) continue;
+    const seed = `${caseId}::directive::${matchedSpec.canonical}`;
+    let direction: "normal" | "slightly_above" | "above" | "slightly_below" | "below" | null = null;
+
+    if (
+      /^(?:just|slightly|mildly|marginally|barely|borderline)\s+(?:(?:above|over|higher\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|upper\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|high|elevated|increased|raised)\b/i.test(
+        remainder,
+      )
+    ) {
+      direction = "slightly_above";
+    } else if (
+      /^(?:(?:moderately|markedly|clearly|significantly|well)\s+)?(?:(?:above|over|higher\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|upper\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|(?:moderately|markedly|clearly|significantly)\s+(?:high|elevated|increased|raised))\b/i.test(
+        remainder,
+      )
+    ) {
+      direction = "above";
+    } else if (
+      /^(?:just|slightly|mildly|marginally|barely|borderline)\s+(?:(?:below|under|lower\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|lower\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|low|decreased|reduced)\b/i.test(
+        remainder,
+      )
+    ) {
+      direction = "slightly_below";
+    } else if (
+      /^(?:(?:moderately|markedly|clearly|significantly|well)\s+)?(?:(?:below|under|lower\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|lower\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|(?:moderately|markedly|clearly|significantly)\s+(?:low|decreased|reduced))\b/i.test(
+        remainder,
+      )
+    ) {
+      direction = "below";
+    } else if (
+      /^(?:within|in|inside)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+)?(?:interval|range|limits?|ri)|range|normal(?:\s+limits?)?)\b|^(?:normal|wnl|unremarkable)(?:\s+range)?$/i.test(
+        remainder,
+      )
+    ) {
+      direction = "normal";
+    }
+
+    if (direction) {
+      const computed = simulateRelativeValueFromRange(refRange, direction, seed);
+      if (computed) {
+        results.set(matchedSpec.canonical, {
+          label: displayLabel,
+          value: computed,
+          referenceRange: refRange,
+          isNormalDirective: direction === "normal",
+          aliasKey: matchedSpec.canonical,
+        });
+      }
+    }
+  }
+
+  return Array.from(results.values());
+}
+
+const WBC_DIFF_CANONICAL_KEYS = new Set([
+  "neutrophils",
+  "band neutrophils",
+  "lymphocytes",
+  "monocytes",
+  "eosinophils",
+  "basophils",
+]);
+
+function isAbsoluteLeukocyteValue(value: string): { num: number; decimals: number; unit: string } | null {
+  const clean = String(value || "").replace(/\s*\([^)]*\)\s*/g, " ").trim();
+  if (!clean || /%/.test(clean)) return null;
+  const m = clean.match(/^(\d+(?:\.\d+)?)\s*(.*)$/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num < 0 || num > 300) return null;
+  const unit = m[2].trim();
+  // Require unit compatible with × 10⁹/L (or unitless small absolute count <= 100)
+  const is10e9 =
+    unit === "" ||
+    /(?:10\s*(?:\^\s*9|⁹)|g\s*\/\s*l|k\s*\/\s*[uµμ]l|10\s*(?:\^\s*3|³)\s*\/\s*[uµμ]l)/i.test(unit);
+  if (!is10e9) return null;
+  return { num, decimals: countDecimals(m[1]), unit };
+}
+
+/**
+ * Ensures total WBC mathematically equals the sum of present absolute leukocyte
+ * differential counts (Neutrophils + Band Neutrophils + Lymphocytes + Monocytes +
+ * Eosinophils + Basophils) whenever WBC itself was NOT explicitly authored with
+ * its own numeric value. Marks WBC `simulated: false` when any contributing
+ * differential component was authored/abnormal so elevated WBC highlights red.
+ */
+export function reconcileWbcWithDifferential<
+  T extends {
+    key: string;
+    label: string;
+    value: string;
+    source: "physical" | "diagnostic";
+    referenceRange?: string;
+    simulated?: boolean;
+  },
+>(items: T[], labReferenceRanges?: Record<string, string> | null): void {
+  const diagItems = items.filter((it) => it.source === "diagnostic");
+  if (diagItems.length < 2) return;
+
+  const wbcAliases = getLabAliases("wbc");
+  const wbcItem = diagItems.find((it) => {
+    const aliases = getLabAliases(it.label);
+    for (const a of wbcAliases) {
+      if (aliases.has(a)) return true;
+    }
+    return false;
+  });
+
+  // Never override an explicitly authored WBC value
+  if (wbcItem && wbcItem.simulated !== true) return;
+
+  const seenDiff = new Set<string>();
+  let sum = 0;
+  let maxDecimals = 1;
+  let count = 0;
+  let anyAuthoredDiff = false;
+  let preferredUnit = "";
+
+  for (const it of diagItems) {
+    const norm = normalizeKey(it.label);
+    const aliases = getLabAliases(it.label);
+    let diffCanon: string | null = null;
+    if (norm.includes("band neutrophil") || norm === "bands") {
+      diffCanon = "band neutrophils";
+    } else {
+      for (const key of WBC_DIFF_CANONICAL_KEYS) {
+        if (norm === key || aliases.has(key)) {
+          diffCanon = key;
+          break;
+        }
+      }
+    }
+    if (!diffCanon || seenDiff.has(diffCanon)) continue;
+
+    const parsed = isAbsoluteLeukocyteValue(it.value);
+    if (!parsed) continue;
+    seenDiff.add(diffCanon);
+    sum += parsed.num;
+    maxDecimals = Math.min(2, Math.max(maxDecimals, parsed.decimals));
+    count += 1;
+    if (it.simulated !== true) anyAuthoredDiff = true;
+    if (!preferredUnit && parsed.unit) preferredUnit = parsed.unit;
+  }
+
+  // Only reconcile when at least 2 absolute differential counts are present
+  if (count < 2) return;
+
+  const wbcRef = wbcItem?.referenceRange ?? findMatchingReferenceEntry("WBC", labReferenceRanges)?.range;
+  const unit = preferredUnit || extractUnitFromRange(wbcRef) || "× 10⁹/L";
+  const formattedSum = `${sum.toFixed(maxDecimals)} ${unit}`.trim();
+
+  if (wbcItem) {
+    wbcItem.value = formattedSum;
+    if (anyAuthoredDiff) {
+      wbcItem.simulated = false;
+    }
+  } else if (anyAuthoredDiff) {
+    items.push({
+      key: "diag:wbc",
+      label: "WBC",
+      value: formattedSum,
+      source: "diagnostic",
+      ...(wbcRef ? { referenceRange: wbcRef } : {}),
+      simulated: false,
+    } as T);
+  }
 }

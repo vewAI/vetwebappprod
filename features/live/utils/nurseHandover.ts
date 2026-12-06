@@ -8,6 +8,9 @@
  */
 
 import type { Message } from "@/features/chat/models/chat";
+import type { Stage } from "@/features/stages/types";
+import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
+import { resolveLiveStageType } from "./normalizeStageType";
 import type { HeldWorkupItem } from "./clinicalWorkupGuard";
 import { classifyFindingPanel } from "./resultPanelGrouping";
 
@@ -252,6 +255,194 @@ export function extractPendingVetRequestQuery(params: {
     query: cleanedUserParts.join(", ").slice(-1000).trim(),
     consumedMessageIds,
   };
+}
+
+const DEFERRED_DIAGNOSTIC_TEST_PATTERNS: ReadonlyArray<{
+  id: string;
+  label: string;
+  re: RegExp;
+  revealedRe: RegExp;
+}> = [
+  {
+    id: "haematology",
+    label: "haematology",
+    re: /\b(?:ha?ematolog\w*|cbc\b|complete\s+blood\s+count|full\s+blood\s+count|blood\s+count)\b/i,
+    revealedRe: /\b(?:ha?ematolog|wbc|rbc|pcv|neutrophil|lymphocyte|platelet)\b/i,
+  },
+  {
+    id: "biochemistry",
+    label: "biochemistry",
+    re: /\b(?:biochem\w*|serum\s+chem\w*|chemistry\s+panel|biochemical\s+profile|liver\s+(?:enzymes?|panel)|renal\s+panel)\b/i,
+    revealedRe: /\b(?:biochem|ast|ggt|albumin|globulin|total\s+protein|urea|bun|creatinine|glucose)\b/i,
+  },
+  {
+    id: "fwec",
+    label: "faecal worm egg count (FWEC)",
+    re: /\b(?:fa?ecal\s+(?:worm\s+|warm(?:\s+up)?\s+)?egg\s+count|worm\s+egg\s+count|fwec\b|fweck\b|fec\b|strongyle\s+egg)\b/i,
+    revealedRe: /\b(?:fa?ecal\s+(?:worm\s+)?egg|fwec|epg)\b/i,
+  },
+  {
+    id: "baermann",
+    label: "Baermann test",
+    re: /\b(?:ba?ermann|bear\s+man(?:n)?\s+test)\b/i,
+    revealedRe: /\bba?ermann\b/i,
+  },
+  {
+    id: "tracheal_wash",
+    label: "tracheal wash",
+    re: /\b(?:trach(?:eal)?\s+(?:wash|aspirate)|ttw\b)\b/i,
+    revealedRe: /\btrach(?:eal)?\s+(?:wash|aspirate)\b/i,
+  },
+  {
+    id: "bal",
+    label: "bronchoalveolar lavage (BAL)",
+    re: /\b(?:broncho[\s-]*alveol\w*\s+lavage|\bbal\b|\bbalf\b)\b/i,
+    revealedRe: /\b(?:bronchoalveolar|\bbal\b)\b/i,
+  },
+  {
+    id: "endoscopy",
+    label: "endoscopy",
+    re: /\b(?:endoscop\w*|bronchoscop\w*|tracheoscop\w*|gastroscop\w*)\b/i,
+    revealedRe: /\b(?:endoscop|bronchoscop|tracheoscop|gastroscop)\b/i,
+  },
+  {
+    id: "radiographs",
+    label: "radiographs",
+    re: /\b(?:radiograph\w*|x\s*-?\s*rays?|chest\s+films?)\b/i,
+    revealedRe: /\b(?:radiograph|x\s*-?\s*ray)\b/i,
+  },
+  {
+    id: "ultrasound",
+    label: "ultrasound",
+    re: /\b(?:ultrasound|ultrasonograph\w*|echocardiogra\w*|thoracic\s+scan)\b/i,
+    revealedRe: /\b(?:ultrasound|ultrasonograph|echocardiogra)\b/i,
+  },
+  {
+    id: "urinalysis",
+    label: "urinalysis",
+    re: /\b(?:urinalysis|urine\s+(?:test|sample|analysis|dipstick))\b/i,
+    revealedRe: /\b(?:urinalysis|usg|urine\s+ph)\b/i,
+  },
+  {
+    id: "fibrinogen",
+    label: "fibrinogen",
+    re: /\b(?:fibrinogen|fibrogen)\b/i,
+    revealedRe: /\bfibrinogen\b/i,
+  },
+  {
+    id: "saa",
+    label: "serum amyloid A (SAA)",
+    re: /\b(?:serum\s+amyloid\s+a|\bsaa\b)\b/i,
+    revealedRe: /\b(?:serum\s+amyloid|\bsaa\b)\b/i,
+  },
+  {
+    id: "blood_gas",
+    label: "blood gas",
+    re: /\b(?:blood\s+gas(?:es)?|arterial\s+blood\s+gas|\babg\b|venous\s+blood\s+gas)\b/i,
+    revealedRe: /\b(?:blood\s+gas|pao2|pco2|lactate)\b/i,
+  },
+  {
+    id: "coagulation",
+    label: "coagulation profile",
+    re: /\b(?:coagulation|clotting\s+profile|\bpt\b|\baptt\b)\b/i,
+    revealedRe: /\b(?:coagulation|\bpt\b|\baptt\b)\b/i,
+  },
+  {
+    id: "pcr",
+    label: "PCR",
+    re: /\bpcr\b/i,
+    revealedRe: /\bpcr\b/i,
+  },
+  {
+    id: "culture",
+    label: "bacterial culture",
+    re: /\b(?:bacterial\s+culture|culture\s+and\s+sensitivity|microbiolog\w*)\b/i,
+    revealedRe: /\b(?:culture|microbiolog)\b/i,
+  },
+  {
+    id: "bloodwork",
+    label: "routine bloodwork",
+    re: /\b(?:blood\s*work|blood\s+(?:tests?|panel|sample|profile)|bloods)\b/i,
+    revealedRe: /\b(?:ha?ematolog|biochem|wbc|ast|albumin)\b/i,
+  },
+];
+
+/**
+ * Returns diagnostic tests that the student already mentioned during an EARLIER
+ * stage where diagnostics were NOT unlocked yet (e.g. mentioning haematology and
+ * biochemistry during Stage 1 physical examination), excluding any test that has
+ * already been released into the Result Panel.
+ *
+ * Used when entering a diagnostic-enabled stage so the Veterinary Tutor recalls
+ * the student's earlier ideas naturally and asks them to justify those tests as
+ * part of their complete plan.
+ */
+export function extractEarlierDeferredTests(params: {
+  messages: ReadonlyArray<Message>;
+  stages: ReadonlyArray<Stage>;
+  currentStageIndex: number;
+  revealedFindings?: ReadonlyArray<{ label: string; panelTitle?: string; source: "physical" | "diagnostic" }>;
+  isNonOwnerTutorCase?: boolean;
+}): string[] {
+  const { messages, stages, currentStageIndex, revealedFindings = [], isNonOwnerTutorCase = false } = params;
+  if (currentStageIndex <= 0) return [];
+  const currentStage = stages[currentStageIndex];
+  if (!currentStage) return [];
+
+  const currentPerms = resolveStageDataPermissions(
+    currentStage.settings,
+    resolveLiveStageType(currentStage) || "custom",
+    { isNonOwnerTutorCase },
+  );
+  // Only recall earlier diagnostic tests when the current stage actually unlocks diagnostics
+  if (!currentPerms.allowDiagnostics) return [];
+
+  const lockedStageIndices = new Set<number>();
+  for (let i = 0; i < currentStageIndex; i++) {
+    const s = stages[i];
+    if (!s) continue;
+    const p = resolveStageDataPermissions(s.settings, resolveLiveStageType(s) || "custom", {
+      isNonOwnerTutorCase,
+    });
+    if (!p.allowDiagnostics) lockedStageIndices.add(i);
+  }
+  if (lockedStageIndices.size === 0) return [];
+
+  const revealedDiagBlob = revealedFindings
+    .filter((f) => f.source === "diagnostic")
+    .map((f) => `${f.panelTitle ?? ""} ${f.label}`)
+    .join(" ");
+
+  const earlyUserText = messages
+    .filter(
+      (m) =>
+        m.role === "user" &&
+        typeof m.stageIndex === "number" &&
+        lockedStageIndices.has(m.stageIndex) &&
+        typeof m.content === "string" &&
+        m.content.trim().length > 0 &&
+        !m.content.startsWith("[SYS_TRIGGER]") &&
+        !m.content.startsWith("[HANDOFF]"),
+    )
+    .map((m) => stripNegatedClauses(m.content))
+    .filter(Boolean)
+    .join(" . ");
+
+  if (!earlyUserText) return [];
+
+  const matchedIds = new Set<string>();
+  const labels: string[] = [];
+  for (const spec of DEFERRED_DIAGNOSTIC_TEST_PATTERNS) {
+    if (spec.id === "bloodwork" && (matchedIds.has("haematology") || matchedIds.has("biochemistry"))) {
+      continue;
+    }
+    if (!spec.re.test(earlyUserText)) continue;
+    if (revealedDiagBlob && spec.revealedRe.test(revealedDiagBlob)) continue;
+    matchedIds.add(spec.id);
+    labels.push(spec.label);
+  }
+
+  return labels;
 }
 
 /**

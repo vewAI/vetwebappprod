@@ -281,7 +281,10 @@ import {
   getPanelAnalytesFromBundles,
   getDefaultBundledTests,
 } from "@/features/personas/utils/bundledTests";
-import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
+import {
+  getCasePersonaInstructions,
+  getCaseSelectedPersonaRoles,
+} from "@/features/cases/utils/casePersonaFields";
 import {
   isNonOwnerTutorTeamRoles,
   resolveStageDataPermissions,
@@ -290,13 +293,20 @@ import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPla
 import { matchFindingsSemantically } from "@/features/live/services/liveFindingsMatcher";
 import {
   findMatchingReferenceEntry,
+  parseAuthorLabDirectives,
+  reconcileWbcWithDifferential,
   resolveUnrecordedWithNormalSimulation,
+  type AuthorLabOverride,
   type NurseReferenceProfile,
 } from "@/features/live/services/normalRangeSimulator";
 import {
+  CANONICAL_AUSCULTATION_AT_REST,
+  CANONICAL_AUSCULTATION_REBREATHING,
   classifyFindingPanel,
   evaluateAbnormalFlag,
+  isBareClinicalHeading,
   isResourceOrUrlEntry,
+  normalizeResultRowLabelAndValue,
   splitInlineReferenceRange,
   stripUrlsAndCitations,
   type AbnormalFlag,
@@ -1178,22 +1188,45 @@ export function extractFindingsEntries(findingsText: string): FindingsEntry[] {
     .split(/\r?\n/)
     .flatMap((line) => line.split(/(?<!\d)\s+-\s+(?!\d)/));
 
+  let pendingHeading: string | null = null;
   for (const partRaw of parts) {
     const part = partRaw.trim().replace(/^[-*•]\s*/, "");
     if (!part) continue;
     const colonIdx = part.indexOf(":");
     if (colonIdx > 0 && colonIdx <= 100) {
-      entries.push({
-        label: part.slice(0, colonIdx).trim(),
-        value: part.slice(colonIdx + 1).trim(),
-      });
+      const label = part.slice(0, colonIdx).trim();
+      const value = part.slice(colonIdx + 1).trim();
+      if (!value && isBareClinicalHeading(label)) {
+        pendingHeading = label;
+        continue;
+      }
+      pendingHeading = null;
+      entries.push({ label, value });
     } else {
       const pulseHead = part.match(/^(?:(peripheral|arterial|facial)\s+)?pulses?\s+(.+)$/i);
       const digHead = part.match(/^(?:(palmar|plantar)\s+)?digital\s+pulses?\s+(.+)$/i);
       if (digHead) {
+        pendingHeading = null;
         entries.push({ label: "Digital pulse", value: digHead[2].trim() });
       } else if (pulseHead) {
+        pendingHeading = null;
         entries.push({ label: pulseHead[1] ? `${capitalizeLabel(pulseHead[1])} pulse` : "Pulse", value: pulseHead[2].trim() });
+      } else if (isBareClinicalHeading(part)) {
+        // Hold bare heading (e.g. "Rebreathing examination", "Auscultation at rest") to pair
+        // with the next line's finding value — never emit a duplicate `label === label` row.
+        pendingHeading = part;
+      } else if (pendingHeading) {
+        entries.push({ label: pendingHeading, value: part });
+        pendingHeading = null;
+      } else if (/\brebreath/i.test(part)) {
+        entries.push({ label: CANONICAL_AUSCULTATION_REBREATHING, value: part });
+      } else if (
+        /\b(?:bronchovesicular|vesicular|lung\s+sounds?|breath\s+sounds?|audible\s+at\s+rest|crackles?|wheezes?|pleural\s+friction)\b/i.test(
+          part,
+        ) &&
+        !/\b(?:trachea|cardiac|heart|murmur|s1|s2)\b/i.test(part)
+      ) {
+        entries.push({ label: CANONICAL_AUSCULTATION_AT_REST, value: part });
       } else {
         entries.push({ label: part, value: "" });
       }
@@ -1657,7 +1690,7 @@ async function loadNurseReferenceProfile(
   db: unknown,
   caseId: string,
   speciesKey: string | null,
-): Promise<NurseReferenceProfile | null> {
+): Promise<(NurseReferenceProfile & { behaviorPrompt?: string | null }) | null> {
   const client = db as { from?: (table: string) => any } | null;
 
   // Start from the canonical default species seed (when available for this species),
@@ -1670,16 +1703,20 @@ async function loadNurseReferenceProfile(
   let bundledTests: Record<string, string[]> | null =
     (seed?.metadata?.bundled_tests as Record<string, string[]> | undefined) ?? null;
   let resolvedSpecies: string | null = seed?.species_key ?? speciesKey;
+  let behaviorPrompt: string | null = null;
   let foundAny = Boolean(seed);
 
   if (client && typeof client.from === "function") {
     try {
       const { data: personaRow } = await client
         .from("case_personas")
-        .select("metadata")
+        .select("metadata, behavior_prompt")
         .eq("case_id", caseId)
         .eq("role_key", "veterinary-nurse")
         .maybeSingle();
+      if (typeof (personaRow as { behavior_prompt?: unknown } | null)?.behavior_prompt === "string") {
+        behaviorPrompt = (personaRow as { behavior_prompt: string }).behavior_prompt;
+      }
       const spec = extractSpecializationFromMetadata(
         (personaRow as { metadata?: Record<string, unknown> | null } | null)?.metadata,
       );
@@ -1724,12 +1761,13 @@ async function loadNurseReferenceProfile(
     }
   }
 
-  if (!foundAny) return null;
+  if (!foundAny && !behaviorPrompt) return null;
   return {
     speciesKey: resolvedSpecies,
     vitalReferenceRanges: Object.keys(vitalRanges).length > 0 ? vitalRanges : null,
     labReferenceRanges: Object.keys(labRanges).length > 0 ? labRanges : null,
     bundledTests,
+    ...(behaviorPrompt ? { behaviorPrompt } : {}),
   };
 }
 
@@ -1882,16 +1920,21 @@ export async function POST(request: Request) {
     }
 
     let stageSettings: unknown = undefined;
+    let stagePromptText = "";
     if (stageId) {
       try {
         const { data: stageRow } = await adminReadDb
           .from("case_stages")
-          .select("settings")
+          .select("settings, stage_prompt")
           .eq("case_id", caseId)
           .eq("id", stageId)
           .maybeSingle();
         if (stageRow && typeof stageRow === "object") {
-          stageSettings = (stageRow as Record<string, unknown>).settings;
+          const rec = stageRow as Record<string, unknown>;
+          stageSettings = rec.settings;
+          if (typeof rec.stage_prompt === "string") {
+            stagePromptText = rec.stage_prompt;
+          }
         }
       } catch {
         // Fallback stages or test mocks without case_stages table simply use defaults
@@ -2072,10 +2115,12 @@ export async function POST(request: Request) {
           const canonicalHit = entryKeys.some((k) => requestedCanonical.has(k));
           const vocabHit = physicalEntryMatchesUserText(entry.label, activeQuery, entry.value);
           if (!canonicalHit && !vocabHit) continue;
+          const cleanedEntryVal = cleanValue(entry.value);
+          if (!cleanedEntryVal && isBareClinicalHeading(entry.label)) continue;
           const dedupeKey = `phys:${normalizeForMatch(entry.label)}`;
           if (detSeen.has(dedupeKey)) continue;
           detSeen.add(dedupeKey);
-          const formattedVal = normalizeSpokenNumbersToDigits(cleanValue(entry.value) || prettifyLabel(entry.label));
+          const formattedVal = normalizeSpokenNumbersToDigits(cleanedEntryVal || prettifyLabel(entry.label));
           detItems.push({
             key: dedupeKey,
             label: prettifyLabel(entry.label),
@@ -2271,6 +2316,79 @@ export async function POST(request: Request) {
       }
     }
 
+    // 2b) Apply explicit educator lab overrides & relative directives (no-colon /
+    //     semicolon prose such as "neutrophils 9.63 × 10⁹/L; monocytes just above it;
+    //     lymphocytes within the selected interval") authored across details,
+    //     diagnostic_findings, stage_prompt, and persona_instructions (with
+    //     case-specific nurse instructions holding the highest precedence).
+    if (diagAllowed && activeQuery) {
+      const personaInstr = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
+      const overrideSources: Array<{ text: string; highPriority: boolean }> = [
+        { text: detailsText, highPriority: false },
+        { text: isPlaceholderDiag ? "" : rawDiagText, highPriority: false },
+        { text: personaInstr.veterinarian ?? "", highPriority: true },
+        { text: stagePromptText, highPriority: true },
+        { text: nurseProfile?.behaviorPrompt ?? "", highPriority: true },
+        { text: personaInstr["lab-technician"] ?? "", highPriority: true },
+        { text: personaInstr["veterinary-nurse"] ?? "", highPriority: true },
+      ];
+      const mergedOverrides = new Map<string, AuthorLabOverride & { highPriority: boolean }>();
+      for (const src of overrideSources) {
+        if (!src.text || !src.text.trim()) continue;
+        const parsed = parseAuthorLabDirectives({
+          text: src.text,
+          caseId,
+          labReferenceRanges: nurseProfile?.labReferenceRanges,
+        });
+        for (const ov of parsed) {
+          mergedOverrides.set(ov.aliasKey, { ...ov, highPriority: src.highPriority });
+        }
+      }
+
+      for (const ov of mergedOverrides.values()) {
+        const panel = classifyFindingPanel({ label: ov.label, source: "diagnostic" });
+        const matchesRequestedPanel =
+          (panel.id === "haematology" && (isBloodwork || userDiagKeys.has("cbc"))) ||
+          (panel.id === "biochemistry" && (isBloodwork || userDiagKeys.has("chem"))) ||
+          (panel.id === "electrolytes" &&
+            (isBloodwork || userDiagKeys.has("chem") || userDiagKeys.has("electrolytes"))) ||
+          (panel.id === "urinalysis" && userDiagKeys.has("urinalysis")) ||
+          (panel.id === "blood_gas" && userDiagKeys.has("blood_gas")) ||
+          (panel.id === "coagulation" && userDiagKeys.has("coagulation")) ||
+          diagnosticEntryMatchesUserText(ov.label, activeQuery);
+        if (!matchesRequestedPanel) continue;
+
+        const existingIdx = items.findIndex(
+          (it) =>
+            it.source === "diagnostic" &&
+            (normalizeForMatch(it.label) === normalizeForMatch(ov.label) ||
+              normalizeForMatch(it.label) === normalizeForMatch(ov.aliasKey)),
+        );
+        const formattedVal = normalizeSpokenNumbersToDigits(ov.value);
+        if (existingIdx !== -1) {
+          if (ov.highPriority || items[existingIdx].simulated === true) {
+            items[existingIdx] = {
+              ...items[existingIdx],
+              value: formattedVal,
+              ...(ov.referenceRange ? { referenceRange: ov.referenceRange } : {}),
+              simulated: ov.isNormalDirective,
+            };
+          }
+        } else {
+          const ovKey = `diag:${normalizeForMatch(ov.label)}`;
+          seen.add(ovKey);
+          items.push({
+            key: ovKey,
+            label: ov.label,
+            value: formattedVal,
+            source: "diagnostic",
+            ...(ov.referenceRange ? { referenceRange: ov.referenceRange } : {}),
+            simulated: ov.isNormalDirective,
+          });
+        }
+      }
+    }
+
     // 3) Simulate deterministic normal-range values from the species nurse's reference
     //    ranges ONLY for explicitly requested parameters absent from the case record.
     const { simulatedItems, remainingNotRecorded } = resolveUnrecordedWithNormalSimulation({
@@ -2299,33 +2417,44 @@ export async function POST(request: Request) {
       });
     }
 
-    // 3b) Final URL guard + enrich every finding with clean inline referenceRange,
-    //     species reference range fallback (from nurseProfile), panel group, and abnormal flag.
+    // 3a) Keep total WBC mathematically equal to the sum of present absolute leukocyte
+    //     differential counts whenever WBC itself was not explicitly authored.
+    if (diagAllowed) {
+      reconcileWbcWithDifferential(items, nurseProfile?.labReferenceRanges);
+    }
+
+    // 3b) Final URL guard + strip duplicate `label === value` bare headings +
+    //     consolidate respiratory auscultation into two canonical categories +
+    //     enrich every finding with clean inline referenceRange, species reference
+    //     range fallback (from nurseProfile), panel group, and abnormal flag.
     const enrichedItems: FindingItem[] = [];
+    const enrichedSimFlags: boolean[] = [];
     for (const item of items) {
       if (isResourceOrUrlEntry(item.label, item.value)) continue;
       const noUrlVal = stripUrlsAndCitations(item.value);
       if (!noUrlVal) continue;
-      const split = splitInlineReferenceRange(noUrlVal, item.referenceRange);
+      const normalizedRow = normalizeResultRowLabelAndValue(item.label, noUrlVal, item.source);
+      if (!normalizedRow) continue;
+      const split = splitInlineReferenceRange(normalizedRow.value, item.referenceRange);
       let refRange = item.referenceRange?.trim() || split.referenceRange;
       if (!refRange && nurseProfile) {
         if (item.source === "diagnostic") {
-          const refHit = findMatchingReferenceEntry(item.label, nurseProfile.labReferenceRanges);
+          const refHit = findMatchingReferenceEntry(normalizedRow.label, nurseProfile.labReferenceRanges);
           if (refHit?.range) refRange = refHit.range;
         } else {
-          const refHit = findMatchingReferenceEntry(item.label, nurseProfile.vitalReferenceRanges);
+          const refHit = findMatchingReferenceEntry(normalizedRow.label, nurseProfile.vitalReferenceRanges);
           if (refHit?.range) refRange = refHit.range;
         }
       }
       const panel = classifyFindingPanel({
-        label: item.label,
+        label: normalizedRow.label,
         source: item.source,
         category: item.category,
       });
       const abnormalFlag = evaluateAbnormalFlag(split.value, refRange, item.simulated);
-      enrichedItems.push({
+      const nextEnriched: FindingItem = {
         key: item.key,
-        label: item.label,
+        label: normalizedRow.label,
         value: split.value,
         source: item.source,
         ...(item.category ? { category: item.category } : {}),
@@ -2333,7 +2462,31 @@ export async function POST(request: Request) {
         panelTitle: panel.title,
         ...(refRange ? { referenceRange: refRange } : {}),
         abnormalFlag,
-      });
+      };
+      // Deduplicate consolidated respiratory auscultation rows (preferring authored over simulated)
+      if (
+        item.source === "physical" &&
+        (normalizedRow.label === CANONICAL_AUSCULTATION_AT_REST ||
+          normalizedRow.label === CANONICAL_AUSCULTATION_REBREATHING)
+      ) {
+        const dupIdx = enrichedItems.findIndex(
+          (ex) => ex.source === "physical" && ex.label === normalizedRow.label,
+        );
+        if (dupIdx !== -1) {
+          const existingIsSim = enrichedSimFlags[dupIdx];
+          const incomingIsSim = item.simulated === true;
+          if (
+            (existingIsSim && !incomingIsSim) ||
+            (existingIsSim === incomingIsSim && split.value.length > enrichedItems[dupIdx].value.length)
+          ) {
+            enrichedItems[dupIdx] = nextEnriched;
+            enrichedSimFlags[dupIdx] = incomingIsSim;
+          }
+          continue;
+        }
+      }
+      enrichedItems.push(nextEnriched);
+      enrichedSimFlags.push(item.simulated === true);
     }
 
     // 4) Optional stepwise first-opinion workup guardrail: on Easy/Medium cases, when

@@ -746,7 +746,7 @@ function getVeterinarianRules(
   const stageOpeningRule =
     diff === "hard"
       ? "7) STAGE-OPENING BRIEFING: At the start of each stage, give one brief, neutral line naming the stage and suggested time (if any) and invite the student to lead. Do not provide clinical hints."
-      : `7) STAGE-OPENING BRIEFING: At the start of each stage, briefly explain in 1-2 calm, concise sentences what is expected of the student in this stage (grounded in the current stage's title, instructions, and suggested duration) and invite them to begin — without spoiling the diagnosis, future stages, or unrequested clinical results.${delegatesDataToNurse ? " Mention briefly that you will plan and justify the full list of checks or tests together first, before clicking the Nurse once to collect all results." : ""}`;
+      : `7) STAGE-OPENING BRIEFING: At the start of each stage, briefly explain in 1-2 calm, concise sentences what is expected of the student in this stage (grounded in the current stage's title, instructions, and suggested duration) and invite them to begin — without spoiling the diagnosis, future stages, or unrequested clinical results.${delegatesDataToNurse ? " Mention briefly that you will plan and justify the full list of checks or tests together first, before clicking the Nurse once to collect all results." : ""} If [TESTS MENTIONED IN AN EARLIER STAGE] appears in context, recall those tests naturally right away and ask the student to justify them along with any others for this stage.`;
 
   const nurseWorkflowRule =
     diff === "hard"

@@ -37,6 +37,7 @@ export function buildConversationContext(
     currentStageIndex?: number;
     allStageTitles?: readonly string[];
     pacingStatus?: string;
+    earlierMentionedTests?: readonly string[];
   }
 ): string {
   const viewerRoleKey = opts?.viewerRoleKey ?? null;
@@ -58,8 +59,15 @@ export function buildConversationContext(
   const isVet = isVeterinarianViewer(viewerRoleKey);
   const isNurse = isClinicalStaffViewer(viewerRoleKey);
   const pacingStatus = isVet && opts?.pacingStatus?.trim() ? opts.pacingStatus.trim() : "";
+  const earlierTests =
+    isVet && Array.isArray(opts?.earlierMentionedTests)
+      ? opts.earlierMentionedTests.map((t) => t.trim()).filter(Boolean)
+      : [];
 
-  if ((!isVet && !isNurse) || (opts?.revealedFindings === undefined && !pacingStatus && !(isNurse && transcript))) {
+  if (
+    (!isVet && !isNurse) ||
+    (opts?.revealedFindings === undefined && !pacingStatus && earlierTests.length === 0 && !(isNurse && transcript))
+  ) {
     return transcript;
   }
 
@@ -95,6 +103,12 @@ export function buildConversationContext(
     );
   }
 
+  if (earlierTests.length > 0) {
+    blocks.push(
+      `[TESTS MENTIONED IN AN EARLIER STAGE (BEFORE DIAGNOSTICS WERE UNLOCKED): The student previously mentioned ${earlierTests.join(", ")} in an earlier stage. Recall these naturally during this stage's planning discussion and ask the student to justify why each is indicated before adding any other tests and directing them once to the Nurse.]`,
+    );
+  }
+
   if (pacingStatus) {
     blocks.push(pacingStatus);
   }
@@ -114,6 +128,7 @@ export function buildTutorStageBriefingTrigger(params: {
   isFirstStage: boolean;
   hasNurse: boolean;
   difficulty?: string | null;
+  earlierMentionedTests?: readonly string[];
 }): string {
   const title = params.stageTitle.trim() || "this stage";
   const desc = (params.stageDescription ?? "").trim().replace(/\s+/g, " ").slice(0, 260);
@@ -134,10 +149,17 @@ export function buildTutorStageBriefingTrigger(params: {
   const nurseReminder = params.hasNurse
     ? " If raw exam measurements or diagnostic results are needed here, briefly mention that you will plan and justify the full list together first before they click the Nurse once to collect all the results."
     : "";
+  const earlierList = Array.isArray(params.earlierMentionedTests)
+    ? params.earlierMentionedTests.map((t) => t.trim()).filter(Boolean)
+    : [];
+  const earlierTestsNote =
+    earlierList.length > 0
+      ? ` Recall that in an earlier stage (before diagnostics were unlocked) the student already mentioned: ${earlierList.join(", ")} — reference those explicitly and ask them to justify those along with any other tests they want to include in this stage's plan.`
+      : "";
   const objectiveHint = desc ? ` Stage focus: ${desc}.` : "";
   const opener = params.isFirstStage
     ? `This is the start of Stage 1: "${title}"${timingNote}.`
     : `The student has just advanced to "${title}"${timingNote}.${timerResetNote} Do NOT re-introduce yourself and do NOT repeat previous stages.`;
 
-  return `[SYS_TRIGGER] ${opener}${objectiveHint} In 1-2 brief, calm sentences, explain what is expected of the student in this stage and invite them to begin.${nurseReminder} Follow any stage-specific or persona instructions you hold, and do NOT give away the diagnosis, upcoming stages, or unrequested exam/lab findings.`;
+  return `[SYS_TRIGGER] ${opener}${objectiveHint} In 1-2 brief, calm sentences, explain what is expected of the student in this stage and invite them to begin.${earlierTestsNote}${nurseReminder} Follow any stage-specific or persona instructions you hold, and do NOT give away the diagnosis, upcoming stages, or unrequested exam/lab findings.`;
 }
