@@ -8,7 +8,11 @@ import type {
   PersonaInstruction,
   LiveTokenUsage,
 } from "../types";
-import { appendLiveTextFragment, filterLivePersonaText } from "../utils/filterLiveResponse";
+import {
+  appendLiveTextFragment,
+  filterLivePersonaText,
+  mergeUserInputTranscription,
+} from "../utils/filterLiveResponse";
 import { normalizeSpokenNumbersToDigits } from "../utils/normalizeSpokenNumbers";
 import { isLikelyNonEnglish, translateTranscriptToEnglish, UNRECOGNIZED_VOICE_PLACEHOLDER } from "../utils/transcriptLanguage";
 
@@ -76,6 +80,7 @@ export function useGeminiLive(
   const pendingUserIdRef = useRef<string | null>(null);
   const pendingUserFinalRef = useRef(false);
   const lastFlushedUserIdRef = useRef<string | null>(null);
+  const lastFlushedAtRef = useRef(0);
 
   // Partial assistant text of the current turn (see mergeAssistantFragment).
   const pendingAssistantRef = useRef<string | null>(null);
@@ -86,16 +91,33 @@ export function useGeminiLive(
   // still playing through the local queue.
   const isSpeakingRef = useRef(false);
   const modelAudioActiveRef = useRef(false);
+  // Timestamp when the current assistant audio turn started so late-arriving
+  // side-channel `inputTranscription` chunks from the student's just-finished
+  // turn (typically 100–900 ms after first audio packet) are not dropped.
+  const speakingStartedAtRef = useRef(0);
   // Display names of every session persona — used to strip speaker-label
   // artifacts copied from the replayed transcript format.
   const knownPersonaNamesRef = useRef<string[]>([]);
 
+  const LATE_INPUT_TRANSCRIPTION_GRACE_MS = 2000;
+  const LATE_USER_MERGE_WINDOW_MS = 2500;
+
   const setSpeaking = useCallback((v: boolean) => {
+    if (v && !isSpeakingRef.current) {
+      speakingStartedAtRef.current = Date.now();
+    } else if (!v && !modelAudioActiveRef.current) {
+      speakingStartedAtRef.current = 0;
+    }
     isSpeakingRef.current = v;
     setIsSpeaking(v);
   }, []);
 
   const setModelAudioActive = useCallback((active: boolean) => {
+    if (active && !modelAudioActiveRef.current && speakingStartedAtRef.current === 0) {
+      speakingStartedAtRef.current = Date.now();
+    } else if (!active && !isSpeakingRef.current) {
+      speakingStartedAtRef.current = 0;
+    }
     modelAudioActiveRef.current = active;
   }, []);
 
@@ -145,62 +167,99 @@ export function useGeminiLive(
   }, []);
 
   // The model's own TTS picked up by an open mic gets transcribed as user
-  // input. If a candidate "user" utterance substantially overlaps the latest
-  // assistant message, it is echo — drop it.
+  // input. If a candidate "user" utterance matches the currently streaming or
+  // latest assistant message, it is echo — drop it.
   const isEchoOfAssistant = useCallback(
     (text: string): boolean => {
       const norm = (s: string) =>
         s.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
       const candidate = norm(text);
-      if (candidate.length < 25) return false;
+      if (candidate.length < 4) return false;
       const lastAssistant = [...messagesRef.current]
         .reverse()
         .find((m) => m.role !== "user");
-      if (!lastAssistant?.content) return false;
-      const assistant = norm(lastAssistant.content);
-      if (!assistant) return false;
-      return assistant.includes(candidate) || candidate.includes(assistant);
+      const sources = [pendingAssistantRef.current ?? "", lastAssistant?.content ?? ""]
+        .map(norm)
+        .filter(Boolean);
+      if (sources.length === 0) return false;
+      return sources.some((assistant) => {
+        if (assistant === candidate) return true;
+        if (candidate.length >= 12 && (isSpeakingRef.current || modelAudioActiveRef.current)) {
+          if (assistant.includes(candidate)) return true;
+        }
+        if (candidate.length >= 25) {
+          return assistant.includes(candidate) || candidate.includes(assistant);
+        }
+        return false;
+      });
     },
     []
   );
 
-  // Create or update the in-flight user entry (see pendingUserIdRef).
+  // Create or update the in-flight user entry (see pendingUserIdRef), merging
+  // incremental delta chunks as well as cumulative prefixes so earlier items
+  // in a spoken list (e.g. "TPR, mucous membranes, CRT, lymph nodes") are never
+  // overwritten by a trailing chunk.
   const upsertPendingUserEntry = useCallback(
-    (text: string) => {
+    (rawFragment: string, finished = false): string => {
+      const trimmed = rawFragment.trim();
       const prev = messagesRef.current;
       const id = pendingUserIdRef.current;
 
       if (id) {
         const existing = prev.find((m) => m.id === id);
-        if (!existing || existing.content === text) return;
-        commitMessages(prev.map((m) => (m.id === id ? { ...m, content: text } : m)));
-        return;
+        if (!existing) return trimmed;
+        const merged = mergeUserInputTranscription(existing.content, rawFragment, finished);
+        if (merged && merged !== existing.content) {
+          commitMessages(prev.map((m) => (m.id === id ? { ...m, content: merged } : m)));
+        }
+        return merged || existing.content;
       }
 
-      // No tracked entry: update the last flushed partial only when the final
-      // text extends it (prevents duplicates when `finished` arrives late,
-      // after turnComplete already flushed a partial transcription).
-      const last = prev[prev.length - 1];
-      if (
-        last &&
-        last.id === lastFlushedUserIdRef.current &&
-        last.role === "user" &&
-        text.startsWith(last.content)
-      ) {
-        commitMessages(prev.map((m) => (m.id === last.id ? { ...m, content: text } : m)));
-        lastFlushedUserIdRef.current = null;
-        pendingUserIdRef.current = last.id;
-        return;
+      // No tracked entry: merge late-arriving tail chunks or `finished` revisions
+      // into the just-flushed user bubble (even if a brief assistant reply such as
+      // "Added." was already appended immediately after it at turnComplete).
+      const flushedId = lastFlushedUserIdRef.current;
+      if (flushedId && Date.now() - lastFlushedAtRef.current <= LATE_USER_MERGE_WINDOW_MS) {
+        const flushedIdx = prev.findIndex((m) => m.id === flushedId && m.role === "user");
+        const isLastEntry = flushedIdx !== -1 && flushedIdx === prev.length - 1;
+        const isJustBeforeAssistant =
+          flushedIdx !== -1 &&
+          flushedIdx === prev.length - 2 &&
+          prev[prev.length - 1]?.role !== "user";
+        if (isLastEntry || isJustBeforeAssistant) {
+          const existing = prev[flushedIdx];
+          const looksLikeContinuation =
+            finished ||
+            isLastEntry ||
+            isSpeakingRef.current ||
+            modelAudioActiveRef.current ||
+            trimmed.toLowerCase().startsWith(existing.content.toLowerCase()) ||
+            /^[,;:.!?]|^(?:and|or|also|plus|with|then)\b|^[a-z]/.test(trimmed);
+          if (looksLikeContinuation) {
+            const merged = mergeUserInputTranscription(existing.content, rawFragment, finished);
+            if (merged && merged !== existing.content) {
+              commitMessages(
+                prev.map((m) => (m.id === existing.id ? { ...m, content: merged } : m)),
+              );
+            }
+            if (!finished) {
+              pendingUserIdRef.current = existing.id;
+            }
+            return merged || existing.content;
+          }
+        }
       }
 
       const newId = `entry_${++entryIdCounterRef.current}`;
       pendingUserIdRef.current = newId;
+      lastFlushedUserIdRef.current = null;
       commitMessages([
         ...prev,
         {
           id: newId,
           role: "user" as const,
-          content: text,
+          content: trimmed,
           timestamp: new Date().toISOString(),
           stageIndex: stageIndexRef.current,
           displayRole: "You",
@@ -208,6 +267,7 @@ export function useGeminiLive(
           status: "sent" as const,
         },
       ]);
+      return trimmed;
     },
     [commitMessages]
   );
@@ -266,7 +326,8 @@ export function useGeminiLive(
               const flushed = pendingInputRef.current;
               pendingInputRef.current = null;
               setPendingInput(null);
-              upsertPendingUserEntry(flushed);
+              upsertPendingUserEntry(flushed, false);
+              lastFlushedAtRef.current = Date.now();
             }
             // UX: the reply text is accumulated DURING the turn but committed
             // to the transcript only at turnComplete — the student focuses on
@@ -278,11 +339,10 @@ export function useGeminiLive(
             break;
           }
           case "inputTranscription": {
-            // MIC-OFF & ECHO GUARD: drop voice transcriptions completely while
+            // STRICT MIC-OFF GUARD: drop voice transcriptions completely while
             // the user has switched the microphone off (typed messages go through
-            // sendText directly, never inputTranscription) OR while the persona's
-            // audio is playing locally so TTS echo is never treated as user speech.
-            if (!micInputEnabledRef.current || isSpeakingRef.current || modelAudioActiveRef.current) {
+            // sendText directly, never inputTranscription).
+            if (!micInputEnabledRef.current) {
               pendingInputRef.current = null;
               setPendingInput(null);
               break;
@@ -297,69 +357,106 @@ export function useGeminiLive(
               payload !== null &&
               (payload as { finished?: boolean }).finished === true;
             if (!text || !text.trim()) break;
-            // Late-arriving echo: a transcription that substantially repeats
-            // the latest assistant reply is the model hearing itself — drop it.
+
+            // ECHO GUARD WITH LATE-TRANSCRIPTION GRACE WINDOW: Gemini Live's
+            // side-channel `inputTranscription` tail/final packets frequently
+            // arrive 100–900 ms AFTER the persona's first audio packet (e.g.
+            // when the nurse says "Added."). Accept those packets during the
+            // brief grace window or when finalizing an in-flight user turn,
+            // while still blocking TTS echo via `isEchoOfAssistant`.
+            if (isSpeakingRef.current || modelAudioActiveRef.current) {
+              const withinGraceWindow =
+                speakingStartedAtRef.current > 0 &&
+                Date.now() - speakingStartedAtRef.current <= LATE_INPUT_TRANSCRIPTION_GRACE_MS;
+              const finalizingActiveUtterance =
+                finished &&
+                (pendingUserIdRef.current !== null ||
+                  (lastFlushedUserIdRef.current !== null &&
+                    Date.now() - lastFlushedAtRef.current <= LATE_USER_MERGE_WINDOW_MS));
+              if (!withinGraceWindow && !finalizingActiveUtterance) {
+                if (pendingInputRef.current) {
+                  const flushed = pendingInputRef.current;
+                  pendingInputRef.current = null;
+                  setPendingInput(null);
+                  upsertPendingUserEntry(flushed, false);
+                  lastFlushedAtRef.current = Date.now();
+                } else {
+                  setPendingInput(null);
+                }
+                break;
+              }
+            }
+
+            // Late-arriving echo: a transcription that matches the streaming or
+            // latest assistant reply is the model hearing itself — drop only the
+            // echo packet without erasing already-committed user speech.
             if (isEchoOfAssistant(text)) {
               pendingInputRef.current = null;
               setPendingInput(null);
-              pendingUserIdRef.current = null;
               break;
             }
             if (finished) {
-              // Final transcription → commit/update the user entry with the
-              // authoritative text.
+              // Final transcription → merge/update the user entry with the
+              // authoritative text so earlier delta chunks are preserved.
               pendingInputRef.current = null;
               setPendingInput(null);
-              upsertPendingUserEntry(text);
-              const committedId = pendingUserIdRef.current;
+              const targetIdBefore = pendingUserIdRef.current ?? lastFlushedUserIdRef.current;
+              const mergedFinal = upsertPendingUserEntry(text, true);
+              const committedId = pendingUserIdRef.current ?? targetIdBefore;
               pendingUserIdRef.current = null;
               pendingUserFinalRef.current = true;
-              if (committedId && isLikelyNonEnglish(text)) {
+              if (committedId) {
+                lastFlushedUserIdRef.current = committedId;
+                lastFlushedAtRef.current = Date.now();
+              }
+              if (committedId && mergedFinal && isLikelyNonEnglish(mergedFinal)) {
                 const entryId = committedId;
-                void translateTranscriptToEnglish(text).then((english) => {
-                  if (english && !isLikelyNonEnglish(english) && english !== text) {
-                    rewriteEntryContent(entryId, text, english);
+                void translateTranscriptToEnglish(mergedFinal).then((english) => {
+                  if (english && !isLikelyNonEnglish(english) && english !== mergedFinal) {
+                    rewriteEntryContent(entryId, mergedFinal, english);
                   } else {
                     // Repair failed (or came back in another script) — show a
                     // neutral marker instead of confusing foreign script.
-                    rewriteEntryContent(entryId, text, UNRECOGNIZED_VOICE_PLACEHOLDER);
+                    rewriteEntryContent(entryId, mergedFinal, UNRECOGNIZED_VOICE_PLACEHOLDER);
                   }
                 });
               }
             } else {
-              // Interim → show the user's words immediately and grow them in
-              // place until the final event lands.
-              pendingInputRef.current = text;
-              setPendingInput(text);
-              upsertPendingUserEntry(text);
+              // Interim → accumulate incrementally in place until the final
+              // event lands (preserves multi-item spoken lists).
+              const merged = upsertPendingUserEntry(text, false);
+              pendingInputRef.current = merged;
+              setPendingInput(merged);
               pendingUserFinalRef.current = false;
             }
             break;
           }
           case "turnComplete": {
             // Defensive flush: if the final event never carried `finished: true`,
-            // commit the last interim text so the user's words still land in the
-            // chat log (deduped in upsertPendingUserEntry) and run the same
-            // non-English repair guard so stray script/Nordic hallucinations are caught.
+            // commit the accumulated interim text so the user's words still land
+            // in the chat log and run the same non-English repair guard.
             if (pendingInputRef.current) {
               const flushed = pendingInputRef.current;
               pendingInputRef.current = null;
               setPendingInput(null);
-              upsertPendingUserEntry(flushed);
+              const mergedFlushed = upsertPendingUserEntry(flushed, false);
               const flushedId = pendingUserIdRef.current;
-              if (flushedId && isLikelyNonEnglish(flushed)) {
-                void translateTranscriptToEnglish(flushed).then((english) => {
-                  if (english && !isLikelyNonEnglish(english) && english !== flushed) {
-                    rewriteEntryContent(flushedId, flushed, english);
+              if (flushedId && mergedFlushed && isLikelyNonEnglish(mergedFlushed)) {
+                void translateTranscriptToEnglish(mergedFlushed).then((english) => {
+                  if (english && !isLikelyNonEnglish(english) && english !== mergedFlushed) {
+                    rewriteEntryContent(flushedId, mergedFlushed, english);
                   } else {
-                    rewriteEntryContent(flushedId, flushed, UNRECOGNIZED_VOICE_PLACEHOLDER);
+                    rewriteEntryContent(flushedId, mergedFlushed, UNRECOGNIZED_VOICE_PLACEHOLDER);
                   }
                 });
               }
             }
-            // Track the flushed entry so a late `finished` event extends it
-            // instead of duplicating it, then reset per-utterance state.
-            lastFlushedUserIdRef.current = pendingUserIdRef.current;
+            // Track the flushed entry so a late `finished` or tail chunk extends
+            // it instead of duplicating it, then reset per-utterance state.
+            if (pendingUserIdRef.current) {
+              lastFlushedUserIdRef.current = pendingUserIdRef.current;
+              lastFlushedAtRef.current = Date.now();
+            }
             pendingUserIdRef.current = null;
             pendingUserFinalRef.current = false;
 
@@ -442,10 +539,13 @@ export function useGeminiLive(
           case "disconnected":
             setStatus("disconnected");
             setSpeaking(false);
+            speakingStartedAtRef.current = 0;
             pendingInputRef.current = null;
             setPendingInput(null);
             pendingUserIdRef.current = null;
             pendingUserFinalRef.current = false;
+            lastFlushedUserIdRef.current = null;
+            lastFlushedAtRef.current = 0;
             resetPendingAssistant();
             // Show disconnect reason as error if it indicates a real problem
             const disconnectReason = typeof event.data === "string" ? event.data : null;
@@ -457,10 +557,13 @@ export function useGeminiLive(
             setError(typeof event.data === "string" ? event.data : "Unknown error");
             setStatus("error");
             setSpeaking(false);
+            speakingStartedAtRef.current = 0;
             pendingInputRef.current = null;
             setPendingInput(null);
             pendingUserIdRef.current = null;
             pendingUserFinalRef.current = false;
+            lastFlushedUserIdRef.current = null;
+            lastFlushedAtRef.current = 0;
             resetPendingAssistant();
             break;
         }

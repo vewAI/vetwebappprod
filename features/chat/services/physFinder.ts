@@ -33,24 +33,30 @@ const ALIAS_MAP: Record<string, string[]> = {
     "femoral pulse",
     "femoral pulses",
   ],
-  respiratory_rate: ["rr", "respiratory rate", "respiration", "respirations", "resp rate", "resp", "breathing rate"],
-  temperature: ["temp", "temperature", "t"],
-  blood_pressure: ["bp", "blood pressure"],
-  hydration: ["hydration", "skin tent", "skin turgor", "turgor"],
+  respiratory_rate: ["rr", "r r", "respiratory rate", "respiration", "respirations", "resp rate", "resp", "breathing rate"],
+  temperature: ["temp", "temperature", "t", "rectal temp", "rectal temperature", "body temp", "body temperature", "fever", "pyrexia", "febrile"],
+  blood_pressure: ["bp", "blood pressure", "mean arterial pressure"],
+  hydration: ["hydration", "hydration status", "dehydration", "dehydrated", "hydrated", "skin tent", "skin turgor", "turgor"],
   mucous_membranes: [
     "mucous",
     "mucous membrane",
     "mucous membranes",
+    "mucus",
+    "mucus membrane",
+    "mucus membranes",
     "mm",
+    "m m",
     "mm color",
     "mm colour",
     "gums",
     "gum color",
+    "gum colour",
   ],
-  capillary_refill_time: ["crt", "capillary refill", "capillary refill time"],
+  capillary_refill_time: ["crt", "c r t", "capillary refill", "capillary refill time", "capillary refuel", "capillary refuel time", "cap refill", "refill time"],
   abdomen: [
     "abdomen",
     "abdominal",
+    "abdominal sounds",
     "gastrointestinal borborygmi",
     "rumen",
     "rumen fill",
@@ -61,6 +67,10 @@ const ALIAS_MAP: Record<string, string[]> = {
     "ballottement",
     "borborygmi",
     "gut sounds",
+    "gut motility",
+    "bowel sounds",
+    "intestinal sounds",
+    "gi sounds",
     "peristalsis",
   ],
   lymph_nodes: ["lymph nodes", "lymph node", "submandibular", "prescapular", "retropharyngeal", "popliteal"],
@@ -247,6 +257,10 @@ const ALIAS_MAP: Record<string, string[]> = {
   oral: [
     "oral",
     "oral cavity",
+    "oral exam",
+    "oral examination",
+    "dental",
+    "dentition",
     "teeth",
     "mouth",
     "tongue",
@@ -273,6 +287,23 @@ const ALIAS_MAP: Record<string, string[]> = {
 const GROUP_MAP: Record<string, string[]> = {
   vitals: ["heart_rate", "respiratory_rate", "temperature", "blood_pressure", "pulse"],
   vital: ["heart_rate", "respiratory_rate", "temperature", "blood_pressure", "pulse"],
+  tpr: ["temperature", "heart_rate", "pulse", "respiratory_rate"],
+  tbr: ["temperature", "heart_rate", "pulse", "respiratory_rate"],
+  obs: ["heart_rate", "respiratory_rate", "temperature", "pulse"],
+  cardiorespiratory: [
+    "heart_rate",
+    "pulse",
+    "respiratory_rate",
+    "cardiac_auscultation",
+    "thoracic_auscultation",
+  ],
+  cardiopulmonary: [
+    "heart_rate",
+    "pulse",
+    "respiratory_rate",
+    "cardiac_auscultation",
+    "thoracic_auscultation",
+  ],
   exam: [
     "heart_rate",
     "pulse",
@@ -366,8 +397,29 @@ export function parseRequestedKeys(text: string): RequestedKeys {
   const normText = asciiText.toLowerCase().replace(/[^a-z0-9 ]+/g, " ");
   const tokens = splitTokens(asciiText);
   const canonical: string[] = [];
-  if (/\b(?:physical|vital) (?:parameters|signs)\b/i.test(asciiText)) {
-    canonical.push(...GROUP_MAP.vitals);
+  const pushUnique = (key: string) => {
+    if (!canonical.includes(key)) canonical.push(key);
+  };
+  if (
+    /\b(?:physical|vital|basic|baseline|clinical|general)\s+(?:parameters|signs|vitals|observations)\b/i.test(
+      normText,
+    )
+  ) {
+    for (const g of GROUP_MAP.vitals) pushUnique(g);
+  }
+
+  const isTprPhrase =
+    /\b(?:tpr|t\s+p\s+r|tbr|tea\s+pea\s+are|cardiorespiratory|cardiopulmonary)\b/i.test(normText);
+  if (isTprPhrase) {
+    for (const g of GROUP_MAP.tpr) pushUnique(g);
+  }
+
+  const hasRectalTempPhrase = /\brectal\s+temp(?:erature)?\b/i.test(normText);
+  if (
+    hasRectalTempPhrase ||
+    /\b(?:body\s+temp(?:erature)?|fever|pyrexia|febrile)\b/i.test(normText)
+  ) {
+    pushUnique("temperature");
   }
 
   if (/\bage\s+aaron\b/i.test(normText)) {
@@ -394,11 +446,19 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("nasal_discharge")) canonical.push("nasal_discharge");
   }
 
-  if (/\b(?:respiratory|thoracic|lung|pulmonary|chest|airway)\s+(?:auscultat\w*|sounds?)\b/i.test(normText)) {
+  if (
+    /\b(?:respiratory|thoracic|lung|pulmonary|chest|airway)\s+(?:auscultat\w*|sounds?)\b|\b(?:listen(?:ing)?\s+to|auscultat\w*)\s+(?:the\s+|both\s+|her\s+|his\s+|its\s+)?(?:chest|lungs?|thorax|breathing|airways?)\b/i.test(
+      normText,
+    )
+  ) {
     if (!canonical.includes("thoracic_auscultation")) canonical.push("thoracic_auscultation");
   }
 
-  if (/\b(?:cardiac|heart)\s+(?:auscultat\w*|sounds?)|\bmurmurs?\b|\barrhythmias?\b|\bcardiovascular(?:\s+exam\w*)?\b/i.test(normText)) {
+  if (
+    /\b(?:cardiac|heart)\s+(?:auscultat\w*|sounds?)|\b(?:listen(?:ing)?\s+to|auscultat\w*)\s+(?:the\s+|her\s+|his\s+|its\s+)?heart\b|\bmurmurs?\b|\barrhythmias?\b|\bcardiovascular(?:\s+exam\w*)?\b/i.test(
+      normText,
+    )
+  ) {
     if (!canonical.includes("cardiac_auscultation")) canonical.push("cardiac_auscultation");
   }
 
@@ -410,7 +470,11 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("respiratory_effort")) canonical.push("respiratory_effort");
   }
 
-  if (/\bbody\s+condition(?:\s+score)?\b|\bbcs\b|\bbody\s+weight\b/i.test(normText)) {
+  if (
+    /\bbody\s+condition(?:\s+score)?\b|\bbcs\b|\bb\s+c\s+s\b|\bbody\s+weight\b|\bweight\b(?!\s+(?:loss|gain|bearing|shift\w*))/i.test(
+      normText,
+    )
+  ) {
     if (!canonical.includes("body_condition")) canonical.push("body_condition");
   }
 
@@ -440,16 +504,39 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("blood_pressure")) canonical.push("blood_pressure");
   }
 
-  if (/\b(?:capillary\s+refill(?:\s+time)?)\b/i.test(normText)) {
+  if (
+    /\b(?:capillary\s+refill(?:\s+time)?|capillary\s+refuel(?:\s+time)?|cap\s+refill(?:\s+time)?|refill\s+time|c\s+r\s+t|see\s+r\s+t)\b/i.test(
+      normText,
+    )
+  ) {
     if (!canonical.includes("capillary_refill_time")) canonical.push("capillary_refill_time");
   }
 
-  if (/\b(?:mucous\s+membranes?|gum\s+colou?r|mm\s+colou?r)\b/i.test(normText)) {
+  if (/\b(?:mucou?s\s+membranes?|gum\s+colou?r|mm\s+colou?r|m\s+m)\b/i.test(normText)) {
     if (!canonical.includes("mucous_membranes")) canonical.push("mucous_membranes");
   }
 
-  if (/\b(?:gut\s+sounds?|skin\s+tent|skin\s+turgor)\b/i.test(normText)) {
-    if (/\bgut\s+sounds?\b/i.test(normText) && !canonical.includes("abdomen")) canonical.push("abdomen");
+  if (
+    /\b(?:lymph|mandibular|submandibular|retropharyngeal|prescapular|popliteal)\s+nodes?\b/i.test(
+      normText,
+    )
+  ) {
+    if (!canonical.includes("lymph_nodes")) canonical.push("lymph_nodes");
+  }
+
+  if (
+    /\b(?:gut|bowel|intestinal|gi|gastrointestinal|abdominal)\s+(?:sounds?|motility)\b|\bborborygmi\b|\b(?:listen(?:ing)?\s+to|auscultat\w*)\s+(?:the\s+|her\s+|his\s+|its\s+)?(?:gut|abdomen|belly|bowels?|flanks?)\b|\bskin\s+(?:tent|turgor)\b/i.test(
+      normText,
+    )
+  ) {
+    if (
+      /\b(?:gut|bowel|intestinal|gi|gastrointestinal|abdominal)\s+(?:sounds?|motility)\b|\bborborygmi\b|\b(?:listen(?:ing)?\s+to|auscultat\w*)\s+(?:the\s+|her\s+|his\s+|its\s+)?(?:gut|abdomen|belly|bowels?|flanks?)\b/i.test(
+        normText,
+      ) &&
+      !canonical.includes("abdomen")
+    ) {
+      canonical.push("abdomen");
+    }
     if (/\bskin\s+(?:tent|turgor)\b/i.test(normText) && !canonical.includes("hydration")) canonical.push("hydration");
   }
 
@@ -499,6 +586,15 @@ export function parseRequestedKeys(text: string): RequestedKeys {
       ) {
         continue;
       }
+      // Asking for "rectal temperature" should not also trigger rectal palpation.
+      if (
+        c === "rectal_palpation" &&
+        plain === "rectal" &&
+        hasRectalTempPhrase &&
+        !/\brectal\s+(?:palp\w*|exam\w*)\b/i.test(normText)
+      ) {
+        continue;
+      }
       // If user said "sinus percussion" / "thoracic percussion", do not leak abdominal percussion
       if (
         c === "abdomen" &&
@@ -543,13 +639,17 @@ export function parseRequestedKeys(text: string): RequestedKeys {
   }
 
   // Disambiguate digital_pulse vs heart_rate: if digital pulses was asked, don't leak heart rate unless asked
-  if (canonical.includes("digital_pulse") && !/\b(?:heart|hr|cardiac|bpm)\b/i.test(normText)) {
+  if (
+    canonical.includes("digital_pulse") &&
+    !isTprPhrase &&
+    !/\b(?:heart|hr|cardiac|bpm)\b/i.test(normText)
+  ) {
     const hrIdx = canonical.indexOf("heart_rate");
     if (hrIdx !== -1) canonical.splice(hrIdx, 1);
   }
 
   // Disambiguate digital_pulse vs peripheral pulse:
-  if (canonical.includes("digital_pulse") && !hasPeripheralPulsePhrase) {
+  if (canonical.includes("digital_pulse") && !hasPeripheralPulsePhrase && !isTprPhrase) {
     // If text only mentions digital pulse, do not leak peripheral pulse
     const stripped = normText.replace(/\b(?:digital|palmar|plantar|hoof|foot)\s+pulses?\b/g, "").trim();
     if (!/\bpulses?\b/i.test(stripped)) {
@@ -559,7 +659,13 @@ export function parseRequestedKeys(text: string): RequestedKeys {
   }
 
   // Disambiguate heart_rate vs pulse: if heart rate was asked without pulses, don't leak pulse
-  if (canonical.includes("heart_rate") && !/\bpulses?\b/i.test(normText)) {
+  // (keep pulse for explicit TPR / cardiorespiratory / obs group shorthand).
+  if (
+    canonical.includes("heart_rate") &&
+    !isTprPhrase &&
+    !/\bobs\b/i.test(normText) &&
+    !/\bpulses?\b/i.test(normText)
+  ) {
     const pIdx = canonical.indexOf("pulse");
     if (pIdx !== -1) canonical.splice(pIdx, 1);
     const dpIdx = canonical.indexOf("digital_pulse");
@@ -637,20 +743,29 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
     "pulse quality",
     "pulse rate",
   ],
-  respiratory_rate: ["respiratory rate", "respiration", "respirations", "resp rate", "resp", "rr"],
+  respiratory_rate: ["respiratory rate", "respiration", "respirations", "resp rate", "resp", "rr", "r r"],
+  blood_pressure: ["bp", "blood pressure", "mean arterial pressure"],
   mucous_membranes: [
     "mucous",
     "mucous membrane",
     "mucous membranes",
+    "mucus",
+    "mucus membrane",
+    "mucus membranes",
     "mm",
+    "m m",
     "mm color",
     "mm colour",
+    "gums",
+    "gum color",
+    "gum colour",
   ],
-  capillary_refill_time: ["crt", "capillary refill", "capillary refill time"],
-  hydration: ["hydration", "skin tent", "skin turgor", "turgor"],
+  capillary_refill_time: ["crt", "c r t", "capillary refill", "capillary refill time", "capillary refuel", "cap refill", "refill time"],
+  hydration: ["hydration", "hydration status", "dehydration", "dehydrated", "hydrated", "skin tent", "skin turgor", "turgor"],
   abdomen: [
     "abdomen",
     "abdominal",
+    "abdominal sounds",
     "gastrointestinal borborygmi",
     "rumen",
     "rumen fill",
@@ -661,6 +776,11 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
     "ballottement",
     "borborygmi",
     "gut sounds",
+    "gut motility",
+    "bowel sounds",
+    "intestinal sounds",
+    "gi sounds",
+    "peristalsis",
   ],
   lymph_nodes: ["lymph nodes", "lymph node", "submandibular", "prescapular", "retropharyngeal"],
   demeanour: ["demeanour", "demeanor", "mentation", "attitude", "mental status"],
@@ -843,6 +963,10 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
   oral: [
     "oral",
     "oral cavity",
+    "oral exam",
+    "oral examination",
+    "dental",
+    "dentition",
     "teeth",
     "mouth",
     "tongue",

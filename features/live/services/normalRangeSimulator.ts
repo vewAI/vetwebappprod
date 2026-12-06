@@ -790,27 +790,41 @@ export function resolveUnrecordedWithNormalSimulation(params: {
   }
 
   // 2. Physical canonical keys check:
-  //    - For group vital signs requests ("physical parameters" / "vitals"), fill missing core vitals
-  //      when species vitalReferenceRanges exist.
-  //    - For explicit physical parameter requests (even if a semantic matcher omitted them from
-  //      unrecordedLabels), simulate each requested canonical key that isn't already covered.
-  const isGroupVitals = /\b(?:vitals?|vital\s+signs?|physical\s+parameters)\b/i.test(userText);
-  const isGroupExam = /^\s*exam\s*$/i.test(userText) || /\b(?:full|complete|entire|whole|all)\s+(?:physical\s+)?exam\b/i.test(userText);
-  if (physAllowed && isGroupVitals && vitalRanges && Object.keys(vitalRanges).length > 0) {
-    for (const coreKey of ["temperature", "heart_rate", "respiratory_rate", "pulse"]) {
-      if (!requestedPhysKeys.includes(coreKey)) continue;
+  //    - For TPR / vital signs requests ("TPR", "vitals", "vital signs", "basic/physical parameters"),
+  //      fill missing core vitals (`temperature`, `heart_rate`, `respiratory_rate`, `pulse`).
+  //    - ALWAYS ALSO simulate every other explicitly requested physical canonical key
+  //      (NEVER skip via `else if` — students routinely list "TPR, mucous membranes, CRT,
+  //      lymph nodes, auscultation, gut sounds" in the same request or across turns of a stage!).
+  const isTprRequest = /\b(?:tpr|t\s*\.?\s*p\s*\.?\s*r\.?|tbr|tea\s+pea\s+are)\b/i.test(userText);
+  const isGroupVitals =
+    isTprRequest ||
+    /\b(?:vitals?|vital\s+signs?|(?:physical|basic|baseline|clinical|general)\s+(?:parameters|signs|vitals|observations)|\bobs\b)\b/i.test(
+      userText,
+    );
+  const isBareFullExam =
+    /^\s*(?:(?:full|complete|entire|whole|all|general)\s+)?(?:physical\s+|clinical\s+)?exam(?:ination)?\s*[.!?]*$/i.test(
+      userText,
+    );
+  const explicitBpRequested = /\b(?:blood\s+pressure|mean\s+arterial\s+pressure|\bmap\b|\bbp\b)\b/i.test(userText);
+
+  if (physAllowed && isGroupVitals) {
+    const coreVitalKeys = ["temperature", "heart_rate", "respiratory_rate", "pulse"];
+    for (const coreKey of coreVitalKeys) {
       if (isFindingAlreadyCovered(PHYSICAL_DISPLAY_LABELS[coreKey], "physical", allItems, coreKey)) {
         continue;
       }
       const sim = simulatePhysicalNormalFinding({
         canonKey: coreKey,
+        requestedLabel: PHYSICAL_DISPLAY_LABELS[coreKey],
         caseId,
         speciesKey: effectiveSpecies,
         vitalReferenceRanges: vitalRanges,
       });
       if (sim) pushSimulated(sim.label, sim.value, "physical", coreKey, sim.referenceRange);
     }
-  } else if (physAllowed && !isGroupExam && requestedPhysKeys.length > 0) {
+  }
+
+  if (physAllowed && !isBareFullExam && requestedPhysKeys.length > 0) {
     const hasSpecificAuscultation = requestedPhysKeys.some(
       (k) =>
         k === "thoracic_auscultation" ||
@@ -818,8 +832,21 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         k === "tracheal_auscultation" ||
         k === "rebreathing",
     );
+    const expandedKeys: string[] = [];
     for (const pk of requestedPhysKeys) {
-      if (pk === "auscultation" && hasSpecificAuscultation) continue;
+      if (pk === "blood_pressure" && !explicitBpRequested) continue;
+      if (pk === "auscultation") {
+        if (!hasSpecificAuscultation) {
+          expandedKeys.push("thoracic_auscultation", "cardiac_auscultation");
+        }
+        continue;
+      }
+      expandedKeys.push(pk);
+    }
+    const seenExp = new Set<string>();
+    for (const pk of expandedKeys) {
+      if (seenExp.has(pk)) continue;
+      seenExp.add(pk);
       const displayLabel = PHYSICAL_DISPLAY_LABELS[pk];
       if (!displayLabel) continue;
       if (isFindingAlreadyCovered(displayLabel, "physical", allItems, pk)) continue;
@@ -831,6 +858,29 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         vitalReferenceRanges: vitalRanges,
       });
       if (sim) pushSimulated(sim.label, sim.value, "physical", pk, sim.referenceRange);
+    }
+  } else if (physAllowed && isBareFullExam) {
+    // If the student only asked for a bare "full physical exam" and the case omitted
+    // core baseline parameters, supply core vitals + MM + CRT so the panel is never empty.
+    for (const coreKey of [
+      "temperature",
+      "heart_rate",
+      "pulse",
+      "respiratory_rate",
+      "mucous_membranes",
+      "capillary_refill_time",
+    ]) {
+      if (isFindingAlreadyCovered(PHYSICAL_DISPLAY_LABELS[coreKey], "physical", allItems, coreKey)) {
+        continue;
+      }
+      const sim = simulatePhysicalNormalFinding({
+        canonKey: coreKey,
+        requestedLabel: PHYSICAL_DISPLAY_LABELS[coreKey],
+        caseId,
+        speciesKey: effectiveSpecies,
+        vitalReferenceRanges: vitalRanges,
+      });
+      if (sim) pushSimulated(sim.label, sim.value, "physical", coreKey, sim.referenceRange);
     }
   }
 

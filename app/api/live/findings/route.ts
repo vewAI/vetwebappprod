@@ -2260,6 +2260,18 @@ export async function POST(request: Request) {
     const requested = parseRequestedKeys(activeQuery);
     const allowedPhysKeys = new Set(Object.keys(PHYS_SYNONYMS));
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
+    // Bare "auscultation" without a specific organ modifier covers both thoracic and cardiac
+    // auscultation (kept out of PHYS_SYNONYMS so canonicalKeysForLabel("Respiratory auscultation")
+    // stays strictly ["thoracic_auscultation"]).
+    if (
+      (requested.canonical ?? []).includes("auscultation") &&
+      !requestedCanonical.has("thoracic_auscultation") &&
+      !requestedCanonical.has("cardiac_auscultation") &&
+      !requestedCanonical.has("tracheal_auscultation")
+    ) {
+      requestedCanonical.add("thoracic_auscultation");
+      requestedCanonical.add("cardiac_auscultation");
+    }
 
     const physEntries = extractFindingsEntries(physText);
     if (detailsPhysEntries.length > 0) {
@@ -2387,25 +2399,56 @@ export async function POST(request: Request) {
           });
         }
 
-        const isGroupVitals = /\b(?:vitals?|vital\s+signs?|physical\s+parameters|full\s+exam|complete\s+exam)\b/i.test(
+        const isFullExamGroup = /\b(?:full|complete|entire|whole)\s+(?:physical\s+)?exam(?:ination)?\b/i.test(
           activeQuery,
         );
-        if (!isGroupVitals) {
-          for (const canonKey of requestedCanonical) {
-            const matchedAny = detItems.some((it) => {
-              if (it.source !== "physical") return false;
-              const keys = canonicalKeysForLabel(it.label);
-              if (keys.includes(canonKey)) return true;
-              const normCombined = normalizeForMatch(`${it.label} ${it.value}`);
-              if (canonKey === "rebreathing" && normCombined.includes("rebreath")) return true;
-              if (canonKey === "tracheal_auscultation" && normCombined.includes("trachea")) return true;
-              if (canonKey === "sinus_percussion" && normCombined.includes("sinus")) return true;
-              if (canonKey === "thoracic_auscultation" && (normCombined.includes("auscultat") || normCombined.includes("lung"))) return true;
-              return false;
-            });
-            if (!matchedAny && CANONICAL_DISPLAY_LABELS[canonKey]) {
-              detNotRecorded.push(CANONICAL_DISPLAY_LABELS[canonKey]);
-            }
+        const explicitlyAskedBloodPressure = /\b(?:blood\s+pressure|bp|mean\s+arterial\s+pressure|map)\b/i.test(
+          activeQuery,
+        );
+        const isGroupVitals =
+          /\b(?:vitals?|vital\s+signs?|tpr|t\.?\s*p\.?\s*r\.?|tbr|obs|(?:physical|vital|basic|baseline|clinical|general)\s+(?:parameters|signs|vitals|observations))\b/i.test(
+            activeQuery,
+          );
+        const coreImplicitVitals = new Set(["heart_rate", "respiratory_rate", "temperature", "pulse", "blood_pressure"]);
+        for (const canonKey of requestedCanonical) {
+          // Never report implicit group-expanded blood pressure unless explicitly asked.
+          if (canonKey === "blood_pressure" && !explicitlyAskedBloodPressure) continue;
+          // On a bare "vitals"/"TPR" ask, suppress noisy "not recorded" chips for implicit core
+          // vitals (normalRangeSimulator supplies them); keep extra named parameters listed alongside!
+          if (isGroupVitals && coreImplicitVitals.has(canonKey)) continue;
+          // On a "full exam" request, only flag parameters that weren't merely implicit exam expansion.
+          if (
+            isFullExamGroup &&
+            new Set([
+              "heart_rate",
+              "pulse",
+              "respiratory_rate",
+              "temperature",
+              "blood_pressure",
+              "mucous_membranes",
+              "capillary_refill_time",
+              "hydration",
+              "abdomen",
+              "musculoskeletal",
+              "digital_pulse",
+            ]).has(canonKey)
+          ) {
+            continue;
+          }
+          const matchedAny = detItems.some((it) => {
+            if (it.source !== "physical") return false;
+            const keys = canonicalKeysForLabel(it.label);
+            if (keys.includes(canonKey)) return true;
+            const normCombined = normalizeForMatch(`${it.label} ${it.value}`);
+            if (canonKey === "rebreathing" && normCombined.includes("rebreath")) return true;
+            if (canonKey === "tracheal_auscultation" && normCombined.includes("trachea")) return true;
+            if (canonKey === "sinus_percussion" && normCombined.includes("sinus")) return true;
+            if (canonKey === "thoracic_auscultation" && (normCombined.includes("auscultat") || normCombined.includes("lung"))) return true;
+            if (canonKey === "auscultation" && (normCombined.includes("auscultat") || normCombined.includes("lung") || normCombined.includes("heart sound"))) return true;
+            return false;
+          });
+          if (!matchedAny && CANONICAL_DISPLAY_LABELS[canonKey]) {
+            detNotRecorded.push(CANONICAL_DISPLAY_LABELS[canonKey]);
           }
         }
       }

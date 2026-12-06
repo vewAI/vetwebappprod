@@ -107,3 +107,76 @@ export function appendLiveTextFragment(current: string, fragment: string): strin
 
   return `${current} ${next}`.replace(/[ \t]{2,}/g, " ");
 }
+
+/**
+ * Merges incoming Gemini Live `inputTranscription` chunks safely across BOTH
+ * streaming formats the Live API can emit:
+ *  - Cumulative prefixes ("Can I have" -> "Can I have TPR and CRT")
+ *  - Incremental delta word/sub-word chunks ("Can I have " + "TPR, " + "mucous " + "membranes")
+ *  - Final revisions (`finished: true`) sharing the same opening words
+ *
+ * Prevents overwriting earlier parameters in a student's spoken list with only
+ * the trailing chunk!
+ */
+export function mergeUserInputTranscription(
+  current: string,
+  rawFragment: string,
+  finished = false,
+): string {
+  const cur = String(current || "").trim();
+  const next = String(rawFragment || "").trim();
+  if (!next) return cur;
+  if (!cur) return next;
+  if (cur === next) return cur;
+
+  // Cumulative growth (exact or case-insensitive prefix)
+  if (next.startsWith(cur) || next.toLowerCase().startsWith(cur.toLowerCase())) {
+    return next;
+  }
+  // Ignore redundant trailing duplicate chunks
+  if (next.length >= 12 && cur.toLowerCase().endsWith(next.toLowerCase())) {
+    return cur;
+  }
+  // Ignore shrinking cumulative jitter unless it's a substantial final revision
+  if (cur.length > next.length && cur.toLowerCase().startsWith(next.toLowerCase())) {
+    return cur;
+  }
+
+  // Final revision with `finished: true` replacing an interim ASR phrasing
+  // (e.g. "can i check tea pr" -> "Can I check TPR")
+  if (finished) {
+    const curWords = cur.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
+    const nextWords = next.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
+    if (
+      curWords.length >= 2 &&
+      nextWords.length >= 2 &&
+      curWords[0] === nextWords[0] &&
+      curWords[1] === nextWords[1] &&
+      next.length >= Math.floor(cur.length * 0.65)
+    ) {
+      return next;
+    }
+  }
+
+  // Sub-word / punctuation delta without leading whitespace (e.g. "auscult" + "ation", "TPR" + ",")
+  const hasLeadingSpace = /^\s/.test(rawFragment);
+  if (!hasLeadingSpace) {
+    if (/^[.,!?;:')]/.test(rawFragment)) {
+      return `${cur}${rawFragment}`.replace(/[ \t]{2,}/g, " ").trim();
+    }
+    if (/[A-Za-z]$/.test(cur) && /^[a-z]/.test(rawFragment) && next.length <= 12 && !next.includes(" ")) {
+      // Avoid fusing two distinct complete short words like "tpr" + "crt" — join when suffix-like
+      const curLastWord = cur.split(/\s+/).pop() ?? "";
+      if (
+        /^(?:ing|ed|es|er|s|ly|tion|ation|ment|ity|ous|al|ic|ia|is|ae|ology|oscopy|centesis|ography|itis|osis|emia|aemia|uria|y|n|d|r|t|m|l|e|i)$/i.test(
+          next,
+        ) ||
+        (curLastWord.length >= 3 && !/^(?:and|or|the|for|tpr|crt|hr|rr|mm|bp|cbc|bal|fwec|fec|saa|ast|ggt|wbc|rbc|pcv|yes|no|ok)$/i.test(curLastWord) && curLastWord.length <= 8 && /^(?:[a-z]{1,4})$/.test(next) && !/^(?:and|or|the|for|to|of|in|on|at|is|it|a|an|me|my|we|no|ok|hr|rr|mm|bp|tpr|crt)$/i.test(next))
+      ) {
+        return `${cur}${next}`;
+      }
+    }
+  }
+
+  return appendLiveTextFragment(cur, next);
+}
