@@ -318,6 +318,11 @@ import { getDefaultNurseSpecialization } from "@/features/personas/data/defaultN
 import { extractSpecializationFromMetadata } from "@/features/personas/services/speciesKnowledgeFormatter";
 import { normalizeSpokenNumbersToDigits } from "@/features/live/utils/normalizeSpokenNumbers";
 import {
+  extractDeclarativeNurseRelayText,
+  hasExplicitFindingsRequestIntent,
+  RETRY_OR_PANEL_FOLLOWUP_RE,
+} from "@/features/live/utils/findingsLookupState";
+import {
   partitionPrematureInvasiveFindings,
   type HeldWorkupItem,
   type WorkupFindingRef,
@@ -623,15 +628,26 @@ export function doesEntryBelongToPanel(
 
   if (panelKey === "fwec") {
     if (isBloodCategory) return false;
-    return (
-      /\b(?:fwec|fec|fecal\s+(?:worm\s+)?egg|worm\s+egg|mcmaster|fecal\s+(?:flotation|parasitology)|parasitology)\b/.test(
-        normCat,
-      ) && !/\bba?ermann\b/.test(normLabel)
+    const isOtherSpecialised =
+      /\b(?:ba?ermann|dictyocaul\w*|lungworm|larva\w*|cytolog\w*|culture|microbiolog\w*|sensitivity|pcr)\b/.test(
+        normLabel,
+      ) ||
+      /\b(?:ba?ermann|cytolog\w*|culture|microbiolog\w*|pcr)\b/.test(normCat);
+    if (isOtherSpecialised) return false;
+    return /\b(?:fwec|fec|fecal\s+(?:worm\s+)?egg|worm\s+egg|mcmaster|fecal\s+(?:flotation|parasitology)|parasitology)\b/.test(
+      normCat,
     );
   }
   if (panelKey === "baermann") {
     if (isBloodCategory) return false;
-    return /\bba?ermann\b/.test(normCat) || /\bba?ermann\b/.test(normLabel);
+    if (/\b(?:fwec|egg\s+count|strongyle|cytolog\w*|culture|microbiolog\w*|pcr)\b/.test(normLabel)) {
+      return false;
+    }
+    return (
+      /\bba?ermann\b/.test(normCat) ||
+      /\bba?ermann\b/.test(normLabel) ||
+      (/\bparasitology\b/.test(normCat) && /\b(?:dictyocaul\w*|lungworm|larva\w*)\b/.test(normLabel))
+    );
   }
   if (panelKey === "tracheal_wash") {
     if (isBloodCategory) return false;
@@ -659,7 +675,33 @@ export function doesEntryBelongToPanel(
   }
   if (panelKey === "cytology") {
     if (isBloodCategory) return false;
+    if (
+      /\b(?:culture|microbiolog\w*|sensitivity|pcr|fwec|ba?ermann|egg\s+count)\b/.test(normLabel) &&
+      !normLabel.includes("cytology")
+    ) {
+      return false;
+    }
+    if (
+      /\b(?:culture|microbiolog\w*|pcr|fwec|ba?ermann|parasitology)\b/.test(normCat) &&
+      !normCat.includes("cytology") &&
+      !normLabel.includes("cytology")
+    ) {
+      return false;
+    }
     return normCat.includes("fluid") || normCat.includes("cytology") || normCat.includes("wash") || normCat.includes("lavage") || normCat.includes("csf") || normLabel.includes("cytology");
+  }
+  if (panelKey === "pcr_culture") {
+    if (isBloodCategory) return false;
+    if (
+      /\b(?:cytolog\w*|fwec|ba?ermann|egg\s+count)\b/.test(normLabel) &&
+      !/\b(?:culture|microbiolog\w*|sensitivity|pcr|swab)\b/.test(normLabel)
+    ) {
+      return false;
+    }
+    return (
+      /\b(?:culture|microbiolog\w*|sensitivity|pcr|swab)\b/.test(normCat) ||
+      /\b(?:culture|microbiolog\w*|sensitivity|pcr|swab)\b/.test(normLabel)
+    );
   }
   if (panelKey === "ultrasound") {
     if (normCat.includes("ultrasound") || normCat.includes("usg") || normCat.includes("echo") || normLabel.includes("ultrasound")) return true;
@@ -1923,8 +1965,18 @@ const SHORT_DOMAIN_STEMS = new Set([
   "usg",
 ]);
 
-const RETRY_OR_PANEL_FOLLOWUP_RE =
-  /\b(?:check\s+again|look\s+again|re[\s-]?check|double[\s-]?check|try\s+again|check\s+the\s+(?:file|record|notes?|results?)|missing\s+from|not\s+(?:in|on|showing|appearing)\s+(?:the\s+|my\s+)?panel|did(?:n't| not)\s+(?:show|appear|update)|update\s+(?:the\s+|my\s+)?panel|(?:add|put|send|show)\s+(?:it|that|them|those)\s+(?:to|in|into|on)\s+(?:the\s+|my\s+)?panel|read\s+(?:it|that|them)\s+(?:out|aloud)|relay\s+(?:it|that|them)|still\s+not\s+(?:there|showing|available))\b/i;
+const GENERIC_RESULT_SUBLABEL_RE =
+  /^(?:results?|findings?|outcome|summary|report|value|count|interpretation|status|notes?)$/i;
+
+function diagEntryIdentityKey(label: string, category?: string): string {
+  const labelNorm = normalizeForMatch(label);
+  if (!labelNorm) return "";
+  const catNorm = normalizeForMatch(category ?? "");
+  if (catNorm && GENERIC_RESULT_SUBLABEL_RE.test(labelNorm)) {
+    return `${catNorm}:${labelNorm}`;
+  }
+  return labelNorm;
+}
 
 const ASSISTANT_REFUSAL_OR_GREETING_RE =
   /\b(?:not\s+recorded|not\s+available|unavailable|not\s+unlocked|not\s+(?:yet\s+)?(?:run|performed|ordered)|held\s+until|next\s+stage|ready\s+to\s+assist|please\s+request|let\s+me\s+know\s+which|don't\s+have\s+(?:that|those|any)|cannot\s+release|can't\s+release)\b/i;
@@ -1952,7 +2004,12 @@ function extractInstructionDiagnosticEntries(text: string): FindingsEntry[] {
       return false;
     }
     const keys = findMatchingSynonymKeys(e.label, DIAG_SYNONYMS);
-    return keys.size > 0 || /\b(?:epg|eggs?\s*(?:per|\/)\s*g|larva\w*|strongyle\w*|mcmaster)\b/i.test(`${e.label} ${cleanVal}`);
+    const catKeys = e.category ? findMatchingSynonymKeys(e.category, DIAG_SYNONYMS) : new Set<string>();
+    return (
+      keys.size > 0 ||
+      catKeys.size > 0 ||
+      /\b(?:epg|eggs?\s*(?:per|\/)\s*g|larva\w*|strongyle\w*|mcmaster)\b/i.test(`${e.label} ${cleanVal}`)
+    );
   });
 }
 
@@ -2302,10 +2359,12 @@ export async function POST(request: Request) {
     const personaInstrForCase = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
     const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
     if (diagAllowed && detailsDiagEntries.length > 0) {
-      const existingDiagNorms = new Set(diagEntries.map((e) => normalizeForMatch(e.label)));
+      const existingDiagNorms = new Set(
+        diagEntries.map((e) => diagEntryIdentityKey(e.label, e.category)).filter(Boolean),
+      );
       for (const de of detailsDiagEntries) {
         if (isGarbageEntry(de.label, de.value)) continue;
-        const norm = normalizeForMatch(de.label);
+        const norm = diagEntryIdentityKey(de.label, de.category);
         if (!norm || existingDiagNorms.has(norm)) continue;
         existingDiagNorms.add(norm);
         diagEntries.push(de);
@@ -2325,9 +2384,11 @@ export async function POST(request: Request) {
       for (const srcText of instrDiagTexts) {
         if (!srcText.trim()) continue;
         for (const ie of extractInstructionDiagnosticEntries(srcText)) {
-          const norm = normalizeForMatch(ie.label);
+          const norm = diagEntryIdentityKey(ie.label, ie.category);
           if (!norm) continue;
-          const idx = diagEntries.findIndex((d) => normalizeForMatch(d.label) === norm);
+          const idx = diagEntries.findIndex(
+            (d) => diagEntryIdentityKey(d.label, d.category) === norm,
+          );
           if (idx !== -1) {
             diagEntries[idx] = ie;
           } else {
@@ -2340,12 +2401,25 @@ export async function POST(request: Request) {
     const userDiagKeys = activeQuery ? findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS) : new Set<string>();
     const isBloodwork = activeQuery ? isGeneralBloodworkRequest(activeQuery) : false;
     const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
+    const latestTurnText = (latestUserText || activeQuery).trim();
+    const isLatestTurnBloodwork = latestTurnText ? isGeneralBloodworkRequest(latestTurnText) : false;
+    const isUnresolvedExplicitFirstRequest = Boolean(
+      !isRetryFollowUp &&
+        !isPureAvailability &&
+        semanticDiagKeys.size === 0 &&
+        semanticPhysKeys.length === 0 &&
+        !isLatestTurnBloodwork &&
+        hasExplicitFindingsRequestIntent(latestTurnText),
+    );
 
-    // ONLY when the student explicitly asks to retry / check again / update the panel
-    // (e.g. "check again", "it's not showing in the panel", "read it aloud") AND the
-    // Nurse actually relays an authored result verbally, extract test keys from the
-    // Nurse's reply strictly to look up EXISTING AUTHORED case records (never on idle
-    // greetings or unsolicited Nurse speech, and never to fabricate/simulate values!).
+    // Recover authored DB records from the Nurse's declarative reply ONLY when:
+    //  (a) the student explicitly asked to retry / check again / update the panel, OR
+    //  (b) the student made an explicit first-request clinical ask (never a greeting
+    //      like "Hello, good morning" or availability inquiry) whose ASR transcript
+    //      matched zero known test keys, and the Nurse declaratively confirmed adding
+    //      or reported a specific authored diagnostic result.
+    // Questions ("Would you like Baermann?") and refusal/greeting sentences are stripped
+    // sentence-by-sentence, and unauthored values are NEVER simulated from assistant text.
     const assistantRelayDiagKeys = new Set<string>();
     const assistantRelayPhysKeys = new Set<string>();
     const isClinicalStaffReq =
@@ -2353,19 +2427,25 @@ export async function POST(request: Request) {
     if (
       !isTutorHandover &&
       isClinicalStaffReq &&
-      isRetryFollowUp &&
+      (isRetryFollowUp || isUnresolvedExplicitFirstRequest) &&
       Boolean(activeQuery) &&
-      assistantText.trim().length > 0 &&
-      !ASSISTANT_REFUSAL_OR_GREETING_RE.test(assistantText)
+      assistantText.trim().length > 0
     ) {
-      if (diagAllowed) {
-        for (const k of findMatchingSynonymKeys(assistantText, DIAG_SYNONYMS)) {
-          assistantRelayDiagKeys.add(k);
+      const declarativeRelay = extractDeclarativeNurseRelayText({
+        assistantText,
+        refusalOrGreetingRe: ASSISTANT_REFUSAL_OR_GREETING_RE,
+        requireReleaseSignal: !isRetryFollowUp,
+      });
+      if (declarativeRelay) {
+        if (diagAllowed) {
+          for (const k of findMatchingSynonymKeys(declarativeRelay, DIAG_SYNONYMS)) {
+            assistantRelayDiagKeys.add(k);
+          }
         }
-      }
-      if (physAllowed) {
-        for (const k of parseRequestedKeys(assistantText).canonical) {
-          if (allowedPhysKeys.has(k)) assistantRelayPhysKeys.add(k);
+        if (physAllowed && isRetryFollowUp) {
+          for (const k of parseRequestedKeys(declarativeRelay).canonical) {
+            if (allowedPhysKeys.has(k)) assistantRelayPhysKeys.add(k);
+          }
         }
       }
     }
@@ -2465,9 +2545,9 @@ export async function POST(request: Request) {
             if (isGarbageEntry(entry.label, entry.value)) continue;
             const hit = matchDiagnosticFinding(entry, effectiveAuthoredDiagKeys, activeQuery, isAll, isBloodwork);
             if (!hit) continue;
-            const labelNorm = normalizeForMatch(entry.label);
-            if (!labelNorm) continue;
-            const dedupeKey = `diag:${labelNorm}`;
+            const entryIdentity = diagEntryIdentityKey(entry.label, entry.category);
+            if (!entryIdentity) continue;
+            const dedupeKey = `diag:${entryIdentity}`;
             if (detSeen.has(dedupeKey)) continue;
             detSeen.add(dedupeKey);
             const cleanedDiagVal = stripUrlsAndCitations(cleanValue(entry.value));

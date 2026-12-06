@@ -38,6 +38,14 @@ import {
   extractPendingVetRequestQuery,
   hasReceivedStageResultsFromNurse,
 } from "../utils/nurseHandover";
+import {
+  buildClinicalLookupQueries,
+  classifyFindingsResponseAction,
+  hasExplicitFindingsRequestIntent,
+  isRetryOrPanelFollowUp,
+  shouldSkipFindingsLookup,
+  type ClinicalMsgSnapshot,
+} from "../utils/findingsLookupState";
 import { normalizeStageType, inferStageTypeFromText, resolveLiveStageType } from "../utils/normalizeStageType";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
@@ -581,9 +589,67 @@ export function LiveSession({
     [progress.stages],
   );
 
+  // Synchronous mirrors used to guard in-flight findings responses against
+  // cross-stage, cross-case, or corrected-turn updates without discarding valid
+  // same-stage results when another transcript message arrives mid-flight.
+  const activeCaseIdRef = useRef(caseItem.id);
+  activeCaseIdRef.current = caseItem.id;
+  const activeStageIndexRef = useRef(progress.currentStageIndex);
+  activeStageIndexRef.current = progress.currentStageIndex;
+  const currentStageClinicalMsgsRef = useRef<ClinicalMsgSnapshot[]>([]);
+  const latestMessagesRef = useRef(live.messages);
+  latestMessagesRef.current = live.messages;
+  const inFlightFindingsSignatureRef = useRef<string | null>(null);
+  const lastEmptyRequestMsgIdRef = useRef<string | null>(null);
+  const [emptyRequestSyncNonce, setEmptyRequestSyncNonce] = useState(0);
+
+  const mergeRevealedFindings = useCallback((items: RevealedFinding[], stageIdx: number) => {
+    if (items.length === 0) return;
+    setRevealedFindings((prev) => {
+      const byKey = new Map(prev.map((f, idx) => [f.key, idx]));
+      const next = [...prev];
+      let changed = false;
+      const now = Date.now();
+      for (const it of items) {
+        if (!it?.key) continue;
+        const existingIdx = byKey.get(it.key);
+        if (existingIdx === undefined) {
+          byKey.set(it.key, next.length);
+          next.push({ ...it, revealedAt: now, stageIndex: stageIdx });
+          changed = true;
+        } else {
+          const cur = next[existingIdx];
+          if (
+            (!cur.referenceRange && it.referenceRange) ||
+            (!cur.category && it.category) ||
+            (!cur.panelId && it.panelId) ||
+            (!cur.abnormalFlag && it.abnormalFlag)
+          ) {
+            next[existingIdx] = {
+              ...cur,
+              referenceRange: cur.referenceRange ?? it.referenceRange,
+              category: cur.category ?? it.category,
+              panelId: cur.panelId ?? it.panelId,
+              panelTitle: cur.panelTitle ?? it.panelTitle,
+              abnormalFlag: cur.abnormalFlag ?? it.abnormalFlag,
+            };
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
   // Ensure findings panel starts completely empty at the beginning of a consultation (stage 0)
-  // and clear stage-scoped notices on stage/case transitions.
+  // and clear stage-scoped notices and pending debounce state on stage/case transitions.
   useEffect(() => {
+    if (findingsTimerRef.current) {
+      clearTimeout(findingsTimerRef.current);
+      findingsTimerRef.current = null;
+    }
+    inFlightFindingsSignatureRef.current = null;
+    lastEmptyRequestMsgIdRef.current = null;
     setNotRecordedFindings([]);
     setHeldForWorkup([]);
     setBlockedByStage([]);
@@ -592,6 +658,17 @@ export function LiveSession({
       setOverriddenWorkupKeys([]);
     }
   }, [caseItem.id, progress.currentStageIndex]);
+
+  // Clear any pending debounce timer strictly on unmount so ordinary assistant /
+  // tutor transcript updates do not cancel a pending clinical request timer.
+  useEffect(() => {
+    return () => {
+      if (findingsTimerRef.current) {
+        clearTimeout(findingsTimerRef.current);
+        findingsTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleReleaseHeldItem = useCallback((key: string) => {
     setOverriddenWorkupKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
@@ -625,34 +702,71 @@ export function LiveSession({
     const stageClinicalMsgs = msgs.filter((m) =>
       isClinicalStaffUserMessage(m, progress.currentStageIndex),
     );
-    const clinicalSig = stageClinicalMsgs
-      .map((m) => `${m.id}:${m.content.trim()}`)
+    const stageClinicalSnapshots: ClinicalMsgSnapshot[] = stageClinicalMsgs.map((m) => ({
+      id: m.id,
+      content: m.content.trim(),
+    }));
+    currentStageClinicalMsgsRef.current = stageClinicalSnapshots;
+
+    const clinicalSig = stageClinicalSnapshots
+      .map((m) => `${m.id}:${m.content}`)
       .join("\n");
-    const lastStageClinicalAssistant = [...msgs]
-      .reverse()
-      .find(
-        (m) =>
+    const lastStageClinicalAssistantIdx = (() => {
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (
           m.role !== "user" &&
           m.stageIndex === progress.currentStageIndex &&
-          (m.personaRoleKey === "veterinary-nurse" || m.personaRoleKey === "lab-technician"),
-      );
+          (m.personaRoleKey === "veterinary-nurse" || m.personaRoleKey === "lab-technician")
+        ) {
+          return i;
+        }
+      }
+      return -1;
+    })();
+    const lastStageClinicalAssistant =
+      lastStageClinicalAssistantIdx !== -1 ? msgs[lastStageClinicalAssistantIdx] : undefined;
     const lastClinicalMsgPreview = stageClinicalMsgs[stageClinicalMsgs.length - 1];
+    const lastClinicalMsgIdx = lastClinicalMsgPreview
+      ? msgs.findIndex((m) => m.id === lastClinicalMsgPreview.id)
+      : -1;
+    const assistantRepliedAfterLastUser =
+      lastStageClinicalAssistantIdx !== -1 &&
+      lastClinicalMsgIdx !== -1 &&
+      lastStageClinicalAssistantIdx > lastClinicalMsgIdx;
+
     const isRetryOrRelayUserMsg = Boolean(
-      lastClinicalMsgPreview &&
-        /\b(?:check\s+again|look\s+again|re[\s-]?check|double[\s-]?check|try\s+again|missing|not\s+(?:in|on|showing|appearing)|did(?:n't| not)\s+(?:show|appear|update)|update\s+(?:the\s+|my\s+)?panel|(?:add|put|send|show)\s+(?:it|that|them|those)\s+(?:to|in|into|on)\s+(?:the\s+|my\s+)?panel|read\s+(?:it|that|them)\s+(?:out|aloud)|relay|repeat)\b/i.test(
-          lastClinicalMsgPreview.content,
-        ),
+      lastClinicalMsgPreview && isRetryOrPanelFollowUp(lastClinicalMsgPreview.content),
     );
-    // Re-run lookup when the Nurse finishes relaying a result after an explicit
-    // "check again" / "not in the panel" request so authored DB entries sync into
-    // the Result Panel (never triggered on unsolicited Nurse remarks).
+    // Sync against the Nurse's reply ONLY on:
+    //  (a) explicit retry / "check again" / "not in panel" follow-ups, OR
+    //  (b) a first request with explicit clinical-request intent whose transcript
+    //      lookup just returned 0 items (e.g. ASR mangled "FWEC"), once the Nurse
+    //      finishes replying after that turn.
+    // Ordinary Nurse replies after a successful lookup do NOT change `signature`.
+    const isUnresolvedFirstRequestSync = Boolean(
+      lastClinicalMsgPreview &&
+        assistantRepliedAfterLastUser &&
+        lastEmptyRequestMsgIdRef.current === lastClinicalMsgPreview.id &&
+        hasExplicitFindingsRequestIntent(lastClinicalMsgPreview.content),
+    );
     const assistantSyncSig =
-      lastStageClinicalAssistant && stageClinicalMsgs.length > 0 && isRetryOrRelayUserMsg
+      lastStageClinicalAssistant &&
+      stageClinicalMsgs.length > 0 &&
+      (isRetryOrRelayUserMsg || isUnresolvedFirstRequestSync)
         ? `${lastStageClinicalAssistant.id}:${lastStageClinicalAssistant.content.trim().length}`
         : "";
     const overrideSig = overriddenWorkupKeys.slice().sort().join(",");
     const signature = `${progress.currentStageIndex}|${overrideSig}|${clinicalSig}|${assistantSyncSig}`;
-    if (signature === findingsSignatureRef.current) return;
+    if (
+      shouldSkipFindingsLookup({
+        signature,
+        completedSignature: findingsSignatureRef.current,
+        inFlightSignature: inFlightFindingsSignatureRef.current,
+      })
+    ) {
+      return;
+    }
 
     const currentStage = progress.stages[progress.currentStageIndex];
     const normalizedCurrentStageType = resolveLiveStageType(currentStage);
@@ -664,21 +778,42 @@ export function LiveSession({
     );
     const stageAllowsAnyData =
       stagePermissions.allowPhysical || stagePermissions.allowDiagnostics;
-    const handoverQueryForOverride =
-      overriddenWorkupKeys.length > 0
-        ? lastHandoverQueryByStageRef.current.get(progress.currentStageIndex) ?? ""
-        : "";
-    if (!stageAllowsAnyData || (stageClinicalMsgs.length === 0 && !handoverQueryForOverride)) {
+    let savedHandoverQuery =
+      lastHandoverQueryByStageRef.current.get(progress.currentStageIndex) ?? "";
+    if (!savedHandoverQuery && isRetryOrRelayUserMsg) {
+      // Reload/resume safety: recover same-stage un-negated Vet test requests if
+      // the in-memory handover map is empty on an explicit retry.
+      const recovered = extractPendingVetRequestQuery({
+        messages: msgs,
+        currentStageIndex: progress.currentStageIndex,
+        alreadyHandedOverIds: new Set(),
+      }).query;
+      if (recovered) {
+        savedHandoverQuery = recovered;
+        lastHandoverQueryByStageRef.current.set(progress.currentStageIndex, recovered);
+      }
+    }
+    const hasWorkupOverrides = overriddenWorkupKeys.length > 0;
+    if (
+      !stageAllowsAnyData ||
+      (stageClinicalMsgs.length === 0 && !(hasWorkupOverrides && savedHandoverQuery))
+    ) {
       findingsSignatureRef.current = signature;
+      inFlightFindingsSignatureRef.current = null;
       return;
     }
 
     const lastAssistant =
       lastStageClinicalAssistant ?? [...msgs].reverse().find((m) => m.role !== "user");
     const lastClinicalMsg = stageClinicalMsgs[stageClinicalMsgs.length - 1];
+    const snapshotLastMsg: ClinicalMsgSnapshot | null = lastClinicalMsg
+      ? { id: lastClinicalMsg.id, content: lastClinicalMsg.content.trim() }
+      : null;
     // Derive role from the clinical message itself (not a stale activePersonaKey closure)
     // so switching back to the Veterinary Tutor during the 180ms debounce never drops the lookup.
     const requestRoleKey = lastClinicalMsg?.personaRoleKey || activePersonaKeyRef.current;
+    const requestCaseId = caseItem.id;
+    const requestStageIndex = progress.currentStageIndex;
 
     // Collect consecutive clinical user utterances in the latest request burst
     // (e.g. voice pauses split across two adjacent user bubbles before the nurse replies).
@@ -697,23 +832,25 @@ export function LiveSession({
       latestBurst.unshift(m.content.trim());
     }
 
-    if (findingsTimerRef.current) clearTimeout(findingsTimerRef.current);
+    if (findingsTimerRef.current) {
+      clearTimeout(findingsTimerRef.current);
+      findingsTimerRef.current = null;
+    }
+    inFlightFindingsSignatureRef.current = signature;
     const reqSeq = ++findingsRequestSeqRef.current;
 
     const executeLookup = async (attempt: number) => {
       try {
         // Keep the most recent 1800 chars so late requests in long multi-loop fluid stages
-        // are never truncated (earlier revealed findings remain accumulated in state).
-        const userText = [
-          handoverQueryForOverride,
-          ...stageClinicalMsgs.map((m) => m.content.trim()),
-        ]
-          .filter(Boolean)
-          .join(", ")
-          .slice(-1800);
-        const latestUserText = (
-          latestBurst.length > 0 ? latestBurst.join(", ") : handoverQueryForOverride
-        ).slice(-900);
+        // are never truncated; carry forward same-stage Tutor handover tests on both
+        // workup overrides AND explicit "check again" retries without repeating the name.
+        const { userText, latestUserText } = buildClinicalLookupQueries({
+          stageClinicalMsgs: stageClinicalSnapshots,
+          latestBurst,
+          stageHandoverQuery: savedHandoverQuery,
+          isRetryOrRelay: isRetryOrRelayUserMsg,
+          hasWorkupOverrides,
+        });
 
         const accessToken = await getAccessToken().catch(() => null);
         const res = await fetch("/api/live/findings", {
@@ -723,13 +860,13 @@ export function LiveSession({
             ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           },
           body: JSON.stringify({
-            caseId: caseItem.id,
+            caseId: requestCaseId,
             userText,
             latestUserText,
             assistantText: lastAssistant?.content ?? "",
             stageType: normalizedCurrentStageType,
             stageId: currentStage?.id ?? "",
-            stageIndex: progress.currentStageIndex,
+            stageIndex: requestStageIndex,
             stageTitle: currentStage?.title ?? "",
             allStageTitles,
             personaRoleKey: requestRoleKey,
@@ -742,21 +879,65 @@ export function LiveSession({
             })),
           }),
         });
-        if (reqSeq !== findingsRequestSeqRef.current) return;
+        const preJsonAction = classifyFindingsResponseAction({
+          reqSeq,
+          latestReqSeq: findingsRequestSeqRef.current,
+          requestCaseId,
+          currentCaseId: activeCaseIdRef.current,
+          requestStageIndex,
+          currentStageIndex: activeStageIndexRef.current,
+          snapshotLastMsg,
+          currentStageClinicalMsgs: currentStageClinicalMsgsRef.current,
+        });
+        if (preJsonAction === "discard") {
+          if (inFlightFindingsSignatureRef.current === signature) {
+            inFlightFindingsSignatureRef.current = null;
+          }
+          return;
+        }
         if (!res.ok) {
           console.warn("[findings] lookup failed:", res.status);
-          // Retry once on transient server errors instead of permanently marking the signature complete
-          if (attempt === 0 && res.status >= 500) {
-            findingsTimerRef.current = setTimeout(() => {
-              void executeLookup(1);
-            }, 1500);
+          if (preJsonAction === "apply_all") {
+            // Retry once on transient server errors instead of permanently marking complete
+            if (attempt === 0 && res.status >= 500) {
+              findingsTimerRef.current = setTimeout(() => {
+                void executeLookup(1);
+              }, 1500);
+            } else {
+              inFlightFindingsSignatureRef.current = null;
+            }
           }
           return;
         }
         const data = await res.json();
-        if (reqSeq !== findingsRequestSeqRef.current) return;
-        findingsSignatureRef.current = signature;
+        const action = classifyFindingsResponseAction({
+          reqSeq,
+          latestReqSeq: findingsRequestSeqRef.current,
+          requestCaseId,
+          currentCaseId: activeCaseIdRef.current,
+          requestStageIndex,
+          currentStageIndex: activeStageIndexRef.current,
+          snapshotLastMsg,
+          currentStageClinicalMsgs: currentStageClinicalMsgsRef.current,
+        });
+        if (action === "discard") {
+          if (inFlightFindingsSignatureRef.current === signature) {
+            inFlightFindingsSignatureRef.current = null;
+          }
+          return;
+        }
         const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
+        if (action === "merge_items_only") {
+          // Preserve valid revealed results found by an earlier same-stage lookup
+          // even after another transcript update started a newer request, without
+          // overwriting transient notices or the newer signature.
+          mergeRevealedFindings(items, requestStageIndex);
+          return;
+        }
+        if (inFlightFindingsSignatureRef.current === signature) {
+          inFlightFindingsSignatureRef.current = null;
+        }
+        findingsSignatureRef.current = signature;
         const rawNotRecorded: string[] = Array.isArray(data.notRecorded)
           ? data.notRecorded.filter(
               (s: unknown): s is string => typeof s === "string" && s.trim().length > 0,
@@ -782,6 +963,41 @@ export function LiveSession({
           rawHeld,
           rawNotRecorded,
         );
+        const existingKeysBefore = new Set(revealedFindingsRef.current.map((f) => f.key));
+        const hasFreshItems = items.some((it) => it?.key && !existingKeysBefore.has(it.key));
+        if (
+          snapshotLastMsg &&
+          !hasFreshItems &&
+          rawHeld.length === 0 &&
+          rawBlocked.length === 0 &&
+          !assistantRepliedAfterLastUser &&
+          hasExplicitFindingsRequestIntent(snapshotLastMsg.content)
+        ) {
+          lastEmptyRequestMsgIdRef.current = snapshotLastMsg.id;
+          // If the Nurse finished replying *while* this initial lookup was in flight,
+          // schedule one recovery re-check using that reply text.
+          const latestMsgs = latestMessagesRef.current;
+          const userIdxNow = latestMsgs.findIndex((m) => m.id === snapshotLastMsg.id);
+          const hasReplyNow =
+            userIdxNow !== -1 &&
+            latestMsgs.slice(userIdxNow + 1).some(
+              (m) =>
+                m.role !== "user" &&
+                m.stageIndex === requestStageIndex &&
+                (m.personaRoleKey === "veterinary-nurse" || m.personaRoleKey === "lab-technician"),
+            );
+          if (hasReplyNow) {
+            setEmptyRequestSyncNonce((n) => n + 1);
+          }
+        } else if (
+          hasFreshItems ||
+          rawHeld.length > 0 ||
+          rawBlocked.length > 0 ||
+          assistantRepliedAfterLastUser ||
+          (snapshotLastMsg && lastEmptyRequestMsgIdRef.current !== snapshotLastMsg.id)
+        ) {
+          lastEmptyRequestMsgIdRef.current = null;
+        }
         const nextKnownLabels = new Set(
           revealedFindingsRef.current.map((f) => f.label.trim().toLowerCase()),
         );
@@ -795,42 +1011,7 @@ export function LiveSession({
           if (it?.panelId) nextKnownPanels.add(it.panelId.trim().toLowerCase());
           if (it?.panelTitle) nextKnownPanels.add(it.panelTitle.trim().toLowerCase());
         }
-        if (items.length > 0) {
-          setRevealedFindings((prev) => {
-            const byKey = new Map(prev.map((f, idx) => [f.key, idx]));
-            const next = [...prev];
-            let changed = false;
-            const now = Date.now();
-            for (const it of items) {
-              if (!it?.key) continue;
-              const existingIdx = byKey.get(it.key);
-              if (existingIdx === undefined) {
-                byKey.set(it.key, next.length);
-                next.push({ ...it, revealedAt: now, stageIndex: progress.currentStageIndex });
-                changed = true;
-              } else {
-                const cur = next[existingIdx];
-                if (
-                  (!cur.referenceRange && it.referenceRange) ||
-                  (!cur.category && it.category) ||
-                  (!cur.panelId && it.panelId) ||
-                  (!cur.abnormalFlag && it.abnormalFlag)
-                ) {
-                  next[existingIdx] = {
-                    ...cur,
-                    referenceRange: cur.referenceRange ?? it.referenceRange,
-                    category: cur.category ?? it.category,
-                    panelId: cur.panelId ?? it.panelId,
-                    panelTitle: cur.panelTitle ?? it.panelTitle,
-                    abnormalFlag: cur.abnormalFlag ?? it.abnormalFlag,
-                  };
-                  changed = true;
-                }
-              }
-            }
-            return changed ? next : prev;
-          });
-        }
+        mergeRevealedFindings(items, requestStageIndex);
         setHeldForWorkup(rawHeld);
         setBlockedByStage(Array.from(new Set(rawBlocked)));
         const dedupedNotRecorded: string[] = [];
@@ -859,21 +1040,22 @@ export function LiveSession({
           return dedupedNotRecorded;
         });
       } catch {
-        if (reqSeq === findingsRequestSeqRef.current && attempt === 0) {
-          findingsTimerRef.current = setTimeout(() => {
-            void executeLookup(1);
-          }, 1500);
+        if (reqSeq === findingsRequestSeqRef.current) {
+          if (attempt === 0) {
+            findingsTimerRef.current = setTimeout(() => {
+              void executeLookup(1);
+            }, 1500);
+          } else if (inFlightFindingsSignatureRef.current === signature) {
+            inFlightFindingsSignatureRef.current = null;
+          }
         }
       }
     };
 
     findingsTimerRef.current = setTimeout(() => {
+      findingsTimerRef.current = null;
       void executeLookup(0);
     }, 180);
-
-    return () => {
-      if (findingsTimerRef.current) clearTimeout(findingsTimerRef.current);
-    };
   }, [
     live.messages,
     caseItem.id,
@@ -882,6 +1064,8 @@ export function LiveSession({
     progress.stages,
     allStageTitles,
     overriddenWorkupKeys,
+    mergeRevealedFindings,
+    emptyRequestSyncNonce,
   ]);
 
   // Auto-save messages debounced 2s after last change
