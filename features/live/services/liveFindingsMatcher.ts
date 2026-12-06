@@ -123,18 +123,21 @@ export function verifySemanticFindings(params: {
     if (rawSource === "physical" && !physAllowed) continue;
     if (rawSource === "diagnostic" && !diagAllowed) continue;
     if (isPlaceholderCaseFieldValue(rawValue)) continue;
-    if (isResourceOrUrlEntry(rawLabel, rawValue)) continue;
+    // Strip inline URLs / Moredun citations BEFORE checking `isResourceOrUrlEntry`
+    // so genuine results like "250 epg (see Moredun https://...)" are kept cleanly
+    // while pure link entries become empty and get dropped.
+    if (isResourceOrUrlEntry(rawLabel, "")) continue;
+    const strippedValue = stripUrlsAndCitations(rawValue);
+    if (!strippedValue) continue;
+    if (isResourceOrUrlEntry(rawLabel, strippedValue)) continue;
 
     // Never return "not recorded" prose inside `items`; those belong in `notRecorded`
-    if (/^(?:not recorded|no recorded value|not available|unavailable|none recorded|not documented|not stated|not performed|n\/a)\b/i.test(rawValue)) {
+    if (/^(?:not recorded|no recorded value|not available|unavailable|none recorded|not documented|not stated|not performed|n\/a)\b/i.test(strippedValue)) {
       continue;
     }
 
-    const strippedValue = stripUrlsAndCitations(rawValue);
-    if (!strippedValue) continue;
-
-    // 1. Numeric grounding check: every number in `value` must exist in the case text
-    const valueNums = extractNumericTokens(rawValue);
+    // 1. Numeric grounding check: every number in `strippedValue` must exist in the case text
+    const valueNums = extractNumericTokens(strippedValue);
     const unverifiedNums = valueNums.filter((numStr) => {
       if (corpusNumbers.has(numStr)) return false;
       const parsed = Number(numStr);

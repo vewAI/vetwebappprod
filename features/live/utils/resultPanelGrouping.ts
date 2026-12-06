@@ -41,28 +41,32 @@ const DOMAIN_ONLY_RE = /\b[a-z0-9-]+\.(?:org\.uk|gov\.uk|ac\.uk|co\.uk|com|org|e
 const RESOURCE_LABEL_RE =
   /^(?:references?|further\s+reading|recommended\s+reading|reading\s+list|resources?|online\s+resources?|useful\s+links?|external\s+links?|web\s+links?|links?|bibliography|citations?|sources?|websites?|see\s+also|adapted\s+from|moredun(?:\s+foundation|\s+research)?|scops|cowel|beva\s+guidelines?|aaep\s+guidelines?)\b/i;
 
+const CLINICAL_RESULT_HINT_RE =
+  /\b(?:\d+(?:\.\d+)?\s*(?:epg|eggs?\s*(?:per|\/)\s*g|larva\w*|g\/l|mg\/l|mmol\/l|u\/l|iu\/l|bpm|breaths|%|×\s*10|x\s*10)|negative|positive|none\s+(?:seen|detected|observed|found)|no\s+(?:eggs?|ova|larva\w*|parasites?|strongyle\w*)|undetected|not\s+detected|strongyle\w*|parascaris|cyathostomin\w*|dictyocaulus|anoplocephala|within\s+normal\s+limits|wnl)\b/i;
+
 /**
  * Strips inline URLs, markdown web links, and trailing citation parentheticals
- * (e.g. "(see Moredun: https://...)") while keeping the actual clinical result.
+ * (e.g. "(see Moredun: https://...)", "See Moredun https://...", "(Moredun Foundation)")
+ * while keeping the actual clinical result.
  */
 export function stripUrlsAndCitations(raw: string): string {
   if (!raw || typeof raw !== "string") return "";
   let text = raw;
-  // Remove parenthetical citation clauses that carry a URL or "see Moredun / adapted from"
+  // Remove parenthetical citation clauses that carry a URL or Moredun/guideline attribution
   text = text.replace(
-    /\s*\((?:[^)]*(?:https?:\/\/|www\.|doi\.org|moredun\.org)[^)]*)\)/gi,
+    /\s*\((?:[^)]*(?:https?:\/\/|www\.|doi\.org|\bmoredun\b|adapted\s+from|source\s*:|reference\s*:)[^)]*)\)/gi,
     "",
   );
   // Remove markdown links pointing to external websites
-  text = text.replace(MARKDOWN_LINK_RE, (_m, label: string) => {
-    if (RESOURCE_LABEL_RE.test(label.trim()) || /\b(?:here|link|guide|website|read\s+more|click)\b/i.test(label)) {
-      return "";
-    }
-    return "";
-  });
-  // Remove trailing "See: https://..." or "Moredun: https://..." clauses
+  text = text.replace(MARKDOWN_LINK_RE, () => "");
+  // Remove trailing/standalone "See [Moredun]: https://..." or "Moredun: moredun.org.uk/..." clauses
   text = text.replace(
-    /(?:^|[.;—–-]\s*)(?:see(?:\s+also)?|source|reference|link|more\s+info(?:rmation)?|further\s+reading|moredun[^:;.\n]{0,40})\s*[:\-–—]?\s*(?:https?:\/\/|www\.)\S+.*$/gim,
+    /(?:^|[.;—–-]\s*)(?:see(?:\s+also)?(?:\s+[^:;.\n]{1,48})?|source|reference|link|more\s+info(?:rmation)?|further\s+reading|moredun[^:;.\n]{0,48})\s*[:\-–—]?\s*(?:https?:\/\/|www\.|[a-z0-9-]+\.(?:org\.uk|gov\.uk|ac\.uk|co\.uk|com|org|edu|net)\/)\S*.*$/gim,
+    "",
+  );
+  // Remove trailing plain-text "— Moredun Foundation" / "; see Moredun ..." attribution after a real result
+  text = text.replace(
+    /\s*(?:[;—–-]|\.\s+)\s*(?:see(?:\s+also)?\s+)?moredun(?:\s+(?:foundation|research|institute|guideline\w*|factsheet\w*|protocol\w*|resource\w*|website))?[^.\n]*$/gim,
     "",
   );
   text = text.replace(URL_TOKEN_RE, "");
@@ -78,6 +82,8 @@ export function stripUrlsAndCitations(raw: string): string {
 /**
  * Returns true if a candidate finding entry is actually a web URL, MIME header,
  * or bibliography/resource link rather than a patient clinical measurement.
+ * Callers extracting patient entries with inline citations (e.g. "250 epg (see Moredun https://...)")
+ * should run `stripUrlsAndCitations(value)` first so the clinical measurement is preserved.
  */
 export function isResourceOrUrlEntry(label: string, value: string): boolean {
   const lbl = String(label || "").trim();
@@ -93,7 +99,7 @@ export function isResourceOrUrlEntry(label: string, value: string): boolean {
   if (RESOURCE_LABEL_RE.test(lbl)) {
     return true;
   }
-  if (/\bmoredun\b/i.test(combined) && !/\b\d+\s*(?:epg|eggs?\s*(?:per|\/)\s*g)/i.test(combined)) {
+  if (/\bmoredun\b/i.test(combined) && !CLINICAL_RESULT_HINT_RE.test(val)) {
     return true;
   }
   return false;

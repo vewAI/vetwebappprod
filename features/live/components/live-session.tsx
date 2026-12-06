@@ -612,7 +612,7 @@ export function LiveSession({
     .filter((m) => isClinicalStaffUserMessage(m, progress.currentStageIndex))
     .map((m) => `${m.id}:${m.content.trim()}`)
     .join("\n");
-  const findingsSignatureRef = useRef<string>(`${progress.currentStageIndex}||${initClinicalSig}`);
+  const findingsSignatureRef = useRef<string>(`${progress.currentStageIndex}||${initClinicalSig}|`);
   const findingsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const findingsRequestSeqRef = useRef(0);
   useEffect(() => {
@@ -628,8 +628,30 @@ export function LiveSession({
     const clinicalSig = stageClinicalMsgs
       .map((m) => `${m.id}:${m.content.trim()}`)
       .join("\n");
+    const lastStageClinicalAssistant = [...msgs]
+      .reverse()
+      .find(
+        (m) =>
+          m.role !== "user" &&
+          m.stageIndex === progress.currentStageIndex &&
+          (m.personaRoleKey === "veterinary-nurse" || m.personaRoleKey === "lab-technician"),
+      );
+    const lastClinicalMsgPreview = stageClinicalMsgs[stageClinicalMsgs.length - 1];
+    const isRetryOrRelayUserMsg = Boolean(
+      lastClinicalMsgPreview &&
+        /\b(?:check\s+again|look\s+again|re[\s-]?check|double[\s-]?check|try\s+again|missing|not\s+(?:in|on|showing|appearing)|did(?:n't| not)\s+(?:show|appear|update)|update\s+(?:the\s+|my\s+)?panel|(?:add|put|send|show)\s+(?:it|that|them|those)\s+(?:to|in|into|on)\s+(?:the\s+|my\s+)?panel|read\s+(?:it|that|them)\s+(?:out|aloud)|relay|repeat)\b/i.test(
+          lastClinicalMsgPreview.content,
+        ),
+    );
+    // Re-run lookup when the Nurse finishes relaying a result after an explicit
+    // "check again" / "not in the panel" request so authored DB entries sync into
+    // the Result Panel (never triggered on unsolicited Nurse remarks).
+    const assistantSyncSig =
+      lastStageClinicalAssistant && stageClinicalMsgs.length > 0 && isRetryOrRelayUserMsg
+        ? `${lastStageClinicalAssistant.id}:${lastStageClinicalAssistant.content.trim().length}`
+        : "";
     const overrideSig = overriddenWorkupKeys.slice().sort().join(",");
-    const signature = `${progress.currentStageIndex}|${overrideSig}|${clinicalSig}`;
+    const signature = `${progress.currentStageIndex}|${overrideSig}|${clinicalSig}|${assistantSyncSig}`;
     if (signature === findingsSignatureRef.current) return;
 
     const currentStage = progress.stages[progress.currentStageIndex];
@@ -651,7 +673,8 @@ export function LiveSession({
       return;
     }
 
-    const lastAssistant = [...msgs].reverse().find((m) => m.role !== "user");
+    const lastAssistant =
+      lastStageClinicalAssistant ?? [...msgs].reverse().find((m) => m.role !== "user");
     const lastClinicalMsg = stageClinicalMsgs[stageClinicalMsgs.length - 1];
     // Derive role from the clinical message itself (not a stale activePersonaKey closure)
     // so switching back to the Veterinary Tutor during the 180ms debounce never drops the lookup.
@@ -762,8 +785,15 @@ export function LiveSession({
         const nextKnownLabels = new Set(
           revealedFindingsRef.current.map((f) => f.label.trim().toLowerCase()),
         );
+        const nextKnownPanels = new Set(
+          revealedFindingsRef.current
+            .map((f) => (f.panelId || f.panelTitle || "").trim().toLowerCase())
+            .filter(Boolean),
+        );
         for (const it of items) {
           if (it?.label) nextKnownLabels.add(it.label.trim().toLowerCase());
+          if (it?.panelId) nextKnownPanels.add(it.panelId.trim().toLowerCase());
+          if (it?.panelTitle) nextKnownPanels.add(it.panelTitle.trim().toLowerCase());
         }
         if (items.length > 0) {
           setRevealedFindings((prev) => {
@@ -808,7 +838,14 @@ export function LiveSession({
         for (const label of rawNotRecorded) {
           const clean = label.trim();
           const lower = clean.toLowerCase();
-          if (!clean || seenNotRecorded.has(lower) || nextKnownLabels.has(lower)) continue;
+          const alreadyCoveredByLabelOrPanel =
+            nextKnownLabels.has(lower) ||
+            nextKnownPanels.has(lower) ||
+            (/\bfwec\b|fa?ecal\s+(?:worm\s+)?egg/i.test(lower) && nextKnownPanels.has("fwec")) ||
+            (/\bba?ermann\b/i.test(lower) && nextKnownPanels.has("baermann")) ||
+            (/\btrach(?:eal)?\s+wash\b/i.test(lower) && nextKnownPanels.has("tracheal_wash")) ||
+            (/\b(?:bronchoalveolar|\bbal\b)\b/i.test(lower) && nextKnownPanels.has("bal"));
+          if (!clean || seenNotRecorded.has(lower) || alreadyCoveredByLabelOrPanel) continue;
           seenNotRecorded.add(lower);
           dedupedNotRecorded.push(clean);
         }

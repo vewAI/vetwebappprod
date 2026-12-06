@@ -138,7 +138,7 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
   };
 
   const isSpecificDiagHeading = (heading: string) =>
-    /\b(?:ha?ematology|cbc|biochemistry|fa?ecal\s+(?:worm\s+)?egg|fwec|fec\b|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|\bbal\b|endoscop|radiograph|x\s*-?\s*ray|ultrasound|urinalysis|blood\s+gas|coagulation|ecg|ekg|cytology|pcr\b|culture)\b/i.test(
+    /\b(?:ha?ematology|cbc|biochemistry|fa?ecal\s+(?:worm\s+)?egg|fa?ecal\s+(?:flotation|parasitology|exam(?:ination)?|analysis|test)|mcmaster|parasitology|fwec|fec\b|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|\bbal\b|endoscop|radiograph|x\s*-?\s*ray|ultrasound|urinalysis|blood\s+gas|coagulation|ecg|ekg|cytology|microbiology|pcr\b|culture)\b/i.test(
       heading,
     );
 
@@ -152,7 +152,7 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       line,
     );
   const isDiagHeading = (line: string) =>
-    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:initial\s+investigations?|diagnostics?|diagnostic\s+(?:findings|results|tests|workup)|laboratory|lab\s+results|blood\s*(?:work|results)|ha?ematology|biochemistry|fa?ecal\s+worm\s+egg\s+count|fwec|baermann|parasite\s+life\s+cycles?\s+and\s+baermann|tracheal\s+wash|bronchoalveolar\s+lavage|bal\b|endoscopy|imaging|radiograph|ultrasound)\b/i.test(
+    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:initial\s+investigations?|investigations?|diagnostics?|diagnostic\s+(?:findings|results|tests|workup)|laboratory|lab\s+results|blood\s*(?:work|results)|ha?ematology|biochemistry|fa?ecal\s+(?:worm\s+)?egg(?:\s+count)?|fa?ecal\s+(?:flotation|parasitology|analysis)|mcmaster|parasitology|fwec|fec\b|baermann|parasite\s+life\s+cycles?\s+and\s+baermann|tracheal\s+wash|bronchoalveolar\s+lavage|bal\b|endoscopy|imaging|radiograph|ultrasound|cytology|microbiology|urinalysis|blood\s+gas)\b/i.test(
       line,
     );
   const isOtherHeading = (line: string) =>
@@ -227,10 +227,9 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       }
     } else if (section === "diagnostic") {
       if (clean.includes("?")) continue;
-      // Strip inline external URLs/citations; skip pure reference/link lines (e.g. Moredun URLs)
-      const cleanedDiagLine = /(?:https?:\/\/|www\.|doi\.org\/)/i.test(clean)
-        ? stripUrlsAndCitations(clean)
-        : clean;
+      // Always strip inline external URLs, bare domains (e.g. moredun.org.uk/...), and
+      // trailing citation parentheticals so real FWEC values are preserved cleanly.
+      const cleanedDiagLine = stripUrlsAndCitations(clean);
       if (!cleanedDiagLine || isResourceOrUrlEntry("", cleanedDiagLine)) continue;
       if (
         cleanedDiagLine.includes("|") ||
@@ -393,12 +392,25 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "f w e c",
     "f wec",
     "fweck",
+    "fwek",
+    "f wek",
+    "eff weck",
+    "eff wek",
+    "efwec",
+    "ef wec",
+    "f rec",
+    "f reck",
     "feck",
     "fec",
+    "f e c",
     "faecal egg count",
     "fecal egg count",
+    "faecal egg",
+    "fecal egg",
     "faecal worm egg count",
     "fecal worm egg count",
+    "faecal worm",
+    "fecal worm",
     "faecal warm up egg count",
     "fecal warm up egg count",
     "faecal warm egg count",
@@ -410,10 +422,23 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "fecal count",
     "worm egg count",
     "worm count",
+    "warm count",
+    "worm eggs",
+    "warm eggs",
     "egg count",
     "parasite egg count",
     "strongyle egg count",
     "strongyle eggs",
+    "small strongyle",
+    "small strongyles",
+    "large strongyle",
+    "large strongyles",
+    "cyathostomin",
+    "cyathostomins",
+    "parascaris",
+    "anoplocephala",
+    "tapeworm egg",
+    "redworm",
     "eggs per gram",
     "epg",
     "faecal flotation",
@@ -426,7 +451,12 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "fecal test",
     "faecal sample",
     "fecal sample",
+    "faeces test",
+    "feces test",
+    "poo sample",
+    "poo test",
     "dung sample",
+    "dung test",
     "manure sample",
     "mcmaster",
     "strongyle",
@@ -591,6 +621,18 @@ export function doesEntryBelongToPanel(
     normCat.includes("blood") ||
     normCat.includes("serum");
 
+  if (panelKey === "fwec") {
+    if (isBloodCategory) return false;
+    return (
+      /\b(?:fwec|fec|fecal\s+(?:worm\s+)?egg|worm\s+egg|mcmaster|fecal\s+(?:flotation|parasitology)|parasitology)\b/.test(
+        normCat,
+      ) && !/\bba?ermann\b/.test(normLabel)
+    );
+  }
+  if (panelKey === "baermann") {
+    if (isBloodCategory) return false;
+    return /\bba?ermann\b/.test(normCat) || /\bba?ermann\b/.test(normLabel);
+  }
   if (panelKey === "tracheal_wash") {
     if (isBloodCategory) return false;
     return normCat.includes("tracheal") || normCat.includes("wash") || normLabel.includes("tracheal wash") || normLabel.includes("tracheal aspirate");
@@ -1401,25 +1443,36 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
       }
     } else {
       tableLayout = null;
-      const headerMatch = line.match(
-        /^(?:#+\s*|[-*]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC|Fa?ecal\s+Worm\s+Egg\s+Count|Baermann(?:\s+Test)?|Tracheal\s+Wash|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?|BAL):?$/i,
+      const trimmedPlain = line.trim().replace(/\*\*/g, "");
+      if (!trimmedPlain) continue;
+      const headerMatch = trimmedPlain.match(
+        /^(?:#+\s*|[-*•]\s*)?(?:stage\s+\d+\s*[:.\-–—]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC|FEC|Fa?ecal\s+(?:Worm\s+)?Egg\s+Count(?:\s*\((?:FWEC|FEC)\))?|Fa?ecal\s+(?:Flotation|Parasitology)|McMaster(?:\s+Test)?|Baermann(?:\s+(?:Test|Sedimentation))?|Tracheal\s+(?:Wash|Aspirate)|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?|BAL|Endoscopy|Radiographs?|Ultrasound|Cytology|PCR|Bacterial\s+Culture)(?:\s*[—–-]\s*\d+\s*min(?:ute)?s?)?:?$/i,
       );
       if (headerMatch) {
         currentCategory = headerMatch[1].trim();
         continue;
       }
-      const parts = line.replace(/\r?\n/g, " - ").split(/\s-\s+/);
+      const isSpecificTestCategory =
+        /^(?:fwec|fec|fa?ecal\s+(?:worm\s+)?egg|fa?ecal\s+(?:flotation|parasitology)|mcmaster|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal\b|endoscop|radiograph|ultrasound|cytology|pcr\b|bacterial\s+culture)/i.test(
+          currentCategory,
+        );
+      const parts = trimmedPlain.replace(/\r?\n/g, " - ").split(/\s-\s+/);
       for (const partRaw of parts) {
-        const part = partRaw.trim().replace(/^-\s*/, "");
+        const part = partRaw.trim().replace(/^[-*•]\s*/, "");
         if (!part) continue;
         const colonIdx = part.indexOf(":");
-        if (colonIdx > 0 && colonIdx <= 60) {
+        // Guard against matching ":" inside a URL like "https://..." when there is no label colon
+        const colonIsUrlScheme =
+          colonIdx > 0 && /^https?:\/\//i.test(part.slice(Math.max(0, colonIdx - 5)));
+        if (colonIdx > 0 && colonIdx <= 60 && !colonIsUrlScheme) {
           const label = part.slice(0, colonIdx).trim();
-          const value = part.slice(colonIdx + 1).trim();
-          // Standalone section headers like "Tracheal wash:" or "Initial investigations:" have no value;
+          const value = stripUrlsAndCitations(part.slice(colonIdx + 1).trim());
+          // Standalone section headers like "Tracheal wash:" or "FWEC:" have no value;
           // treat them as category context instead of emitting empty bogus diagnostic entries.
           if (!value) {
-            if (label.length >= 2) currentCategory = label;
+            if (label.length >= 2 && !isResourceOrUrlEntry(label, "")) {
+              currentCategory = label;
+            }
             continue;
           }
           entries.push({
@@ -1427,6 +1480,61 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
             value,
             category: currentCategory,
           });
+          continue;
+        }
+
+        // Handle no-colon specialised diagnostic lines (e.g. "FWEC 350 epg",
+        // "Faecal worm egg count — 0 epg (<200)", "Baermann test = Dictyocaulus larvae seen")
+        const noColonTestMatch = part.match(
+          /^(fa?ecal\s+(?:worm\s+)?egg\s+count(?:\s*\((?:fwec|fec)\))?|fwec|fec|strongyle\s+eggs?(?:\s+count)?|parascaris\s+eggs?|mcmaster(?:\s+fa?ecal\s+egg\s+count)?|baermann(?:\s+(?:test|sedimentation))?|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage(?:\s*\(bal\))?|bal(?:\s+cytology)?)\s*(?:[=—–-]\s*|\s+(?=(?:[<>≤≥~≈]?\s*\d|negative|positive|none|no\s+|zero|nil|absent|present|normal|wnl|low|moderate|high|mild|marked|detected|undetected|dictyocaulus|strongyle|parascaris|cyathostomin|larva|eggs?|neutrophil|eosinophil|macrophage)))/i,
+        );
+        if (noColonTestMatch) {
+          const lbl = noColonTestMatch[1].trim();
+          const rawRest = part.slice(noColonTestMatch[0].length).trim();
+          const cleanedVal = stripUrlsAndCitations(rawRest);
+          if (cleanedVal && !cleanedVal.includes("?") && !isResourceOrUrlEntry(lbl, cleanedVal)) {
+            entries.push({
+              label: lbl,
+              value: cleanedVal,
+              category: currentCategory || lbl,
+            });
+          }
+          continue;
+        }
+
+        // Pair a plain result line sitting directly beneath a specific test heading
+        // (e.g. "Faecal worm egg count\n0 epg — no strongyle eggs seen").
+        if (isSpecificTestCategory && !part.includes("?")) {
+          const cleanedVal = stripUrlsAndCitations(part);
+          if (
+            cleanedVal.length >= 2 &&
+            cleanedVal.length <= 280 &&
+            !isResourceOrUrlEntry("", cleanedVal) &&
+            !/^(?:ask|prompt|quiz|discuss|tell|explain|do\s+not|never|if\s+the\s+student|when\s+the\s+student|tutor|teaching|learning|objective|note|hint|timing|duration|suggested)\b/i.test(
+              cleanedVal,
+            ) &&
+            /(?:\d|\b(?:epg|eggs?|negative|positive|none|no\s+(?:eggs?|ova|larva\w*|parasites?|growth|abnormalit\w*)|nil|zero|normal|wnl|unremarkable|larva\w*|strongyle\w*|dictyocaulus|parascaris|cyathostomin\w*|eosinophil\w*|neutrophil\w*|macrophage\w*|mucus|bacteria|detected|seen|observed|identified)\b)/i.test(
+              cleanedVal,
+            )
+          ) {
+            const existingIdx = entries.findIndex(
+              (e) =>
+                e.label.toLowerCase() === currentCategory.toLowerCase() &&
+                e.category?.toLowerCase() === currentCategory.toLowerCase(),
+            );
+            if (existingIdx !== -1) {
+              entries[existingIdx] = {
+                ...entries[existingIdx],
+                value: `${entries[existingIdx].value}; ${cleanedVal}`.slice(0, 500),
+              };
+            } else {
+              entries.push({
+                label: currentCategory,
+                value: cleanedVal,
+                category: currentCategory,
+              });
+            }
+          }
         }
       }
     }
@@ -1521,12 +1629,25 @@ export function prettifyLabel(label: string): string {
   return capitalizeLabel(String(label || "").replace(/_+/g, " ").trim());
 }
 
-// Stored records sometimes contain clarifying questions or prompt fragments
-// ("Which specific aspects... do you want to know about?") — never findings.
+// Stored records sometimes contain clarifying questions, prompt fragments, or
+// pure external URL/resource links — never patient findings.
+// Strips inline URLs/citations FIRST so genuine measurements with an attached
+// citation (e.g. "250 epg (see Moredun https://...)") are NOT dropped as garbage!
 export function isGarbageEntry(label: string, value: string): boolean {
-  const combined = `${label} ${value}`;
-  if (isResourceOrUrlEntry(label, value) || combined.includes("?")) return true;
-  if (/which\s+specific|do you want to know|please (ask|specify)|tell me what/i.test(combined)) return true;
+  const rawLabel = String(label || "").trim();
+  const rawValue = String(value || "").trim();
+  if (`${rawLabel} ${rawValue}`.includes("?")) return true;
+  if (isResourceOrUrlEntry(rawLabel, "")) return true;
+  if (rawValue) {
+    const strippedVal = stripUrlsAndCitations(rawValue);
+    if (!strippedVal) return true;
+    if (isResourceOrUrlEntry(rawLabel, strippedVal)) return true;
+  } else if (isResourceOrUrlEntry(rawLabel, rawValue)) {
+    return true;
+  }
+  if (/which\s+specific|do you want to know|please (ask|specify)|tell me what/i.test(`${rawLabel} ${rawValue}`)) {
+    return true;
+  }
   return false;
 }
 
@@ -1779,6 +1900,67 @@ const CONVERSATIONAL_ONLY_RE =
  * allowing standard English exam/lab queries to return immediately (~1 ms)
  * via our deterministic parser + species normal-range simulator.
  */
+const SHORT_DOMAIN_STEMS = new Set([
+  "egg",
+  "epg",
+  "fec",
+  "bal",
+  "pcr",
+  "ecg",
+  "ekg",
+  "saa",
+  "wbc",
+  "rbc",
+  "pcv",
+  "hct",
+  "ast",
+  "ggt",
+  "alp",
+  "alt",
+  "sdh",
+  "ldh",
+  "bun",
+  "usg",
+]);
+
+const RETRY_OR_PANEL_FOLLOWUP_RE =
+  /\b(?:check\s+again|look\s+again|re[\s-]?check|double[\s-]?check|try\s+again|check\s+the\s+(?:file|record|notes?|results?)|missing\s+from|not\s+(?:in|on|showing|appearing)\s+(?:the\s+|my\s+)?panel|did(?:n't| not)\s+(?:show|appear|update)|update\s+(?:the\s+|my\s+)?panel|(?:add|put|send|show)\s+(?:it|that|them|those)\s+(?:to|in|into|on)\s+(?:the\s+|my\s+)?panel|read\s+(?:it|that|them)\s+(?:out|aloud)|relay\s+(?:it|that|them)|still\s+not\s+(?:there|showing|available))\b/i;
+
+const ASSISTANT_REFUSAL_OR_GREETING_RE =
+  /\b(?:not\s+recorded|not\s+available|unavailable|not\s+unlocked|not\s+(?:yet\s+)?(?:run|performed|ordered)|held\s+until|next\s+stage|ready\s+to\s+assist|please\s+request|let\s+me\s+know\s+which|don't\s+have\s+(?:that|those|any)|cannot\s+release|can't\s+release)\b/i;
+
+function extractInstructionDiagnosticEntries(text: string): FindingsEntry[] {
+  if (!text || !text.trim()) return [];
+  const raw = extractDiagPairs(text);
+  return raw.filter((e) => {
+    if (isGarbageEntry(e.label, e.value)) return false;
+    const cleanVal = stripUrlsAndCitations(e.value);
+    if (!cleanVal || cleanVal.length > 320) return false;
+    // Skip behavioural / role instructions written with a colon (e.g. "Tone: stay calm")
+    if (
+      /^(?:role|tone|rule|rules|personality|behaviour|behavior|instruction|instructions|note|notes|goal|aim|stage|timing|duration|prompt|warning|important|critical|strict|never|always|do\s+not)\b/i.test(
+        e.label.trim(),
+      )
+    ) {
+      return false;
+    }
+    if (
+      /\b(?:do\s+not\s+(?:ask|explain|quiz|interpret|speak)|never\s+(?:ask|explain|quiz|interpret|read\s+out)|ask\s+the\s+student|tell\s+the\s+student|direct\s+the\s+student|click\s+the\s+nurse|next\s+stage)\b/i.test(
+        cleanVal,
+      )
+    ) {
+      return false;
+    }
+    const keys = findMatchingSynonymKeys(e.label, DIAG_SYNONYMS);
+    return keys.size > 0 || /\b(?:epg|eggs?\s*(?:per|\/)\s*g|larva\w*|strongyle\w*|mcmaster)\b/i.test(`${e.label} ${cleanVal}`);
+  });
+}
+
+  // 2. If a requested parameter wasn't captured deterministically, only invoke
+  //    the LLM when a keyword stem of that parameter ACTUALLY exists inside
+  //    `detailsText` (with ae->e / oe->e folding so "faecal" matches "fecal",
+  //    plus 3-char domain stems like "epg"/"egg"/"fec"/"bal"). If no stem
+  //    appears anywhere in the case corpus, skip LLM and simulate normal in 1 ms!
 export function shouldRunSemanticFindingsFallback(params: {
   queryText: string;
   detItemCount: number;
@@ -1810,25 +1992,42 @@ export function shouldRunSemanticFindingsFallback(params: {
     return stripped.length > 0;
   }
 
-  // 2. If a requested parameter wasn't captured deterministically, only invoke
-  //    the LLM when a keyword stem of that parameter ACTUALLY exists inside
-  //    `detailsText` (e.g. unlabelled free-form prose paragraph). If the stem
-  //    doesn't appear anywhere in `detailsText`, skip LLM and simulate normal in 1 ms!
   if (params.unmatchedLabels.length > 0 && params.detailsText.trim().length > 0) {
     const lowDetails = params.detailsText
       .toLowerCase()
       .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "");
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/ae/g, "e")
+      .replace(/oe/g, "e");
     for (const label of params.unmatchedLabels) {
       const stems = label
         .toLowerCase()
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
+        .replace(/ae/g, "e")
+        .replace(/oe/g, "e")
         .replace(/[^a-z\s]/g, " ")
         .split(/\s+/)
-        .filter((w) => w.length >= 4 && !GENERIC_EXAM_WORDS.has(w) && !GENERIC_CLINICAL_STOPWORDS.has(w));
-      if (stems.some((st) => lowDetails.includes(st.slice(0, Math.min(st.length, 6))))) {
+        .filter(
+          (w) =>
+            (w.length >= 4 || SHORT_DOMAIN_STEMS.has(w)) &&
+            !GENERIC_EXAM_WORDS.has(w) &&
+            !GENERIC_CLINICAL_STOPWORDS.has(w),
+        );
+      if (
+        stems.some((st) =>
+          st.length <= 3
+            ? new RegExp(`\\b${escapeRegExp(st)}\\b`).test(lowDetails)
+            : lowDetails.includes(st.slice(0, Math.min(st.length, 6))),
+        )
+      ) {
         return true;
+      }
+      // Also catch FWEC stored solely under "epg" / "strongyle" / "mcmaster" / "fec"
+      if (/\b(?:fwec|worm\s+egg|fecal\s+egg)\b/i.test(label.replace(/ae/gi, "e"))) {
+        if (/\b(?:fwec|fec|epg|mcmaster|strongyle|eggs?\s*(?:per|\/)\s*g)\b/i.test(lowDetails)) {
+          return true;
+        }
       }
     }
   }
@@ -2088,6 +2287,7 @@ export async function POST(request: Request) {
       }
     }
 
+    const personaInstrForCase = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
     const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
     if (diagAllowed && detailsDiagEntries.length > 0) {
       const existingDiagNorms = new Set(diagEntries.map((e) => normalizeForMatch(e.label)));
@@ -2099,20 +2299,77 @@ export async function POST(request: Request) {
         diagEntries.push(de);
       }
     }
+    // Also merge specialised diagnostic entries (e.g. FWEC, Baermann, Tracheal wash, BAL)
+    // authored inside stage_prompt / persona_instructions / case_personas.behavior_prompt
+    // (case-specific nurse instructions override earlier lower-priority entries).
+    if (diagAllowed) {
+      const instrDiagTexts = [
+        personaInstrForCase.veterinarian ?? "",
+        stagePromptText,
+        nurseProfile?.behaviorPrompt ?? "",
+        personaInstrForCase["lab-technician"] ?? "",
+        personaInstrForCase["veterinary-nurse"] ?? "",
+      ];
+      for (const srcText of instrDiagTexts) {
+        if (!srcText.trim()) continue;
+        for (const ie of extractInstructionDiagnosticEntries(srcText)) {
+          const norm = normalizeForMatch(ie.label);
+          if (!norm) continue;
+          const idx = diagEntries.findIndex((d) => normalizeForMatch(d.label) === norm);
+          if (idx !== -1) {
+            diagEntries[idx] = ie;
+          } else {
+            diagEntries.push(ie);
+          }
+        }
+      }
+    }
 
     const userDiagKeys = activeQuery ? findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS) : new Set<string>();
     const isBloodwork = activeQuery ? isGeneralBloodworkRequest(activeQuery) : false;
+    const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
+
+    // ONLY when the student explicitly asks to retry / check again / update the panel
+    // (e.g. "check again", "it's not showing in the panel", "read it aloud") AND the
+    // Nurse actually relays an authored result verbally, extract test keys from the
+    // Nurse's reply strictly to look up EXISTING AUTHORED case records (never on idle
+    // greetings or unsolicited Nurse speech, and never to fabricate/simulate values!).
+    const assistantRelayDiagKeys = new Set<string>();
+    const assistantRelayPhysKeys = new Set<string>();
+    const isClinicalStaffReq =
+      personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician" || !personaRoleKey;
+    if (
+      !isTutorHandover &&
+      isClinicalStaffReq &&
+      isRetryFollowUp &&
+      Boolean(activeQuery) &&
+      assistantText.trim().length > 0 &&
+      !ASSISTANT_REFUSAL_OR_GREETING_RE.test(assistantText)
+    ) {
+      if (diagAllowed) {
+        for (const k of findMatchingSynonymKeys(assistantText, DIAG_SYNONYMS)) {
+          assistantRelayDiagKeys.add(k);
+        }
+      }
+      if (physAllowed) {
+        for (const k of parseRequestedKeys(assistantText).canonical) {
+          if (allowedPhysKeys.has(k)) assistantRelayPhysKeys.add(k);
+        }
+      }
+    }
+    const effectiveAuthoredDiagKeys = new Set([...userDiagKeys, ...assistantRelayDiagKeys]);
+    const effectiveAuthoredPhysKeys = new Set([...requestedCanonical, ...assistantRelayPhysKeys]);
 
     const runDeterministicMatch = (): { detItems: FindingItem[]; detNotRecorded: string[] } => {
       const detItems: FindingItem[] = [];
       const detNotRecorded: string[] = [];
       const detSeen = new Set<string>();
 
-      if (physAllowed && (requestedCanonical.size > 0 || (!isTutorHandover && activeQuery))) {
+      if (physAllowed && (effectiveAuthoredPhysKeys.size > 0 || (!isTutorHandover && activeQuery))) {
         for (const entry of physEntries) {
           if (isGarbageEntry(entry.label, entry.value)) continue;
           const entryKeys = canonicalKeysForLabel(entry.label);
-          const canonicalHit = entryKeys.some((k) => requestedCanonical.has(k));
+          const canonicalHit = entryKeys.some((k) => effectiveAuthoredPhysKeys.has(k));
           const vocabHit = physicalEntryMatchesUserText(entry.label, activeQuery, entry.value);
           if (!canonicalHit && !vocabHit) continue;
           const cleanedEntryVal = cleanValue(entry.value);
@@ -2153,24 +2410,26 @@ export async function POST(request: Request) {
         }
       }
 
-      if (diagAllowed && diagEntries.length > 0 && activeQuery) {
+      if (diagAllowed && diagEntries.length > 0 && (activeQuery || effectiveAuthoredDiagKeys.size > 0)) {
         const isAll = isAllLabsRequest(activeQuery);
         const isAvail = isAvailabilityInquiry(activeQuery);
         const shouldEvaluateUserRequest = isTutorHandover
           ? isBloodwork || userDiagKeys.size > 0
-          : isAll || isBloodwork || userDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
+          : isAll || isBloodwork || effectiveAuthoredDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
 
         if (shouldEvaluateUserRequest) {
           for (const entry of diagEntries) {
             if (isGarbageEntry(entry.label, entry.value)) continue;
-            const hit = matchDiagnosticFinding(entry, userDiagKeys, activeQuery, isAll, isBloodwork);
+            const hit = matchDiagnosticFinding(entry, effectiveAuthoredDiagKeys, activeQuery, isAll, isBloodwork);
             if (!hit) continue;
             const labelNorm = normalizeForMatch(entry.label);
             if (!labelNorm) continue;
             const dedupeKey = `diag:${labelNorm}`;
             if (detSeen.has(dedupeKey)) continue;
             detSeen.add(dedupeKey);
-            const formattedVal = normalizeSpokenNumbersToDigits(cleanValue(entry.value) || entry.label);
+            const cleanedDiagVal = stripUrlsAndCitations(cleanValue(entry.value));
+            if (!cleanedDiagVal) continue;
+            const formattedVal = normalizeSpokenNumbersToDigits(cleanedDiagVal);
             detItems.push({
               key: dedupeKey,
               label: capitalizeLabel(entry.label),
@@ -2204,30 +2463,60 @@ export async function POST(request: Request) {
     // an unlabelled prose finding whose keyword stem appears inside `detailsText`.
     // Otherwise return immediately (~1 ms match + normal-range simulation)!
     const unmatchedDiagForCheck: string[] = [];
-    if (diagAllowed && userDiagKeys.size > 0) {
-      for (const dk of userDiagKeys) {
+    if (diagAllowed && effectiveAuthoredDiagKeys.size > 0) {
+      for (const dk of effectiveAuthoredDiagKeys) {
         const already = detItems.some(
-          (it) => it.source === "diagnostic" && findMatchingSynonymKeys(it.label, DIAG_SYNONYMS).has(dk),
+          (it) =>
+            it.source === "diagnostic" &&
+            (findMatchingSynonymKeys(it.label, DIAG_SYNONYMS).has(dk) ||
+              doesEntryBelongToPanel(it.label, dk, it.category)),
         );
         if (!already) {
           unmatchedDiagForCheck.push(DIAG_DISPLAY_LABELS[dk] ?? dk.replace(/_/g, " "));
         }
       }
     }
+    // Check across ALL authored sources (details, diagnostic_findings, physical_exam_findings,
+    // stage_prompt, and persona_instructions) so findings authored outside `details` still
+    // trigger the fast semantic fallback when deterministic parsing misses a prose format.
+    const extraInstrCorpus = [
+      stagePromptText,
+      nurseProfile?.behaviorPrompt ?? "",
+      personaInstrForCase["veterinary-nurse"] ?? "",
+      personaInstrForCase["lab-technician"] ?? "",
+      personaInstrForCase.veterinarian ?? "",
+    ]
+      .filter((s) => s.trim().length > 0)
+      .join("\n\n");
+    const fullStemCorpus = [
+      detailsText,
+      isPlaceholderDiag ? "" : rawDiagText,
+      isPlaceholderPhys ? "" : rawPhysText,
+      extraInstrCorpus,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    // On "check again" / "not in panel" follow-ups, evaluate the accumulated stage query
+    // (plus any non-refusal test keyword the Nurse relayed) rather than bare "check again".
+    const effectiveSemanticQuery = isRetryFollowUp
+      ? [userText.trim(), assistantRelayDiagKeys.size > 0 ? Array.from(assistantRelayDiagKeys).join(" ") : ""]
+          .filter(Boolean)
+          .join(" ")
+      : semanticQuery;
     // Skip semantic LLM on automatic Vet->Nurse handover so conceptual tutor chat
     // resolves in ~1 ms deterministically without latency or accidental prose hits.
     const needsSemantic =
       !isTutorHandover &&
-      Boolean(semanticQuery) &&
+      Boolean(effectiveSemanticQuery) &&
       !isPureAvailability &&
       shouldRunSemanticFindingsFallback({
-        queryText: semanticQuery,
+        queryText: effectiveSemanticQuery,
         detItemCount: detItems.length,
-        requestedPhysCount: requestedCanonical.size,
-        requestedDiagCount: userDiagKeys.size,
+        requestedPhysCount: effectiveAuthoredPhysKeys.size,
+        requestedDiagCount: effectiveAuthoredDiagKeys.size,
         isBloodwork,
         unmatchedLabels: [...detNotRecorded, ...unmatchedDiagForCheck],
-        detailsText,
+        detailsText: fullStemCorpus,
       });
 
     let usedMatcher: "semantic" | "deterministic" = "deterministic";
@@ -2236,10 +2525,23 @@ export async function POST(request: Request) {
     const notRecorded: string[] = [];
 
     if (needsSemantic) {
+      const semanticDiagText = [isPlaceholderDiag ? "" : rawDiagText, extraInstrCorpus]
+        .filter(Boolean)
+        .join("\n\n");
       const semantic = await matchFindingsSemantically({
-        studentRequestText: userText.trim() || semanticQuery,
+        studentRequestText:
+          isRetryFollowUp || assistantRelayDiagKeys.size > 0
+            ? [
+                userText.trim() || semanticQuery,
+                assistantRelayDiagKeys.size > 0
+                  ? `Nurse relayed: ${Array.from(assistantRelayDiagKeys).map((k) => DIAG_DISPLAY_LABELS[k] ?? k).join(", ")}`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" | ")
+            : userText.trim() || semanticQuery,
         physicalExamText: isPlaceholderPhys ? "" : rawPhysText,
-        diagnosticText: isPlaceholderDiag ? "" : rawDiagText,
+        diagnosticText: semanticDiagText,
         detailsText,
         descriptionText: descText,
         conditionText: condText,
@@ -2308,7 +2610,10 @@ export async function POST(request: Request) {
         if (!displayLabel) continue;
         const alreadyMatched = items.some((it) => {
           if (it.source !== "diagnostic") return false;
-          return findMatchingSynonymKeys(it.label, DIAG_SYNONYMS).has(dk);
+          return (
+            findMatchingSynonymKeys(it.label, DIAG_SYNONYMS).has(dk) ||
+            doesEntryBelongToPanel(it.label, dk, it.category)
+          );
         });
         if (!alreadyMatched) {
           notRecorded.push(displayLabel);
@@ -2430,9 +2735,12 @@ export async function POST(request: Request) {
     const enrichedItems: FindingItem[] = [];
     const enrichedSimFlags: boolean[] = [];
     for (const item of items) {
-      if (isResourceOrUrlEntry(item.label, item.value)) continue;
+      // Strip inline URLs / Moredun citations BEFORE `isResourceOrUrlEntry` so genuine
+      // clinical measurements with trailing citation links are kept cleanly!
+      if (isResourceOrUrlEntry(item.label, "")) continue;
       const noUrlVal = stripUrlsAndCitations(item.value);
       if (!noUrlVal) continue;
+      if (isResourceOrUrlEntry(item.label, noUrlVal)) continue;
       const normalizedRow = normalizeResultRowLabelAndValue(item.label, noUrlVal, item.source);
       if (!normalizedRow) continue;
       const split = splitInlineReferenceRange(normalizedRow.value, item.referenceRange);
