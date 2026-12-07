@@ -49,6 +49,7 @@
     "openai": "^6.10.0",
     "pdf-parse": "^1.1.4",
     "pdfkit": "^0.13.0",
+    "qrcode.react": "^4.2.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "recharts": "^3.8.1",

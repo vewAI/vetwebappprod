@@ -78,7 +78,7 @@ export async function GET(request: Request, context: RouteContext) {
     return NextResponse.json({ error: attemptError.message }, { status: 500 });
   }
 
-  const attempts: AttemptSummary[] = (attemptRows ?? []).map(transformAttemptSummary);
+  const attempts: AttemptSummary[] = (attemptRows ?? []).map((row) => transformAttemptSummary(row));
   const missingYearGroupIds = [
     ...new Set(
       attempts.map((attempt) => (!attempt.sessionYearGroupName ? attempt.sessionYearGroupId : null)).filter((id): id is string => Boolean(id)),

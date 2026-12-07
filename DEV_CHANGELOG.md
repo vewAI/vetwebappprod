@@ -49,6 +49,16 @@ Every completed change must be logged chronologically using this structure. Use 
 
 ## 🪵 Changelog History
 
+### [2026-12-04 15:55 Europe/London] Collaborators can leave a shared attempt — (Requested by: Cole; Tool: Cursor)
+- **Context / Problem:** Students who joined an attempt as a collaborator had no way to remove themselves; only the host could remove them.
+- **Action Taken:** Added `POST /api/attempts/[attemptId]/collaboration/leave` (self-delete of `attempt_collaborators`), `leaveAttemptCollaboration` client helper, and a **Leave attempt** control on the collaborator banner on `/attempts/[id]` that returns to My Attempts.
+- **Verification:** Spec updated; leave route + UI wired. Run `npx tsc --noEmit` before commit if deploying.
+
+### [2026-12-04 15:26 Europe/London] Attempt collaboration sharing (codes + QR) — (Requested by: Cole; Tool: Cursor)
+- **Context / Problem:** Classroom learning needed a way for a host to share a case attempt so classmates can view it read-only in their history, without opening owner-only attempt access broadly.
+- **Action Taken:** Added `features/attempts/README.spec.md`, `db/add_attempt_collaboration.sql` (`collaboration_open`/`collaboration_code` + `attempt_collaborators`), extended `authorizeAttemptAccess` for read-only collaborators, APIs for open/close/regenerate/list/remove/lookup/join plus `GET /api/attempts/mine`, owner `AttemptCollaborationPanel` with QR (`qrcode.react`), two-step `/attempts/join` confirm flow, and Collaborator badge on My Attempts.
+- **Verification:** `npx tsc --noEmit` passed; `npm test -- features/attempts --run` 7/7 green. Apply `db/add_attempt_collaboration.sql` in Supabase before using the feature in a live environment.
+
 ### [2026-10-30 10:15 Europe/London] Structured Case Fallback & ASR Tolerance for Live Findings Panel — (@Antigravity / Requested by Marco & Ignacio)
 - **Context / Problem:** In preview deployment `309bb76` (`preview/educators`), the live consultation "Result Panel" remained completely empty when requesting vitals or tests on `case-molly-equine-colitis` (and other Structured Case Submission Form cases). This occurred because: (1) `cases.physical_exam_findings` and `diagnostic_findings` contained only 114/184-character placeholder prompt instructions while the actual clinical findings were in `cases.details` (Sections 4 & 5), (2) `/api/live/findings` previously only queried `physical_exam_findings` and `diagnostic_findings`, completely ignoring `details`, and (3) Whisper speech-to-text transcribed "HR and RR" as "age Aaron RR", which failed to match `heart_rate`.
 - **Action Taken:**

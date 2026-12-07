@@ -1,3 +1,5 @@
+export type AttemptViewerRole = "owner" | "collaborator" | "professor" | "admin";
+
 export interface Attempt {
   id: string;
   userId: string;
@@ -14,6 +16,10 @@ export interface Attempt {
   feedbackReadAt?: string;
   lastStageIndex: number;
   timeSpentSeconds: number;
+  /** Present for owner on view/manage responses when collaboration is configured. */
+  collaborationOpen?: boolean;
+  /** Share code — only returned to the attempt owner. */
+  collaborationCode?: string | null;
 }
 
 export interface AttemptSummary {
@@ -39,6 +45,10 @@ export interface AttemptSummary {
   caseCategory: string;
   caseDifficulty: string;
   caseImageUrl: string | null;
+  /** `owner` for attempts the user created; `collaborator` for shared joins. */
+  viewerRole?: "owner" | "collaborator";
+  /** True when the host has opened this attempt for collaboration. */
+  collaborationOpen?: boolean;
 }
 
 export interface AttemptMessage {
@@ -57,4 +67,22 @@ export interface AttemptFeedback {
   stageIndex: number;
   feedbackContent: string;
   createdAt: string;
+}
+
+export interface AttemptCollaborator {
+  userId: string;
+  email?: string | null;
+  fullName?: string | null;
+  joinedAt: string;
+}
+
+export interface AttemptCollaborationPreview {
+  attemptId: string;
+  title: string;
+  completionStatus: "in_progress" | "completed" | "abandoned";
+  createdAt: string;
+  caseTitle: string;
+  caseImageUrl: string | null;
+  hostDisplayName: string;
+  alreadyCollaborator: boolean;
 }

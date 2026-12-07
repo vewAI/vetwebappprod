@@ -33,6 +33,7 @@ export async function GET(
 
     const access = await authorizeAttemptAccess(adminClient, attemptId, user.id, role, {
       allowProfessorRead: true,
+      allowCollaboratorRead: true,
     });
     if (access.error) {
       return NextResponse.json({ error: "Failed to verify permissions" }, { status: 500 });
@@ -81,12 +82,16 @@ export async function GET(
       }
     }
 
+    const viewerRole = access.accessRole ?? "owner";
+    const includeCollaboration = attemptRow.user_id === user.id;
+
     return NextResponse.json({
-      attempt: transformAttempt(attemptRow),
+      attempt: transformAttempt(attemptRow, { includeCollaboration }),
       messages: attemptRow?.attempt_messages?.map(transformMessage) ?? [],
       feedback: attemptRow?.attempt_feedback?.map(transformFeedback) ?? [],
       case: caseRow ?? null,
       studentProfile,
+      viewerRole,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

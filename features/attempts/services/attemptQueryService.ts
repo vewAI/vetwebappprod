@@ -22,22 +22,23 @@ async function selectAttemptSummaries(userId: string, caseId?: string) {
   return { data, error };
 }
 
-// Get all attempts for the current user
+// Get all attempts for the current user (owned + collaborated)
 export async function getUserAttempts(): Promise<AttemptSummary[]> {
   try {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) return [];
+    const token = await getAccessToken();
+    if (!token) return [];
 
-    const { data, error } = await selectAttemptSummaries(user.id);
-
-    if (error) {
-      console.error("Error fetching attempts:", error);
+    const headers = await buildAuthHeaders({ Accept: "application/json" }, token);
+    const res = await fetch("/api/attempts/mine", { headers });
+    const body = (await res.json().catch(() => ({}))) as {
+      attempts?: AttemptSummary[];
+      error?: string;
+    };
+    if (!res.ok) {
+      console.error("Error fetching attempts:", body.error || res.statusText);
       return [];
     }
-
-    return (data ?? []).map(transformAttemptSummary);
+    return Array.isArray(body.attempts) ? body.attempts : [];
   } catch (error) {
     console.error("Unexpected error fetching attempts:", error);
     return [];
@@ -59,7 +60,7 @@ export async function getAttemptsByCase(caseId: string): Promise<AttemptSummary[
       return [];
     }
 
-    return (data ?? []).map(transformAttemptSummary);
+    return (data ?? []).map((row) => transformAttemptSummary(row));
   } catch (error) {
     console.error("Unexpected error fetching attempts for case:", error);
     return [];
@@ -118,7 +119,7 @@ export async function getAttemptsByUserId(userId: string): Promise<Attempt[]> {
     return [];
   }
 
-  return data.map(transformAttempt);
+  return data.map((row) => transformAttempt(row));
 }
 
 // Get followups for a given attempt

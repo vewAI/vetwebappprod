@@ -2,25 +2,29 @@
 
 import { useState, useEffect, type ReactNode } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import Image from "next/image";
 import Link from "next/link";
 import { useAuth } from "@/features/auth/services/authService";
 import { deleteAttempt } from "@/features/attempts/services/attemptService";
+import { leaveAttemptCollaboration } from "@/features/attempts/services/attemptCollaborationService";
 import { parseAttemptViewFrom, type AttemptViewFrom } from "@/features/attempts/attemptViewHref";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, type BreadcrumbItem } from "@/features/navigation/components/breadcrumb";
 import { DefaultTabs } from "@/features/navigation/components/tabs";
-import { Loader2, Trash2, ChevronRight, Info } from "lucide-react";
+import { Loader2, Trash2, ChevronRight, Info, LogOut } from "lucide-react";
+import appIcon from "@/app/icon.png";
 import { getSession } from "@/features/case-sessions/services/caseSessionService";
 import { deriveStatus, type CaseSession } from "@/features/case-sessions/models/caseSession";
 import { getStagesForCase } from "@/features/stages/services/stageService";
-import type { Attempt, AttemptFeedback } from "@/features/attempts/models/attempt";
+import type { Attempt, AttemptFeedback, AttemptViewerRole } from "@/features/attempts/models/attempt";
 import type { Message } from "@/features/chat/models/chat";
 import type { Stage } from "@/features/stages/types";
 import { Case } from "@/features/case-selection/models/case";
 import { mapDbCaseToCase } from "@/features/case-selection/services/caseService";
 import { AttemptConversationTab } from "@/features/attempts/components/attempt-conversation-tab";
 import { AttemptFeedbackTab } from "@/features/attempts/components/attempt-feedback-tab";
+import { AttemptCollaborationPanel } from "@/features/attempts/components/AttemptCollaborationPanel";
 import { CaseCard } from "@/features/case-selection/components/case-card";
 import { caseAttemptHref, caseHref } from "@/features/case-selection/caseViewHref";
 import { buildAuthHeaders, getAccessToken } from "@/lib/auth-headers";
@@ -132,6 +136,8 @@ export default function ViewAttemptPage() {
   const [studentProfile, setStudentProfile] = useState<SimpleProfile | null>(null);
   const [professorProfile, setProfessorProfile] = useState<SimpleProfile | null>(null);
   const [session, setSession] = useState<CaseSession | null>(null);
+  const [viewerRole, setViewerRole] = useState<AttemptViewerRole | null>(null);
+  const [isLeaving, setIsLeaving] = useState(false);
 
   const unreadFeedbackCount =
     feedback && feedback.length > 0 && attempt
@@ -158,6 +164,7 @@ export default function ViewAttemptPage() {
       setFeedback([]);
       setStudentProfile(null);
       setProfessorProfile(null);
+      setViewerRole(null);
 
       try {
         const token = await getAccessToken();
@@ -173,6 +180,7 @@ export default function ViewAttemptPage() {
           feedback?: AttemptFeedback[];
           case?: Parameters<typeof mapDbCaseToCase>[0] | null;
           studentProfile?: SimpleProfile | null;
+          viewerRole?: AttemptViewerRole;
           error?: string;
         };
 
@@ -184,6 +192,7 @@ export default function ViewAttemptPage() {
         if (cancelled) return;
 
         setAttempt(body.attempt);
+        setViewerRole(body.viewerRole ?? null);
         setCase(body.case ? mapDbCaseToCase(body.case) : null);
         setMessages(Array.isArray(body.messages) ? body.messages : []);
         setFeedback(Array.isArray(body.feedback) ? body.feedback : []);
@@ -238,10 +247,12 @@ export default function ViewAttemptPage() {
     };
   }, [attemptId, authLoading]);
 
-  // When user opens the Feedback tab, mark feedback as read for this student
+  // When owner opens the Feedback tab, mark feedback as read
   useEffect(() => {
     if (activeTab !== "feedback") return;
     if (!attempt) return;
+    if (viewerRole === "collaborator") return;
+    if (user?.id !== attempt.userId) return;
     if (!unreadFeedbackCount || unreadFeedbackCount === 0) return;
 
     // mark as read (best-effort)
@@ -260,7 +271,7 @@ export default function ViewAttemptPage() {
         console.error("Failed to mark feedback read:", err);
       }
     })();
-  }, [activeTab, attempt, unreadFeedbackCount]);
+  }, [activeTab, attempt, unreadFeedbackCount, viewerRole, user?.id]);
 
   // Format date
   const formatDate = (dateString?: string) => {
@@ -304,6 +315,20 @@ export default function ViewAttemptPage() {
     }
   };
 
+  const handleLeaveCollaboration = async () => {
+    if (!window.confirm("Stop collaborating on this attempt? It will be removed from your history.")) {
+      return;
+    }
+    setIsLeaving(true);
+    try {
+      await leaveAttemptCollaboration(attemptId);
+      router.push("/attempts");
+    } catch (e) {
+      setIsLeaving(false);
+      alert(e instanceof Error ? e.message : "Failed to leave collaboration.");
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="container mx-auto px-4 pb-8">
@@ -314,9 +339,12 @@ export default function ViewAttemptPage() {
             currentLabel: "Attempt",
           })}
         />
-        <div className="flex h-[70vh] items-center justify-center">
-          <Loader2 className="mr-2 h-8 w-8 animate-spin text-primary" />
-          <span>Loading attempt...</span>
+        <div className="flex h-[70vh] flex-col items-center justify-center gap-5">
+          <Image src={appIcon} alt="" width={48} height={48} className="h-12 w-12 object-contain" priority />
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            <span>Loading attempt…</span>
+          </div>
         </div>
       </div>
     );
@@ -338,9 +366,12 @@ export default function ViewAttemptPage() {
   }
 
   const sessionStatus = session ? deriveStatus(session) : null;
-  const canDeleteAttempt = isStaff;
+  const isOwner = viewerRole === "owner" || user?.id === attempt.userId;
+  const isCollaborator = viewerRole === "collaborator";
+  const canDeleteAttempt = isStaff && !isCollaborator;
   const sessionEndedInProgress = attempt.completionStatus === "in_progress" && sessionStatus === "completed";
-  const canContinueAttempt = attempt.completionStatus === "in_progress" && user?.id === attempt.userId && !sessionEndedInProgress;
+  const canContinueAttempt =
+    attempt.completionStatus === "in_progress" && isOwner && !isCollaborator && !sessionEndedInProgress;
   const studentEmail = studentProfile?.email?.trim() || null;
   const studentLabel = isStaff ? studentEmail || studentProfile?.fullName?.trim() || "—" : studentProfile?.fullName?.trim() || studentEmail || "—";
   const professorLabel = professorProfile?.fullName?.trim() || professorProfile?.email || session?.createdByName || "—";
@@ -365,6 +396,31 @@ export default function ViewAttemptPage() {
           Id: <span className="font-mono text-base">{attempt.id}</span>
         </p>
       </header>
+
+      {isCollaborator ? (
+        <div className="mb-6 flex flex-col gap-3 rounded-lg border border-brand-200 bg-brand-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-brand-800 dark:bg-brand-500/12">
+          <div className="flex items-start gap-2">
+            <Info className="mt-0.5 size-4 shrink-0 text-brand-700 dark:text-brand-400" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-brand-800 dark:text-brand-300">You’re viewing as a collaborator</p>
+              <p className="text-xs text-brand-700 dark:text-brand-400">
+                This attempt is shared with you read-only. You cannot continue or change it.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0 border-brand-300 bg-white text-brand-800 hover:bg-brand-100 dark:border-brand-700 dark:bg-transparent dark:text-brand-300"
+            onClick={() => void handleLeaveCollaboration()}
+            disabled={isLeaving}
+          >
+            {isLeaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}
+            Stop collaborating
+          </Button>
+        </div>
+      ) : null}
 
       {canContinueAttempt && (
         <Button
@@ -476,6 +532,27 @@ export default function ViewAttemptPage() {
 
         {attemptCase ? <CaseCard key={attemptCase.id} caseItem={attemptCase} href={caseHref(attemptCase.id, isStaff)} /> : <div />}
       </div>
+
+      {isOwner && !isCollaborator ? (
+        <div className="mb-8">
+          <AttemptCollaborationPanel
+            attemptId={attempt.id}
+            initialOpen={Boolean(attempt.collaborationOpen)}
+            initialCode={attempt.collaborationCode ?? null}
+            onStateChange={({ collaborationOpen, collaborationCode }) => {
+              setAttempt((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      collaborationOpen,
+                      collaborationCode,
+                    }
+                  : prev,
+              );
+            }}
+          />
+        </div>
+      ) : null}
 
       <div className="rounded-2xl border border-gray-200 bg-white px-5 py-5 sm:px-6 sm:py-6 dark:border-gray-800 dark:bg-white/[0.03]">
         <DefaultTabs

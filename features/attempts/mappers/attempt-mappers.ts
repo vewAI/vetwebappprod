@@ -18,6 +18,8 @@ type DbAttempt = {
   professor_feedback?: string | null;
   last_stage_index?: number;
   time_spent_seconds?: number;
+  collaboration_open?: boolean | null;
+  collaboration_code?: string | null;
 };
 
 type DbMessage = {
@@ -39,8 +41,11 @@ type DbFeedback = {
 };
 
 // Helper functions to transform database objects to our interfaces
-export function transformAttempt(data: DbAttempt): Attempt {
-  return {
+export function transformAttempt(
+  data: DbAttempt,
+  options: { includeCollaboration?: boolean } = {},
+): Attempt {
+  const base: Attempt = {
     id: data.id ?? "",
     userId: data.user_id ?? "",
     caseId: data.case_id ?? "",
@@ -60,6 +65,11 @@ export function transformAttempt(data: DbAttempt): Attempt {
     lastStageIndex: Number(data.last_stage_index ?? 0),
     timeSpentSeconds: Number(data.time_spent_seconds ?? 0),
   };
+  if (options.includeCollaboration) {
+    base.collaborationOpen = Boolean(data.collaboration_open);
+    base.collaborationCode = data.collaboration_code ?? null;
+  }
+  return base;
 }
 
 function firstJoin<T>(value: T | T[] | null | undefined): T | null {
@@ -67,10 +77,14 @@ function firstJoin<T>(value: T | T[] | null | undefined): T | null {
   return Array.isArray(value) ? (value[0] ?? null) : value;
 }
 
-export function transformAttemptSummary(data: any): AttemptSummary {
+export function transformAttemptSummary(
+  data: any,
+  options: { viewerRole?: "owner" | "collaborator" } = {},
+): AttemptSummary {
   const session = firstJoin(data.case_sessions);
   const yearGroup = firstJoin(session?.year_groups);
   const profile = firstJoin(data.profiles);
+  const cases = firstJoin(data.cases) ?? data.cases;
   const studentName =
     (typeof profile?.full_name === "string" && profile.full_name.trim()) || null;
   const studentEmail = (typeof profile?.email === "string" && profile.email.trim()) || null;
@@ -96,10 +110,12 @@ export function transformAttemptSummary(data: any): AttemptSummary {
     feedbackReadAt: (data as any).feedback_read_at ?? undefined,
     lastStageIndex: Number(data.last_stage_index ?? 0),
     timeSpentSeconds: Number(data.time_spent_seconds ?? 0),
-    caseTitle: data.cases?.title ?? "",
-    caseCategory: data.cases?.category ?? "",
-    caseDifficulty: data.cases?.difficulty ?? "",
-    caseImageUrl: data.cases?.image_url ?? null,
+    caseTitle: cases?.title ?? "",
+    caseCategory: cases?.category ?? "",
+    caseDifficulty: cases?.difficulty ?? "",
+    caseImageUrl: cases?.image_url ?? null,
+    viewerRole: options.viewerRole,
+    collaborationOpen: Boolean(data.collaboration_open),
   };
 }
 

@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/features/auth/services/authService";
 import { getUserAttempts } from "@/features/attempts/services/attemptService";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
@@ -15,6 +16,7 @@ import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 import type { AttemptSummary } from "@/features/attempts/models/attempt";
 import { defaultAcademicYearEnd, isAfterAcademicYearCutoff } from "@/features/year-groups/models/yearGroup";
 import { buildAuthHeaders, getAccessToken } from "@/lib/auth-headers";
+import { Unlock } from "lucide-react";
 
 type AttemptSortKey = "case" | "year" | "status" | "difficulty" | "date" | "time";
 
@@ -163,6 +165,11 @@ function AttemptsPageContent() {
       <header className="mb-8 text-center">
         <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">My Attempts</h1>
         <p className="mt-4 text-xl text-muted-foreground">View and manage your past case attempts</p>
+        <div className="mt-4 flex justify-center">
+          <Button asChild variant="outline">
+            <Link href="/attempts/join">Join shared attempt</Link>
+          </Button>
+        </div>
 
         <div className="mx-auto mt-6 grid w-full max-w-5xl grid-cols-1 gap-3 text-start sm:grid-cols-2 lg:grid-cols-4">
           <Select value={yearFilter} onChange={setYearFilter} options={yearOptions} />
@@ -238,15 +245,31 @@ function AttemptsPageContent() {
                               <Image src={imageSrc} alt="" width={40} height={40} className="h-10 w-10 object-cover" />
                             </div>
                             <div>
-                              <Link
-                                href={href}
-                                className="block text-theme-sm font-medium text-gray-800 after:absolute after:inset-0 after:z-10 dark:text-white/90"
-                              >
-                                {attempt.caseTitle}
-                              </Link>
+                              <div className="flex items-center gap-1.5">
+                                <Link
+                                  href={href}
+                                  className="block text-theme-sm font-medium text-gray-800 after:absolute after:inset-0 after:z-10 dark:text-white/90"
+                                >
+                                  {attempt.caseTitle}
+                                </Link>
+                                {attempt.collaborationOpen ? (
+                                  <span
+                                    className="relative z-20 inline-flex shrink-0 text-brand-600 dark:text-brand-400"
+                                    title="Open for collaboration"
+                                  >
+                                    <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span className="sr-only">Open for collaboration</span>
+                                  </span>
+                                ) : null}
+                              </div>
                               <span className="line-clamp-2 max-w-md text-theme-xs text-gray-500 dark:text-gray-400">
                                 {attempt.title}
                               </span>
+                              {attempt.viewerRole === "collaborator" ? (
+                                <span className="relative z-20 mt-1 inline-flex">
+                                  <Badge variant="secondary">Collaborator</Badge>
+                                </span>
+                              ) : null}
                             </div>
                           </div>
                         </TableCell>
