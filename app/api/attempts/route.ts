@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/app/api/_lib/auth";
-import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
+import { authorizeAttemptAccess, canMutateAttempt } from "@/app/api/_lib/authorization";
 
 // Delete an attempt by id (query param ?id=...)
 export async function DELETE(req: Request) {
@@ -20,14 +20,16 @@ export async function DELETE(req: Request) {
     }
 
     const adminClient = auth.adminSupabase ?? supabase;
-    const access = await authorizeAttemptAccess(adminClient, id, auth.user.id, auth.role);
+    const access = await authorizeAttemptAccess(adminClient, id, auth.user.id, auth.role, {
+      allowCollaboratorRead: false,
+    });
     if (access.error) {
       return NextResponse.json({ error: "Failed to verify permissions" }, { status: 500 });
     }
     if (access.notFound) {
       return NextResponse.json({ error: "Attempt not found" }, { status: 404 });
     }
-    if (!access.allowed) {
+    if (!canMutateAttempt(access)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

@@ -63,6 +63,6 @@ export async function GET(request: Request, context: RouteContext) {
     }
   }
 
-  const attempts: AttemptSummary[] = rows.map(transformAttemptSummary);
+  const attempts: AttemptSummary[] = rows.map((row) => transformAttemptSummary(row));
   return NextResponse.json({ attempts });
 }
