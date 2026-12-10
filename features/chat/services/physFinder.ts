@@ -194,7 +194,7 @@ const ALIAS_MAP: Record<string, string[]> = {
     "nares",
   ],
   auscultation: ["auscultation", "ausc", "stethoscope", "was quotation", "quotation"],
-  rectal_palpation: ["rectal palpation", "rectal exam", "rectal palp", "rectal", "rectal examination", "feces", "faeces", "manure"],
+  rectal_palpation: ["rectal palpation", "rectal exam", "rectal palp", "rectal", "rectal examination"],
   nasogastric_intubation: ["nasogastric intubation", "nasogastric tube", "ng tube", "nasogastric", "ngt"],
   abdominocentesis: ["abdominocentesis", "abdominal centesis", "abdo centesis", "abdo-centesis"],
   musculoskeletal: [
@@ -388,12 +388,14 @@ export function parseRequestedKeys(text: string): RequestedKeys {
   const asciiText = (text || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    // Exclude diagnostic airway sampling phrases so asking for "tracheal wash" /
-    // "tracheal aspirate" never triggers physical exam "tracheal_auscultation".
+    // Exclude diagnostic airway/lab sampling phrases so asking for lab tests never
+    // leaks physical examination findings (tracheal auscultation, lung sounds, musculoskeletal).
     .replace(
       /\btrachea(?:l)?\s+(?:wash(?:es)?|aspirat\w*|lavage|fluid|cytolog\w*|cultur\w*|swab\w*|endoscop\w*)\b/gi,
       " ",
-    );
+    )
+    .replace(/\blung\s+(?:wash|lavage|biops\w*|worms?)\b|\blungworms?\b/gi, " ")
+    .replace(/\bmuscle\s+enzymes?\b|\bjoint\s+fluid\b/gi, " ");
   const normText = asciiText.toLowerCase().replace(/[^a-z0-9 ]+/g, " ");
   const tokens = splitTokens(asciiText);
   const canonical: string[] = [];
@@ -442,7 +444,11 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("sinus_percussion")) canonical.push("sinus_percussion");
   }
 
-  if (/\b(?:nasal\s+(?:discharge|airflow|secretions?)|nostrils?|nares)\b/i.test(normText)) {
+  const hasNostrilFlarePhrase = /\bnostril\s+flar\w*\b/i.test(normText);
+  if (
+    /\b(?:nasal\s+(?:discharge|airflow|secretions?)|nares)\b/i.test(normText) ||
+    (/\bnostrils?\b/i.test(normText) && !hasNostrilFlarePhrase)
+  ) {
     if (!canonical.includes("nasal_discharge")) canonical.push("nasal_discharge");
   }
 
@@ -466,6 +472,7 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("thoracic_percussion")) canonical.push("thoracic_percussion");
   }
 
+  const hasAbdominalEffortPhrase = /\babdominal\s+effort\b/i.test(normText);
   if (/\b(?:respiratory|breathing|abdominal)\s+effort\b|\bheave\s+line\b|\bnostril\s+flar\w*\b|\bdyspno?ea\b|\bbreathing\s+pattern\b/i.test(normText)) {
     if (!canonical.includes("respiratory_effort")) canonical.push("respiratory_effort");
   }
@@ -483,6 +490,7 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("jugular_refill")) canonical.push("jugular_refill");
   }
 
+  const hasHoofTestersPhrase = /\bhoof\s+testers?\b/i.test(normText);
   if (/\b(?:gait|lameness|locomotion|hoof\s+testers?)\b/i.test(normText)) {
     if (!canonical.includes("gait")) canonical.push("gait");
   }
@@ -540,6 +548,9 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (/\bskin\s+(?:tent|turgor)\b/i.test(normText) && !canonical.includes("hydration")) canonical.push("hydration");
   }
 
+  const hasSkinTentPhrase = /\bskin\s+(?:tent|turgor)\b/i.test(normText);
+  const hasSubmandibularPulsePhrase = /\bsubmandibular\s+pulses?\b/i.test(normText);
+
   // Multi-word phrase matching directly on text
   const hasDigitalPulsePhrase = /\b(?:digital|palmar|plantar|hoof|foot)\s+pulses?\b|\bbounding\s+(?:digital\s+)?pulses?\b/i.test(normText);
   if (hasDigitalPulsePhrase) {
@@ -592,6 +603,55 @@ export function parseRequestedKeys(text: string): RequestedKeys {
         plain === "rectal" &&
         hasRectalTempPhrase &&
         !/\brectal\s+(?:palp\w*|exam\w*)\b/i.test(normText)
+      ) {
+        continue;
+      }
+      // Asking for "skin tent" / "skin turgor" checks hydration, not dermatologic skin/coat exam.
+      if (
+        c === "skin" &&
+        plain === "skin" &&
+        hasSkinTentPhrase &&
+        !/\b(?:coat|hair|integument|dermatolog\w*|lesions?|alopecia|pruritus|skin\s+(?:exam|check|condition))\b/i.test(
+          normText,
+        )
+      ) {
+        continue;
+      }
+      // Asking for "submandibular pulse" checks peripheral pulse, not submandibular lymph nodes.
+      if (
+        c === "lymph_nodes" &&
+        plain === "submandibular" &&
+        hasSubmandibularPulsePhrase &&
+        !/\b(?:lymph|nodes?)\b/i.test(normText)
+      ) {
+        continue;
+      }
+      // Asking for "nostril flare" checks respiratory effort, not nasal discharge.
+      if (
+        c === "nasal_discharge" &&
+        (plain === "nostril" || plain === "nostrils") &&
+        hasNostrilFlarePhrase &&
+        !/\b(?:nasal\s+(?:discharge|airflow|secretions?)|nares)\b/i.test(normText)
+      ) {
+        continue;
+      }
+      // Asking for "hoof testers" checks gait/lameness, not digital pulses.
+      if (
+        c === "digital_pulse" &&
+        (plain === "hoof" || plain === "hooves") &&
+        hasHoofTestersPhrase &&
+        !hasDigitalPulsePhrase
+      ) {
+        continue;
+      }
+      // Asking for "abdominal effort" checks respiratory effort, not abdominal/GI exam.
+      if (
+        c === "abdomen" &&
+        plain === "abdominal" &&
+        hasAbdominalEffortPhrase &&
+        !/\b(?:abdomen|gut|bowel|borborygmi|abdominal\s+(?:sounds?|auscultat\w*|exam\w*|palpat\w*|distension))\b/i.test(
+          normText,
+        )
       ) {
         continue;
       }

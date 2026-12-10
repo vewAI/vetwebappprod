@@ -39,7 +39,107 @@ const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi;
 const DOMAIN_ONLY_RE = /\b[a-z0-9-]+\.(?:org\.uk|gov\.uk|ac\.uk|co\.uk|com|org|edu|net)\/\S+/i;
 
 const RESOURCE_LABEL_RE =
-  /^(?:references?|further\s+reading|recommended\s+reading|reading\s+list|resources?|online\s+resources?|useful\s+links?|external\s+links?|web\s+links?|links?|bibliography|citations?|sources?|websites?|see\s+also|adapted\s+from|moredun(?:\s+foundation|\s+research)?|scops|cowel|beva\s+guidelines?|aaep\s+guidelines?)\b/i;
+  /^(?:references?|further\s+reading|recommended\s+reading|reading\s+list|resources?|online\s+resources?|useful\s+links?|external\s+links?|web\s+links?|links?|bibliography|citations?|sources?|websites?|see\s+also|adapted\s+from|moredun(?:\s+foundation|\s+research)?|canter|scops|cows|cowel|beva\s+guidelines?|aaep\s+guidelines?|esccap|image\s+(?:provenance|notes?|validation|credits?)|specimen\s+(?:provenance|notes?)|teaching\s+notes?|educator\s+notes?|source\s+(?:notes?|audit|verification)|evidence\s+(?:base|table)|case\s+(?:design|metadata|provenance))\b/i;
+
+const EDITORIAL_GUIDANCE_LABEL_RE =
+  /(?:^|\b)(?:(?:canter|counter|moredun|scops|cows|beva|aaep|esccap)\b[^:]{0,40}\b(?:guidance|guideline\w*|advice|resource\w*|factsheet\w*|protocol\w*|recommendation\w*)|(?:canter|counter|clinical|parasite|worming|anthelmintic|diagnostic)?\s*guidance\s+on\b|image\s+(?:provenance|validation|notes?|credits?)|specimen\s+(?:provenance|notes?)|source\s+(?:audit|verification|notes?)|teaching\s+notes?|educator\s+notes?|facilitator\s+notes?|case\s+(?:design|metadata|provenance))\b/i;
+
+const NON_CLINICAL_COMMENTARY_VALUE_RE =
+  /\b(?:supports?\s+test\s+interpretation|not\s+a\s+fabricated\s+patient\s+result|fabricated\s+patient\s+result|limitations?\s+for\s+estimating\s+(?:worm\s+|parasite\s+)?burden|attributing\s+disease|teaching\s+case|yearling\s+case|illustrated\s+specimen|male\s+worm,\s+so\s+it\s+does\s+not|does\s+not\s+validate|validate\s+the\s+purpose|larval\s+images?|image\s+provenance|purpose\s+of\s+(?:the\s+)?(?:larval\s+)?images?|claim\s+that\s+only|pedagogical|learning\s+objectives?|marking\s+scheme|assessment\s+rubric|grading\s+rubric|used\s+for\s+teaching|adapted\s+from\s+(?:the\s+)?literature|intended\s+to\s+teach|students?\s+should\s+(?:discuss|recognise|recognize|understand|note))\b/i;
+
+const NON_CLINICAL_SECTION_HEADING_RE =
+  /^(?:#+\s*|\*\*\s*)?(?:\d+(?:\.\d+)*\.?\s+)?(?:references?(?:\s*(?:&|and)\s*(?:resources?|links?|reading|sources?))?|reference\s+list|further\s+reading|recommended\s+reading|reading\s+list|bibliography|citations?|sources?(?:\s*(?:&|and)\s*(?:provenance|evidence|validation|notes?))?|source\s+(?:verification|audit|notes?|list|table)|evidence\s+(?:base|table|summary|sources?)|online\s+resources?|resources?(?:\s*(?:&|and)\s*links?)?|useful\s+links?|external\s+links?|web\s+links?|clinical\s+guidance|guidance(?:\s+notes?)?|guidelines?(?:\s*(?:&|and)\s*references?)?|teaching\s+notes?|educator\s+notes?|facilitator\s+notes?|tutor\s+notes?|author(?:ing)?\s+notes?|editorial\s+notes?|design\s+notes?|case\s+(?:design|metadata|provenance|notes?|authoring)|learning\s+objectives?|discussion\s+questions|marking\s+scheme|assessment\s+rubric|grading\s+rubric|image\s+(?:provenance|notes?|validation|audit|credits?)|media\s+(?:provenance|notes?|credits?)|specimen\s+(?:provenance|notes?)|provenance(?:\s*(?:&|and)\s*(?:sources?|validation|notes?))?|acknowledgements?|acknowledgments?|appendi(?:x|ces)|disclaimer|copyright)\b/i;
+
+const EXPLICIT_CLINICAL_RESUMPTION_HEADING_RE =
+  /^(?:#+\s*|\*\*\s*)?(?:(?:4|5)\s+(?:physical\s+exam(?:ination)?|diagnostics?(?:\s+and\s+results?)?)|(?:stage|part)\s+\d+\s*[:.\-–—]\s*(?:history|clinical|physical|exam|initial\s+investigations?|investigations?|diagnostics?|lab|ha?ematology|biochemistry|fwec|baermann|tracheal\s+wash|bal|bronchoalveolar|imaging|endoscopy|cytology))/i;
+
+const EDITORIAL_TABLE_HEADER_RE =
+  /\b(?:source|citation|reference|provenance|what\s+it\s+supports|why\s+included|validation|guidance|url|link|teaching\s+point|image\s+(?:credit|note|source|validation)|specimen\s+note)\b/i;
+
+/**
+ * Strips non-clinical metadata, bibliography, clinical guidance, teaching notes,
+ * and image/specimen provenance sections (as well as editorial citation tables)
+ * from raw case documents BEFORE deterministic or semantic finding extraction.
+ */
+export function stripNonClinicalMetadataSections(raw: string): string {
+  if (!raw || typeof raw !== "string") return "";
+  const lines = raw.split(/\r?\n/);
+  const kept: string[] = [];
+  let skippingSection = false;
+  let skippingEditorialTable = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const plain = trimmed.replace(/\*\*/g, "").trim();
+
+    if (!plain) {
+      skippingEditorialTable = false;
+      if (!skippingSection) kept.push(line);
+      continue;
+    }
+
+    const looksLikeHeading =
+      plain.length <= 120 &&
+      (/^#+\s*/.test(trimmed) ||
+        /^\*\*[^*]+\*\*$/.test(trimmed) ||
+        /^(?:\d+(?:\.\d+)*\.?\s+|stage\s+\d+\s*[:.\-–—]|part\s+\d+\s*[:.\-–—])/i.test(plain) ||
+        !plain.includes(":") ||
+        /:\s*$/.test(plain));
+
+    if (looksLikeHeading) {
+      if (EXPLICIT_CLINICAL_RESUMPTION_HEADING_RE.test(plain) && !NON_CLINICAL_SECTION_HEADING_RE.test(plain)) {
+        skippingSection = false;
+        skippingEditorialTable = false;
+        kept.push(line);
+        continue;
+      }
+      if (NON_CLINICAL_SECTION_HEADING_RE.test(plain)) {
+        skippingSection = true;
+        skippingEditorialTable = false;
+        continue;
+      }
+    }
+
+    if (skippingSection) continue;
+
+    // Skip markdown pipe-tables whose header row indicates a bibliography/provenance/guidance table
+    if (plain.includes("|")) {
+      const cells = plain.split("|").map((c) => c.trim()).filter(Boolean);
+      const isDivider = /^[-:\s|]+$/.test(plain);
+      if (
+        !isDivider &&
+        cells.length >= 2 &&
+        cells.some((c) => EDITORIAL_TABLE_HEADER_RE.test(c)) &&
+        !cells.some((c) => /^(?:value|measured|patient\s+value|units?|reference\s+range|ref\.?\s*range)$/i.test(c))
+      ) {
+        skippingEditorialTable = true;
+        continue;
+      }
+      if (skippingEditorialTable) continue;
+    } else {
+      skippingEditorialTable = false;
+    }
+
+    kept.push(line);
+  }
+
+  return kept.join("\n").trim();
+}
+
+/**
+ * Returns true when an extracted label/value pair is actually educator commentary,
+ * clinical guidance (e.g. CANTER/Moredun guidance on faecal egg count limitations),
+ * or image/specimen provenance metadata rather than a patient's measured result.
+ */
+export function isNonClinicalCommentaryOrMetadata(label: string, value: string): boolean {
+  const lbl = String(label || "").trim();
+  const val = String(value || "").trim();
+  const combined = `${lbl} ${val}`.trim();
+  if (!combined) return false;
+  if (EDITORIAL_GUIDANCE_LABEL_RE.test(lbl)) return true;
+  if (NON_CLINICAL_COMMENTARY_VALUE_RE.test(combined)) return true;
+  return false;
+}
 
 const CLINICAL_RESULT_HINT_RE =
   /\b(?:\d+(?:\.\d+)?\s*(?:epg|eggs?\s*(?:per|\/)\s*g|larva\w*|g\/l|mg\/l|mmol\/l|u\/l|iu\/l|bpm|breaths|%|×\s*10|x\s*10)|negative|positive|none\s+(?:seen|detected|observed|found)|no\s+(?:eggs?|ova|larva\w*|parasites?|strongyle\w*)|undetected|not\s+detected|strongyle\w*|parascaris|cyathostomin\w*|dictyocaulus|anoplocephala|within\s+normal\s+limits|wnl)\b/i;
@@ -97,6 +197,9 @@ export function isResourceOrUrlEntry(label: string, value: string): boolean {
     return true;
   }
   if (RESOURCE_LABEL_RE.test(lbl)) {
+    return true;
+  }
+  if (isNonClinicalCommentaryOrMetadata(lbl, val)) {
     return true;
   }
   if (/\bmoredun\b/i.test(combined) && !CLINICAL_RESULT_HINT_RE.test(val)) {

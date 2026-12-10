@@ -103,7 +103,7 @@ export function hasReceivedStageResultsFromNurse(params: {
 }
 
 const NEGATED_OR_DEFERRED_CLAUSE_RE =
-  /\b(?:don'?t|do\s+not|wouldn'?t|would\s+not|shouldn'?t|should\s+not|won'?t|will\s+not|not\s+(?:yet|now|doing|run(?:ning)?|order(?:ing)?|perform(?:ing)?|need(?:ed)?)|no\s+need\s+(?:for|to)|hold\s+off(?:\s+on)?|skip|avoid|defer|delay|postpone|wait\s+(?:on|before|until)|later\s+(?:we\s+(?:could|might|can)|on)|rather\s+than|instead\s+of|without\s+(?:doing|running|needing)|before\s+(?:we\s+)?(?:jump(?:ing)?\s+to|do(?:ing)?|run(?:ning)?|consider(?:ing)?|perform(?:ing)?)|rule\s+out\s+with)\b/i;
+  /^(?:not\s+(?!only\b))|\b(?:don'?t|do\s+not|wouldn'?t|would\s+not|shouldn'?t|should\s+not|won'?t|will\s+not|not\s+(?:yet|now|at\s+this\s+stage|right\s+now|just\s+yet|doing|run(?:ning)?|order(?:ing)?|perform(?:ing)?|need(?:ed)?)|no\s+need\s+(?:for|to)|hold\s+off(?:\s+on)?|skip|avoid|defer|delay|postpone|wait\s+(?:on|before|until)|later\s+(?:we\s+(?:could|might|can)|on)|rather\s+than|instead\s+of|without\s+(?:doing|running|needing)|before\s+(?:we\s+)?(?:jump(?:ing)?\s+to|do(?:ing)?|run(?:ning)?|consider(?:ing)?|perform(?:ing)?)|rule\s+out\s+with|if\s+(?:needed|indicated|inconclusive|necessary|required|those\s+(?:are|come\s+back)|that\s+(?:is|comes\s+back))|down\s+the\s+line|second[\s-]line|in\s+the\s+next\s+stage|at\s+a\s+later\s+stage|for\s+later|save\s+(?:that|those|it|them)\s+for\s+later|reserve\s+(?:that|those|it|them)\s+for|subsequently|eventually)\b|\b(?:might|may|could)\s+(?:also\s+)?(?:consider|think\s+about|do|run|perform|order)\b[^.,;!?]*\b(?:later|next|after(?:wards?)?|depending\s+on|if\s+)\b/i;
 
 const DEFINITIONAL_QUESTION_RE =
   /^(?:why\s+(?:would|do|does|is|are)|how\s+(?:does|do|is|are)|what\s+(?:is|are)\s+(?:a|an)\s+|explain\s+(?:what|how)|tell\s+me\s+about\s+the\s+(?:mechanism|life\s+cycle|pathophysiology|immunology))\b/i;
@@ -111,12 +111,12 @@ const DEFINITIONAL_QUESTION_RE =
 const SHORT_AGREEMENT_RE =
   /^(?:(?:yes|yeah|yep|yup|ok|okay|sure|great|perfect|good|good\s+idea|sounds\s+good|agreed|let'?s\s+do\s+(?:that|those|it|them)|will\s+do|i'?ll\s+(?:ask|check|go\s+ask|request)(?:\s+(?:the\s+nurse|her|him|sarah))?(?:\s+(?:for\s+)?(?:that|those|them|it))?|thanks?|thank\s+you|right|fine|alright|please)[\s.,!?]*)+$/i;
 
-function stripNegatedClauses(rawText: string): string {
+export function stripNegatedClauses(rawText: string): string {
   // Split into clauses on sentence punctuation and contrast/deferral conjunctions
   const clauses = rawText
     .replace(/\b(rather\s+than|instead\s+of|as\s+opposed\s+to)\b[^.,;!?]*/gi, " ")
     .replace(/\bbefore\s+(?:we\s+)?(?:jump(?:ing)?\s+to|do(?:ing)?|run(?:ning)?|perform(?:ing)?|order(?:ing)?)\b[^.,;!?]*/gi, " ")
-    .split(/(?:[.!?;]+|\s*,\s*(?=(?:but|however|not|don'?t|though|although|skip|hold\s+off|wait|except)\b)|\s+\bbut\b\s+)/i)
+    .split(/(?:[.!?;]+|\s*,\s*(?=(?:but|however|not|don'?t|(?:we|i)\s+(?:don'?t|do\s+not|won'?t|will\s+not|shouldn'?t|should\s+not|wouldn'?t|would\s+not|might|may|could)|no\s+need|though|although|skip|hold\s+off|wait|except|maybe|perhaps|or\s+(?:later|maybe))\b)|\s+\bbut\b\s+)/i)
     .map((c) => c.trim())
     .filter(Boolean);
 

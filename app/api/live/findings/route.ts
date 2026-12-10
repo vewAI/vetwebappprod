@@ -1,11 +1,13 @@
 export function extractFindingsFromDetails(details: string): { physical: string; diagnostic: string } {
   if (!details || typeof details !== "string") return { physical: "", diagnostic: "" };
+  const cleanedDetails = stripNonClinicalMetadataSections(details);
+  if (!cleanedDetails) return { physical: "", diagnostic: "" };
 
   let physical = "";
   let diagnostic = "";
 
   // 1. Section 4: Physical examination
-  const p4 = details.match(/4\s+Physical examination[\s\S]*?(?=5\s+Diagnostics|$)/i);
+  const p4 = cleanedDetails.match(/4\s+Physical examination[\s\S]*?(?=5\s+Diagnostics|$)/i);
   if (p4) {
     const lines = p4[0].split("\n").map((l) => l.trim()).filter(Boolean);
     const entries: string[] = [];
@@ -67,7 +69,7 @@ export function extractFindingsFromDetails(details: string): { physical: string;
   }
 
   // 2. Section 5: Diagnostics and results
-  const p5 = details.match(/5\s+Diagnostics and results[\s\S]*?(?=6\s+Diagnosis|$)/i);
+  const p5 = cleanedDetails.match(/5\s+Diagnostics and results[\s\S]*?(?=6\s+Diagnosis|$)/i);
   if (p5) {
     const lines = p5[0].split("\n").map((l) => l.trim()).filter(Boolean);
     const entries: string[] = [];
@@ -108,7 +110,7 @@ export function extractFindingsFromDetails(details: string): { physical: string;
   //    Always merge specialised diagnostic blocks (FWEC, Baermann, etc.) from the
   //    flexible parser even when Section 5 produced some entries so standalone
   //    headings outside Section 5 are never missed.
-  const flex = extractFlexibleFindingsFromDetails(details);
+  const flex = extractFlexibleFindingsFromDetails(cleanedDetails);
   if (!physical && flex.physical) physical = flex.physical;
   if (!diagnostic && flex.diagnostic) {
     diagnostic = flex.diagnostic;
@@ -171,9 +173,15 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       line,
     );
   const isOtherHeading = (line: string) =>
-    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:host[–-]parasite\s+immunology|immunology|final\s+diagnosis|diagnosis\s+and\s+treatment|treatment\s+plan|management\s+plan|case\s+summary|follow[–-]?up|learning\s+objectives?|references?(?:\s*(?:&|and)\s*resources?)?|further\s+reading|recommended\s+reading|reading\s+list|useful\s+links?|external\s+links?|online\s+resources?|resources?|bibliography|tutor\s+(?:notes|questions|discussion)|teaching\s+notes|discussion\s+questions|prognosis)\b/i.test(
+    /^(?:#+\s*|\*\*|stage\s+\d+[:.\-–—\s]+|part\s+\d+[:.\-–—\s]+)?(?:host[–-]parasite\s+immunology|immunology|final\s+diagnosis|diagnosis\s+and\s+treatment|treatment\s+plan|management\s+plan|case\s+summary|follow[–-]?up|learning\s+objectives?|references?(?:\s*(?:&|and)\s*(?:resources?|links?|sources?))?|further\s+reading|recommended\s+reading|reading\s+list|useful\s+links?|external\s+links?|online\s+resources?|resources?|bibliography|sources?(?:\s*(?:&|and)\s*(?:provenance|evidence|notes?))?|evidence\s+(?:base|table)|clinical\s+guidance|guidance(?:\s+notes?)?|guidelines?|tutor\s+(?:notes|questions|discussion)|teaching\s+notes|educator\s+notes|facilitator\s+notes|case\s+(?:design|metadata|provenance)|image\s+(?:provenance|notes?|validation|credits?)|specimen\s+(?:provenance|notes?)|provenance|discussion\s+questions|prognosis|appendix|acknowledgements?)\b/i.test(
       line,
     );
+
+  const isTerminalMetadataHeading = (line: string) =>
+    /^(?:#+\s*|\*\*)?(?:\d+(?:\.\d+)*\.?\s+)?(?:references?(?:\s*(?:&|and)\s*(?:resources?|links?|sources?))?|further\s+reading|recommended\s+reading|reading\s+list|bibliography|sources?(?:\s*(?:&|and)\s*(?:provenance|evidence|notes?))?|evidence\s+(?:base|table)|clinical\s+guidance|guidance(?:\s+notes?)?|guidelines?|teaching\s+notes|educator\s+notes|facilitator\s+notes|case\s+(?:design|metadata|provenance)|image\s+(?:provenance|notes?|validation|credits?)|specimen\s+(?:provenance|notes?)|provenance|appendix|acknowledgements?)\b/i.test(
+      line,
+    );
+  let inTerminalMetadataSection = false;
 
   const explicitPhysLabelRe =
     /^(?:[-*•]\s*)?(?:\*\*)?(?:rectal\s+temp(?:erature)?|temp(?:erature)?|heart\s+rate|hr|pulse(?:s)?|peripheral\s+pulse(?:s)?|digital\s+pulse(?:s)?|respiratory\s+rate|resp(?:iration)?\s+rate|rr|mucous\s+membranes?|mm|capillary\s+refill(?:\s+time)?|crt|hydration|demeanou?r|mentation|body\s+condition(?:\s+score)?|bcs|body\s+weight|weight|respiratory(?:\s+(?:exam(?:ination)?|auscultat\w*|system|tract|sounds?))?|thoracic\s+(?:auscultat\w*|percuss\w*)|lung\s+(?:auscultat\w*|sounds?)|cardiac\s+auscultat\w*|cardiovascular|tracheal\s+(?:auscultat\w*|sounds?|pinch|reflex|palpat\w*)|trachea|cough\s+reflex|rebreathing(?:\s+(?:bag|exam(?:ination)?|test))?|sinus(?:es)?(?:\s+percuss\w*)?|(?:frontal|maxillary|paranasal)\s+sinus(?:es)?|facial\s+percuss\w*|nasal\s+(?:discharge|airflow)|nostrils?|lymph\s+nodes?|submandibular\s+lymph\s+nodes?|gut\s+sounds?|borborygmi|gastrointestinal|abdomen|abdominal|musculoskeletal|muscle\s+(?:palpation|tone)|epaxial|gluteal|oral|eyes?|ophthalmic|skin|coat|integument|neurolog\w*)(?:\*\*)?\s*:\s*(.+)$/i;
@@ -197,16 +205,20 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
         currentDiagHeading = "";
         currentDiagHeadingHadStructuredItem = false;
         section = "none";
+        if (isTerminalMetadataHeading(clean)) {
+          inTerminalMetadataSection = true;
+        }
         continue;
       }
       if (isPhysHeading(clean)) {
+        inTerminalMetadataSection = false;
         flushDiagProse();
         currentDiagHeading = "";
         currentDiagHeadingHadStructuredItem = false;
         section = "physical";
         continue;
       }
-      if (isDiagHeading(clean)) {
+      if (isDiagHeading(clean) && !inTerminalMetadataSection && !isNonClinicalCommentaryOrMetadata(clean, "")) {
         flushDiagProse();
         section = "diagnostic";
         const headingLabel = clean
@@ -222,6 +234,8 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
         continue;
       }
     }
+
+    if (inTerminalMetadataSection) continue;
 
     // Even outside an explicit heading, recognize clearly labelled vital/exam lines
     if (explicitPhysLabelRe.test(clean) && !clean.includes("?")) {
@@ -245,7 +259,13 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       // Always strip inline external URLs, bare domains (e.g. moredun.org.uk/...), and
       // trailing citation parentheticals so real FWEC values are preserved cleanly.
       const cleanedDiagLine = stripUrlsAndCitations(clean);
-      if (!cleanedDiagLine || isResourceOrUrlEntry("", cleanedDiagLine)) continue;
+      if (
+        !cleanedDiagLine ||
+        isResourceOrUrlEntry("", cleanedDiagLine) ||
+        isNonClinicalCommentaryOrMetadata("", cleanedDiagLine)
+      ) {
+        continue;
+      }
       if (
         cleanedDiagLine.includes("|") ||
         (/^[-*•]?\s*[^:]{2,90}:\s*\S/.test(cleanedDiagLine) &&
@@ -306,7 +326,9 @@ import {
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 import { matchFindingsSemantically } from "@/features/live/services/liveFindingsMatcher";
 import {
+  detectLabCompartment,
   findMatchingReferenceEntry,
+  NON_BLOOD_FLUID_COMPARTMENTS,
   parseAuthorLabDirectives,
   reconcileWbcWithDifferential,
   resolveUnrecordedWithNormalSimulation,
@@ -319,12 +341,15 @@ import {
   classifyFindingPanel,
   evaluateAbnormalFlag,
   isBareClinicalHeading,
+  isNonClinicalCommentaryOrMetadata,
   isResourceOrUrlEntry,
   normalizeResultRowLabelAndValue,
   splitInlineReferenceRange,
+  stripNonClinicalMetadataSections,
   stripUrlsAndCitations,
   type AbnormalFlag,
 } from "@/features/live/utils/resultPanelGrouping";
+import { stripNegatedClauses } from "@/features/live/utils/nurseHandover";
 import {
   getNurseForSpecies,
   resolveCaseSpeciesKey,
@@ -353,6 +378,8 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "complete blood count",
     "haematology",
     "hematology",
+    "haemat",
+    "hemat",
     "haemogram",
     "hemogram",
     "blood count",
@@ -388,7 +415,7 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
   urinalysis: ["urinalysis", "urine", "urine test", "urine analysis"],
   usg: ["usg", "urine specific gravity", "specific gravity"],
   xray: ["x-ray", "xray", "radiograph", "radiographs", "radiography", "x rays"],
-  ultrasound: ["ultrasound", "usg", "echography", "echo", "sonogram"],
+  ultrasound: ["ultrasound", "echography", "echo", "sonogram"],
   ecg: ["ecg", "ekg", "electrocardiogram", "ecg tracing", "ecg report"],
   calcium: ["calcium", "ca"],
   electrolytes: ["electrolytes", "lytes", "sodium", "potassium", "chloride"],
@@ -505,8 +532,9 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "tracheoscopy",
     "rhinoscopy",
     "laryngoscopy",
-    "guttural pouch",
     "guttural pouch endoscopy",
+    "guttural pouch scope",
+    "guttural pouch lavage",
     "upper airway endoscopy",
   ],
   tracheal_wash: [
@@ -600,6 +628,44 @@ export const PANEL_ANALYTES: Record<string, Set<string>> = {
   ]),
 };
 
+const BLOOD_PANEL_KEYS = new Set([
+  "cbc",
+  "chem",
+  "electrolytes",
+  "coagulation",
+  "blood_gas",
+  "pcv_tpp",
+  "liver_enzymes",
+]);
+
+const BLOOD_DIAG_KEYS = new Set([
+  "cbc",
+  "chem",
+  "pcv_tpp",
+  "electrolytes",
+  "blood_gas",
+  "coagulation",
+  "glucose",
+  "ck",
+  "ast",
+  "lactate",
+  "calcium",
+  "creatinine",
+  "urea",
+  "total_protein",
+  "albumin",
+  "globulin",
+  "fibrinogen",
+  "platelets",
+  "troponin",
+  "liver_enzymes",
+  "bilirubin",
+  "bile_acids",
+  "sdma",
+  "saa",
+  "bhb",
+]);
+
 export function doesEntryBelongToPanel(
   entryLabel: string,
   panelKey: string,
@@ -608,6 +674,16 @@ export function doesEntryBelongToPanel(
 ): boolean {
   const normLabel = normalizeForMatch(entryLabel);
   const normCat = normalizeForMatch(category);
+  const entryComp = detectLabCompartment(entryLabel, category);
+
+  // Strict blood vs non-blood fluid/parasitology/imaging isolation:
+  // e.g. asking for "Haematology" (cbc) or "Biochemistry" (chem) MUST NEVER match
+  // Tracheal Wash / BALF / Peritoneal / Pleural / CSF / Synovial / Urinalysis rows
+  // even when they share cell/analyte names ("Neutrophils", "Lymphocytes", "Eosinophils",
+  // "Protein", "Glucose", "WBC", "RBC").
+  if (BLOOD_PANEL_KEYS.has(panelKey) && NON_BLOOD_FLUID_COMPARTMENTS.has(entryComp)) {
+    return false;
+  }
 
   if (customBundles && Object.keys(customBundles).length > 0) {
     const customSets = getPanelAnalytesFromBundles(customBundles);
@@ -719,7 +795,7 @@ export function doesEntryBelongToPanel(
     );
   }
   if (panelKey === "ultrasound") {
-    if (normCat.includes("ultrasound") || normCat.includes("usg") || normCat.includes("echo") || normLabel.includes("ultrasound")) return true;
+    if (normCat.includes("ultrasound") || normCat.includes("echo") || normLabel.includes("ultrasound")) return true;
   }
   if (panelKey === "xray") {
     if (normCat.includes("radiograph") || normCat.includes("xray") || normCat.includes("x ray") || normLabel.includes("radiograph") || normLabel.includes("xray")) return true;
@@ -788,9 +864,24 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function maskNonDiagnosticCollidingPhrases(rawText: string): string {
+  return String(rawText || "")
+    // Physical exam phrases that otherwise collide with diagnostic test keywords
+    .replace(/\b(?:submandibular|mandibular|prescapular|retropharyngeal|popliteal)?\s*lymph\s+nodes?\b/gi, " ")
+    .replace(/\bguttural\s+pouch\s+palpat\w*\b/gi, " ")
+    .replace(/\burine\s+output\b/gi, " ")
+    .replace(/\btrachea(?:l)?\s+(?:auscultat\w*|pinch|reflex|palpat\w*|sounds?)\b/gi, " ")
+    // Fluid cytology cell names scoped to a fluid test (e.g. "tracheal wash neutrophils" -> "tracheal wash")
+    .replace(
+      /\b(tracheal\s+wash|trach\s+wash|tracheal\s+aspirate|bronchoalveolar\s+lavage|balf|bal|peritoneal\s+fluid|pleural\s+fluid|synovial\s+fluid|csf)\s+(?:cytology\s+)?(?:neutrophils?|lymphocytes?|monocytes?|eosinophils?|basophils?|macrophages?|protein|glucose|wbc|rbc)\b/gi,
+      "$1",
+    );
+}
+
 export function findMatchingSynonymKeys(text: string, groups: Record<string, string[]>): Set<string> {
   const matched = new Set<string>();
-  const lower = normalizeForMatch(text);
+  const preparedText = groups === DIAG_SYNONYMS ? maskNonDiagnosticCollidingPhrases(text) : text;
+  const lower = normalizeForMatch(preparedText);
   if (!lower) return matched;
   const textWords = lower.split(" ").filter(Boolean);
 
@@ -812,14 +903,15 @@ export function findMatchingSynonymKeys(text: string, groups: Record<string, str
       }
 
       // Longer single-word aliases (>= 5 chars): exact whole-word match, plural/inflection
-      // starting with the full alias (e.g. "radiographs" -> "radiograph"), or a >=5-char
-      // user stem prefix of the alias (e.g. "hemat" -> "hematology", "biochem" -> "biochemistry").
+      // starting with the full alias (e.g. "radiographs" -> "radiograph"), or a >=6-char
+      // user stem prefix of the alias (never letting 5-char words like "lymph" -> "lymphocytes"
+      // or "plate" -> "platelets" trigger CBC!).
       if (new RegExp(`(?:^| )${escapeRegExp(ns)}(?:s|es)?(?:$| )`).test(lower)) {
         return true;
       }
       return textWords.some(
         (tw) =>
-          (tw.length >= 5 && ns.startsWith(tw)) ||
+          (tw.length >= 6 && ns.startsWith(tw)) ||
           (ns.length >= 6 && tw.startsWith(ns)),
       );
     });
@@ -865,13 +957,22 @@ export function isAvailabilityInquiry(text: string): boolean {
   return hasQuestionWord && hasDiagWord && hasAvailabilityWord && !hasActionVerb;
 }
 
-// Requests to see all results ("show all results", "run all tests")
+// Requests to see all results ("show all results", "run all tests", "get all the diagnostic tests").
+// Strictly excludes everyday phrases like "check haematology, that's all" or "not all tests".
 export function isAllLabsRequest(text: string): boolean {
-  const norm = normalizeForMatch(text);
-  if (/\b(all labs|all lab|all tests|all results|all diagnostic|every test|everything)\b/.test(norm)) {
+  const positive = stripNegatedClauses(text);
+  const norm = normalizeForMatch(positive);
+  if (!norm) return false;
+  if (
+    /\b(?:all\s+(?:the\s+|available\s+)?(?:labs?|lab\s+(?:tests?|results?)|tests?|results?|diagnostics?|diagnostic\s+(?:tests?|results?))|every\s+(?:lab|test|diagnostic(?:\s+test)?))\b/.test(
+      norm,
+    )
+  ) {
     return true;
   }
-  return /\b(run|order|show|display|get|see|check)\b/.test(norm) && /\b(all|everything)\b/.test(norm);
+  return /\b(?:run|order|show|display|get|see|give|release|send)\s+(?:me\s+|us\s+)?(?:everything|all\s+of\s+(?:the\s+)?(?:labs?|tests?|results?|diagnostics?))\b/.test(
+    norm,
+  );
 }
 
 // General requests for "blood work" / "bloods" reveal routine hematology + biochemistry panels
@@ -1031,15 +1132,34 @@ export function physicalEntryMatchesUserText(
   const normValue = normalizeForMatch(entryValue);
   const normUser = userText.toLowerCase();
 
-  // 1. Digital pulses vs peripheral pulse vs heart rate mutual exclusion
+  // 1. Digital pulses vs peripheral pulse vs heart rate vs cardiac auscultation mutual exclusion
   const labelIsDigital = normLabel.includes("digit") || normLabel.includes("hoof") || normLabel.includes("feet");
   const userHasDigital = /\b(?:digital|palmar|plantar|hoof|foot)\s+pulses?\b|\bdigit\b/i.test(normUser);
   const labelIsPeripheralPulse = (normLabel.includes("pulse") || normLabel.includes("arterial")) && !labelIsDigital;
+  const normUserForPulse = normUser
+    .replace(/\bpulse\s+ox(?:imetr\w*)?\b/gi, " ")
+    .replace(/\bjugular\s+pulses?\b/gi, " ");
   const userHasPeripheralPulse =
-    /\b(?:peripheral|arterial|facial)\s+pulses?\b|\bpulse\s+quality\b/i.test(normUser) ||
-    (/\bpulses?\b/i.test(normUser) && !userHasDigital);
-  const labelIsHeartRate = normLabel.includes("heart") || normLabel.includes("cardiac") || /\bhr\b/.test(normLabel);
-  const userHasHeartRate = /\b(?:heart\s+rate|heart|cardiac|bpm|hr)\b/i.test(normUser);
+    /\b(?:peripheral|arterial|facial|transverse\s+facial|submandibular|coccygeal|metatarsal|femoral)\s+pulses?\b|\bpulse\s+quality\b/i.test(
+      normUserForPulse,
+    ) ||
+    (/\bpulses?\b/i.test(normUserForPulse) && !userHasDigital);
+  const labelIsCardiacAuscultation =
+    /\b(?:cardiac\s+auscultat\w*|heart\s+auscultat\w*|heart\s+sounds?|cardiac\s+sounds?|murmur\w*|arrhythmia\w*|cardiovascular)\b/.test(
+      normLabel,
+    );
+  const labelIsHeartRate =
+    !labelIsCardiacAuscultation &&
+    (normLabel.includes("heart") || normLabel.includes("cardiac") || /\bhr\b/.test(normLabel));
+  const userHasCardiacAuscultation =
+    /\b(?:cardiac\s+auscultat\w*|heart\s+auscultat\w*|heart\s+sounds?|cardiac\s+sounds?|murmurs?|arrhythmias?|cardiovascular)\b/i.test(
+      normUser,
+    );
+  const userHasHeartRate =
+    /\b(?:heart\s+rate|heartrate|cardiac\s+rate|heart\s+rhythm|bpm|hr|heart\s+(?:and\s+)?(?:resp\w*\s+)?rate)\b/i.test(
+      normUser,
+    ) ||
+    (/\b(?:heart|cardiac)\b/i.test(normUser) && !userHasCardiacAuscultation);
 
   if (labelIsDigital && !userHasDigital) return false;
   if (userHasDigital && !labelIsDigital) {
@@ -1047,7 +1167,20 @@ export function physicalEntryMatchesUserText(
     if (!userHasHeartRate && labelIsHeartRate) return false;
   }
   if (labelIsPeripheralPulse && !userHasPeripheralPulse) return false;
+  if (labelIsCardiacAuscultation && !userHasCardiacAuscultation) return false;
   if (labelIsHeartRate && !userHasHeartRate) return false;
+
+  // 1b. Rectal temperature vs rectal examination/palpation mutual exclusion
+  const labelIsTemperature = /\btemp(?:erature)?\b/.test(normLabel);
+  const labelIsRectalExam = /\brectal\b/.test(normLabel) && !labelIsTemperature;
+  const userHasTemperature = /\b(?:temp(?:erature)?|fever|pyrexia|febrile)\b/i.test(normUser);
+  const normUserWithoutRectalTemp = normUser.replace(/\brectal\s+temp(?:erature)?\b/gi, "temperature");
+  const userHasRectalExam =
+    /\brectal\s+(?:palp\w*|exam\w*)\b|\bper\s+rectum\b/i.test(normUserWithoutRectalTemp) ||
+    /\brectal\b/i.test(normUserWithoutRectalTemp);
+
+  if (labelIsRectalExam) return userHasRectalExam;
+  if (labelIsTemperature && userHasTemperature) return true;
 
   // 2. Respiratory auscultation / tracheal auscultation / rebreathing bag matching
   // Keep strict isolation from bare "respiratory rate" requests while reliably matching
@@ -1057,13 +1190,22 @@ export function physicalEntryMatchesUserText(
   const labelIsRespiratoryExam =
     !labelIsRespiratoryRate &&
     (/\brespiratory\b|\bthoracic\b|\bauscultat|\blung|\bpulmonary\b|\bairway\b|\btrachea|\brebreath/.test(normLabel));
-  const normUserAscii = normUser.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  // Exclude diagnostic sampling phrases (e.g. "tracheal wash", "tracheal aspirate")
-  // so asking for cytology/lab tests never leaks physical "Tracheal auscultation".
-  const normUserForTracheal = normUserAscii.replace(
-    /\btrachea(?:l)?\s+(?:wash(?:es)?|aspirat\w*|lavage|fluid|cytolog\w*|cultur\w*|swab\w*|endoscop\w*)\b/gi,
-    " ",
-  );
+  const normUserAscii = normUserWithoutRectalTemp.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  // Exclude diagnostic sampling & colliding physical-modifier phrases so asking for
+  // "tracheal wash", "lungworm", "muscle enzymes", "skin tent", "hoof testers", etc.
+  // never leaks unrelated physical examination findings.
+  const normUserForTracheal = normUserAscii
+    .replace(
+      /\btrachea(?:l)?\s+(?:wash(?:es)?|aspirat\w*|lavage|fluid|cytolog\w*|cultur\w*|swab\w*|endoscop\w*)\b/gi,
+      " ",
+    )
+    .replace(/\blung\s+(?:wash|lavage|biops\w*|worms?)\b|\blungworms?\b/gi, " ")
+    .replace(/\bmuscle\s+enzymes?\b|\bjoint\s+fluid\b/gi, " ")
+    .replace(/\bskin\s+(?:tent|turgor)\b/gi, "hydration")
+    .replace(/\bsubmandibular\s+pulses?\b/gi, "peripheral pulse")
+    .replace(/\bnostril\s+flar\w*\b/gi, "respiratory effort")
+    .replace(/\bhoof\s+testers?\b/gi, "lameness")
+    .replace(/\babdominal\s+effort\b/gi, "respiratory effort");
   const userHasRebreathing = /\b(?:rebreath\w*|bag\s+test)\b/i.test(normUserAscii);
   const userHasTracheal = /\b(?:trachea(?:l)?|windpipe|cough\s+reflex)\b/i.test(normUserForTracheal);
   const userHasSinus =
@@ -1139,7 +1281,7 @@ export function physicalEntryMatchesUserText(
   }
   if (
     labelWords.some((w) => w.startsWith("musc")) &&
-    normUser.includes("musc")
+    normUserForTracheal.includes("musc")
   ) {
     return true;
   }
@@ -1503,7 +1645,7 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
       const trimmedPlain = line.trim().replace(/\*\*/g, "");
       if (!trimmedPlain) continue;
       const headerMatch = trimmedPlain.match(
-        /^(?:#+\s*|[-*•]\s*)?(?:(?:stage|part)\s+\d+\s*[:.\-–—]\s*)?(?:(?:parasitology|initial\s+investigations?|investigations?|diagnostics?)\s*[:/\-–—]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC(?:\s*\([^)]{2,40}\))?|FEC(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Worm\s+)?Egg\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Flotation|Parasitology)|McMaster(?:\s+Test)?|Baermann(?:\s+(?:Test|Sedimentation))?|Tracheal\s+(?:Wash|Aspirate)|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?|BAL|Endoscopy|Radiographs?|Ultrasound|Cytology|PCR|Bacterial\s+Culture)(?:\s+results?)?(?:\s*[—–-]\s*\d+\s*min(?:ute)?s?)?:?$/i,
+        /^(?:#+\s*|[-*•]\s*)?(?:(?:stage|part)\s+\d+\s*[:.\-–—]\s*)?(?:(?:parasitology|initial\s+investigations?|investigations?|diagnostics?)\s*[:/\-–—]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC(?:\s*\([^)]{2,40}\))?|FEC(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Worm\s+)?Egg\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Flotation|Parasitology)|(?:Modified\s+(?:Wisconsin[- ])?)?McMaster(?:\s+(?:Fa?ecal\s+(?:Worm\s+)?)?Egg\s+Count|\s+Test)?|Baermann(?:\s+(?:Test|Sedimentation))?|Tracheal\s+(?:Wash|Aspirate)(?:\s+Cytology)?|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?(?:\s+Cytology)?|BALF?(?:\s+Cytology)?|Peritoneal\s+Fluid(?:\s+Analysis)?|Pleural\s+Fluid(?:\s+Analysis)?|Synovial\s+Fluid(?:\s+Analysis)?|(?:Cerebrospinal\s+Fluid|CSF)(?:\s+Analysis)?|Endoscopy|Radiographs?|Ultrasound|Cytology|PCR|Bacterial\s+Culture)(?:\s+results?)?(?:\s*[—–-]\s*\d+\s*min(?:ute)?s?)?:?$/i,
       );
       if (headerMatch) {
         currentCategory = headerMatch[1].trim();
@@ -1682,7 +1824,27 @@ export function matchDiagnosticFinding(
 ): boolean {
   if (isAll) return true;
 
+  const entryComp = detectLabCompartment(entry.label, entry.category);
   const entryDiagKeys = findMatchingSynonymKeys(entry.label, DIAG_SYNONYMS);
+
+  // Strict compartment isolation for non-blood fluids, parasitology, imaging, and microbiology:
+  // A Tracheal Wash "Neutrophils" row or CSF "Glucose" row MUST NEVER match when the student
+  // only requested bloodwork / Haematology / Biochemistry or blood "Neutrophils"/"Glucose"!
+  if (NON_BLOOD_FLUID_COMPARTMENTS.has(entryComp)) {
+    const nonBloodKeyMatch = [...entryDiagKeys].some(
+      (k) => !BLOOD_DIAG_KEYS.has(k) && userDiagKeys.has(k),
+    );
+    const nonBloodPanelMatch = [...userDiagKeys].some(
+      (pk) => !BLOOD_DIAG_KEYS.has(pk) && doesEntryBelongToPanel(entry.label, pk, entry.category),
+    );
+    // Only allow label-vocabulary match for a non-blood row when the label itself carries
+    // its non-blood modality (e.g. "Abdominal radiographs", "Tracheal wash"), NOT bare
+    // shared analyte names like "Neutrophils", "Protein", or "Glucose".
+    const labelCarriesOwnModality = detectLabCompartment(entry.label) === entryComp;
+    const vocabMatch = labelCarriesOwnModality && diagnosticEntryMatchesUserText(entry.label, userText);
+    return nonBloodKeyMatch || nonBloodPanelMatch || vocabMatch;
+  }
+
   const keyMatch = [...entryDiagKeys].some((k) => userDiagKeys.has(k));
   const panelMatch = [...userDiagKeys].some((pk) => doesEntryBelongToPanel(entry.label, pk, entry.category));
   const vocabMatch = diagnosticEntryMatchesUserText(entry.label, userText);
@@ -2006,6 +2168,10 @@ const GENERIC_RESULT_SUBLABEL_RE =
 function diagEntryIdentityKey(label: string, category?: string): string {
   const labelNorm = normalizeForMatch(label);
   if (!labelNorm) return "";
+  const comp = detectLabCompartment(label, category);
+  if (comp !== "blood") {
+    return `${comp}:${labelNorm}`;
+  }
   const catNorm = normalizeForMatch(category ?? "");
   if (catNorm && GENERIC_RESULT_SUBLABEL_RE.test(labelNorm)) {
     return `${catNorm}:${labelNorm}`;
@@ -2063,6 +2229,7 @@ function extractProseDiagnosticFromCorpus(
       for (const sentence of sentences) {
         if (sentence.includes("?")) continue;
         if (PROSE_NON_RESULT_INSTRUCTION_RE.test(sentence)) continue;
+        if (isNonClinicalCommentaryOrMetadata("", sentence)) continue;
         if (!testRe.test(sentence)) continue;
         if (PROSE_FACTUAL_RESULT_SIGNAL_RE.test(sentence) && sentence.length <= 320) {
           // Strip redundant leading test title ("FWEC: ..." / "Faecal worm egg count - ...")
@@ -2090,6 +2257,7 @@ function extractProseDiagnosticFromCorpus(
         if (!nextLine) continue;
         if (nextLine.includes("?")) break;
         if (isResourceOrUrlEntry("", nextLine)) continue;
+        if (isNonClinicalCommentaryOrMetadata("", nextLine)) break;
         if (PROSE_NON_RESULT_INSTRUCTION_RE.test(nextLine)) break;
         if (PROSE_FACTUAL_RESULT_SIGNAL_RE.test(nextLine) && nextLine.length <= 280) {
           return {
@@ -2390,12 +2558,15 @@ export async function POST(request: Request) {
     const caseSpeciesKey = resolveCaseSpeciesKey(caseRow as Record<string, unknown>);
     const nurseProfile = await loadNurseReferenceProfile(adminReadDb, caseId, caseSpeciesKey);
 
+    const clinicalDetailsText = stripNonClinicalMetadataSections(detailsText);
     const activeQuery = (userText || latestUserText).trim();
     const semanticQuery = (latestUserText || userText).trim();
+    const positiveQuery = stripNegatedClauses(activeQuery);
+    const positiveSemanticQuery = stripNegatedClauses(semanticQuery);
 
     // Fast path: pure availability inquiry with no specific test named reveals nothing
-    const semanticDiagKeys = findMatchingSynonymKeys(semanticQuery, DIAG_SYNONYMS);
-    const semanticPhysKeys = parseRequestedKeys(semanticQuery).canonical;
+    const semanticDiagKeys = findMatchingSynonymKeys(positiveSemanticQuery, DIAG_SYNONYMS);
+    const semanticPhysKeys = parseRequestedKeys(positiveSemanticQuery).canonical;
     const isPureAvailability =
       Boolean(semanticQuery) &&
       isAvailabilityInquiry(semanticQuery) &&
@@ -2415,8 +2586,8 @@ export async function POST(request: Request) {
     // missed in a long document still lands in the Result Panel!
     let detailsPhysEntries: FindingsEntry[] = [];
     let detailsDiagEntries: FindingsEntry[] = [];
-    if (detailsText) {
-      const extracted = extractFindingsFromDetails(detailsText);
+    if (clinicalDetailsText) {
+      const extracted = extractFindingsFromDetails(clinicalDetailsText);
       if (extracted.physical) {
         if (!physText.trim()) {
           physText = extracted.physical;
@@ -2441,7 +2612,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const requested = parseRequestedKeys(activeQuery);
+    const requested = parseRequestedKeys(positiveQuery);
     const allowedPhysKeys = new Set(Object.keys(PHYS_SYNONYMS));
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
     // Bare "auscultation" without a specific organ modifier covers both thoracic and cardiac
@@ -2525,11 +2696,12 @@ export async function POST(request: Request) {
       }
     }
 
-    const userDiagKeys = activeQuery ? findMatchingSynonymKeys(activeQuery, DIAG_SYNONYMS) : new Set<string>();
-    const isBloodwork = activeQuery ? isGeneralBloodworkRequest(activeQuery) : false;
+    const userDiagKeys = positiveQuery ? findMatchingSynonymKeys(positiveQuery, DIAG_SYNONYMS) : new Set<string>();
+    const isBloodwork = positiveQuery ? isGeneralBloodworkRequest(positiveQuery) : false;
     const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
     const latestTurnText = (latestUserText || activeQuery).trim();
-    const isLatestTurnBloodwork = latestTurnText ? isGeneralBloodworkRequest(latestTurnText) : false;
+    const positiveLatestTurn = stripNegatedClauses(latestTurnText);
+    const isLatestTurnBloodwork = positiveLatestTurn ? isGeneralBloodworkRequest(positiveLatestTurn) : false;
     const isUnresolvedExplicitFirstRequest = Boolean(
       !isRetryFollowUp &&
         !isPureAvailability &&
@@ -2584,12 +2756,12 @@ export async function POST(request: Request) {
       const detNotRecorded: string[] = [];
       const detSeen = new Set<string>();
 
-      if (physAllowed && (effectiveAuthoredPhysKeys.size > 0 || (!isTutorHandover && activeQuery))) {
+      if (physAllowed && (effectiveAuthoredPhysKeys.size > 0 || (!isTutorHandover && positiveQuery))) {
         for (const entry of physEntries) {
           if (isGarbageEntry(entry.label, entry.value)) continue;
           const entryKeys = canonicalKeysForLabel(entry.label);
           const canonicalHit = entryKeys.some((k) => effectiveAuthoredPhysKeys.has(k));
-          const vocabHit = physicalEntryMatchesUserText(entry.label, activeQuery, entry.value);
+          const vocabHit = positiveQuery ? physicalEntryMatchesUserText(entry.label, positiveQuery, entry.value) : false;
           if (!canonicalHit && !vocabHit) continue;
           const cleanedEntryVal = cleanValue(entry.value);
           if (!cleanedEntryVal && isBareClinicalHeading(entry.label)) continue;
@@ -2607,14 +2779,14 @@ export async function POST(request: Request) {
         }
 
         const isFullExamGroup = /\b(?:full|complete|entire|whole)\s+(?:physical\s+)?exam(?:ination)?\b/i.test(
-          activeQuery,
+          positiveQuery,
         );
         const explicitlyAskedBloodPressure = /\b(?:blood\s+pressure|bp|mean\s+arterial\s+pressure|map)\b/i.test(
-          activeQuery,
+          positiveQuery,
         );
         const isGroupVitals =
           /\b(?:vitals?|vital\s+signs?|tpr|t\.?\s*p\.?\s*r\.?|tbr|obs|(?:physical|vital|basic|baseline|clinical|general)\s+(?:parameters|signs|vitals|observations))\b/i.test(
-            activeQuery,
+            positiveQuery,
           );
         const coreImplicitVitals = new Set(["heart_rate", "respiratory_rate", "temperature", "pulse", "blood_pressure"]);
         for (const canonKey of requestedCanonical) {
@@ -2660,17 +2832,17 @@ export async function POST(request: Request) {
         }
       }
 
-      if (diagAllowed && diagEntries.length > 0 && (activeQuery || effectiveAuthoredDiagKeys.size > 0)) {
-        const isAll = isAllLabsRequest(activeQuery);
+      if (diagAllowed && diagEntries.length > 0 && (positiveQuery || effectiveAuthoredDiagKeys.size > 0)) {
+        const isAll = isAllLabsRequest(positiveQuery);
         const isAvail = isAvailabilityInquiry(activeQuery);
         const shouldEvaluateUserRequest = isTutorHandover
           ? isBloodwork || userDiagKeys.size > 0
-          : isAll || isBloodwork || effectiveAuthoredDiagKeys.size > 0 || (!isAvail && activeQuery.length > 0);
+          : isAll || isBloodwork || effectiveAuthoredDiagKeys.size > 0 || (!isAvail && positiveQuery.length > 0);
 
         if (shouldEvaluateUserRequest) {
           for (const entry of diagEntries) {
             if (isGarbageEntry(entry.label, entry.value)) continue;
-            const hit = matchDiagnosticFinding(entry, effectiveAuthoredDiagKeys, activeQuery, isAll, isBloodwork);
+            const hit = matchDiagnosticFinding(entry, effectiveAuthoredDiagKeys, positiveQuery, isAll, isBloodwork);
             if (!hit) continue;
             const entryIdentity = diagEntryIdentityKey(entry.label, entry.category);
             if (!entryIdentity) continue;
@@ -2706,7 +2878,7 @@ export async function POST(request: Request) {
         personaInstrForCase["lab-technician"] ?? "",
         nurseProfile?.behaviorPrompt ?? "",
         isPlaceholderDiag ? "" : rawDiagText,
-        detailsText,
+        clinicalDetailsText,
         stagePromptText,
         personaInstrForCase.veterinarian ?? "",
         descText,
@@ -2781,7 +2953,7 @@ export async function POST(request: Request) {
       .filter((s) => s.trim().length > 0)
       .join("\n\n");
     const fullStemCorpus = [
-      detailsText,
+      clinicalDetailsText,
       isPlaceholderDiag ? "" : rawDiagText,
       isPlaceholderPhys ? "" : rawPhysText,
       extraInstrCorpus,
@@ -2791,10 +2963,10 @@ export async function POST(request: Request) {
     // On "check again" / "not in panel" follow-ups, evaluate the accumulated stage query
     // (plus any non-refusal test keyword the Nurse relayed) rather than bare "check again".
     const effectiveSemanticQuery = isRetryFollowUp
-      ? [userText.trim(), assistantRelayDiagKeys.size > 0 ? Array.from(assistantRelayDiagKeys).join(" ") : ""]
+      ? [positiveQuery, assistantRelayDiagKeys.size > 0 ? Array.from(assistantRelayDiagKeys).join(" ") : ""]
           .filter(Boolean)
           .join(" ")
-      : semanticQuery;
+      : positiveSemanticQuery;
     // Skip semantic LLM on automatic Vet->Nurse handover so conceptual tutor chat
     // resolves in ~1 ms deterministically without latency or accidental prose hits.
     const needsSemantic =
@@ -2824,17 +2996,17 @@ export async function POST(request: Request) {
         studentRequestText:
           isRetryFollowUp || assistantRelayDiagKeys.size > 0
             ? [
-                userText.trim() || semanticQuery,
+                positiveQuery || positiveSemanticQuery,
                 assistantRelayDiagKeys.size > 0
                   ? `Nurse relayed: ${Array.from(assistantRelayDiagKeys).map((k) => DIAG_DISPLAY_LABELS[k] ?? k).join(", ")}`
                   : "",
               ]
                 .filter(Boolean)
                 .join(" | ")
-            : userText.trim() || semanticQuery,
+            : positiveSemanticQuery || positiveQuery,
         physicalExamText: isPlaceholderPhys ? "" : rawPhysText,
         diagnosticText: semanticDiagText,
-        detailsText,
+        detailsText: clinicalDetailsText,
         descriptionText: descText,
         conditionText: condText,
         physAllowed,
@@ -2918,10 +3090,10 @@ export async function POST(request: Request) {
     //     lymphocytes within the selected interval") authored across details,
     //     diagnostic_findings, stage_prompt, and persona_instructions (with
     //     case-specific nurse instructions holding the highest precedence).
-    if (diagAllowed && activeQuery) {
+    if (diagAllowed && positiveQuery) {
       const personaInstr = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
       const overrideSources: Array<{ text: string; highPriority: boolean }> = [
-        { text: detailsText, highPriority: false },
+        { text: clinicalDetailsText, highPriority: false },
         { text: isPlaceholderDiag ? "" : rawDiagText, highPriority: false },
         { text: personaInstr.veterinarian ?? "", highPriority: true },
         { text: stagePromptText, highPriority: true },
@@ -2952,12 +3124,15 @@ export async function POST(request: Request) {
           (panel.id === "urinalysis" && userDiagKeys.has("urinalysis")) ||
           (panel.id === "blood_gas" && userDiagKeys.has("blood_gas")) ||
           (panel.id === "coagulation" && userDiagKeys.has("coagulation")) ||
-          diagnosticEntryMatchesUserText(ov.label, activeQuery);
+          diagnosticEntryMatchesUserText(ov.label, positiveQuery);
         if (!matchesRequestedPanel) continue;
 
+        // Match ONLY blood-compartment rows — NEVER overwrite Tracheal Wash / BALF /
+        // Peritoneal / Pleural / CSF / Synovial / Urinalysis rows with blood overrides!
         const existingIdx = items.findIndex(
           (it) =>
             it.source === "diagnostic" &&
+            detectLabCompartment(it.label, it.category) === "blood" &&
             (normalizeForMatch(it.label) === normalizeForMatch(ov.label) ||
               normalizeForMatch(it.label) === normalizeForMatch(ov.aliasKey)),
         );
@@ -2992,7 +3167,7 @@ export async function POST(request: Request) {
       caseId,
       speciesKey: caseSpeciesKey,
       nurse: nurseProfile,
-      userText: activeQuery,
+      userText: positiveQuery,
       existingItems: items,
       unrecordedLabels: notRecorded,
       requestedPhysKeys: Array.from(requestedCanonical),
@@ -3009,6 +3184,7 @@ export async function POST(request: Request) {
         label: sim.label,
         value: normalizeSpokenNumbersToDigits(sim.value),
         source: sim.source,
+        ...(sim.category ? { category: sim.category } : {}),
         ...(sim.referenceRange ? { referenceRange: sim.referenceRange } : {}),
         simulated: true,
       });
@@ -3039,7 +3215,13 @@ export async function POST(request: Request) {
       let refRange = item.referenceRange?.trim() || split.referenceRange;
       if (!refRange && nurseProfile) {
         if (item.source === "diagnostic") {
-          const refHit = findMatchingReferenceEntry(normalizedRow.label, nurseProfile.labReferenceRanges);
+          const refHit = findMatchingReferenceEntry(
+            normalizedRow.label,
+            nurseProfile.labReferenceRanges,
+            [],
+            item.category,
+            split.value,
+          );
           if (refHit?.range) refRange = refHit.range;
         } else {
           const refHit = findMatchingReferenceEntry(normalizedRow.label, nurseProfile.vitalReferenceRanges);

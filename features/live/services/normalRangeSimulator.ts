@@ -15,6 +15,7 @@ export type ExistingFindingRef = {
   label: string;
   value: string;
   source: "physical" | "diagnostic";
+  category?: string;
 };
 
 export type SimulatedFindingItem = {
@@ -22,6 +23,7 @@ export type SimulatedFindingItem = {
   label: string;
   value: string;
   source: "physical" | "diagnostic";
+  category?: string;
   referenceRange?: string;
   simulated: true;
 };
@@ -158,6 +160,11 @@ export function simulateValueFromReferenceRange(rangeText: string, seed: string)
         return `${pick}% (ref ${primary})`;
       }
       const decimals = countDecimals(minStr);
+      // Urine specific gravity (> 1.012) stays in physiologic equine range (1.020–1.045)
+      if (!unitRaw && decimals >= 3 && min >= 1.0 && min <= 1.03) {
+        const sg = 1.02 + 0.024 * u;
+        return `${sg.toFixed(3)} (ref ${primary})`;
+      }
       const val = min * (1.05 + 0.1 * u);
       const formattedNum = decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
       const needsSpace = unitRaw.length > 0 && !unitRaw.startsWith("%") && !unitRaw.startsWith("°");
@@ -361,17 +368,140 @@ function getQualitativePhysicalNormal(canonKey: string, speciesKey?: string | nu
 const NON_SIMULATABLE_DIAGNOSTIC_RE =
   /\b(?:x\s*-?\s*rays?|radiograph\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|scintigraph\w*|fluoroscop\w*|myelogram\w*|angiogra\w*|ct|mri|endoscop\w*|bronchoscop\w*|tracheoscop\w*|rhinoscop\w*|laparoscop\w*|arthroscop\w*|cystoscop\w*|gastroscop\w*|guttural\s+pouch\s+(?:endoscop\w*|wash|lavage|sampling)|ecg|ekg|baermann|fa?ecal\s+(?:worm\s+)?egg\w*|fwec|fec|tracheal\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal|balf|pcr|cultures?|sensitivit(?:y|ies)|antibiogram\w*|biops(?:y|ies)|histopath\w*|cytolog\w*|serolog\w*|elisa|coggins|necrops\w*|abdominocentesis|thoracocentesis|arthrocentesis|pericardiocentesis|centesis|csf|nasogastric|allergy\s+test\w*|skin\s+scrap\w*|fungal|bacterial|viral|microbiolog\w*|parasitolog\w*)\b/i;
 
+export type LabCompartment =
+  | "blood"
+  | "tracheal_wash"
+  | "balf"
+  | "peritoneal_fluid"
+  | "pleural_fluid"
+  | "synovial_fluid"
+  | "csf"
+  | "urinalysis"
+  | "abg"
+  | "vbg"
+  | "coagulation"
+  | "electrophoresis"
+  | "reproduction_female"
+  | "reproduction_male"
+  | "fwec"
+  | "baermann"
+  | "imaging"
+  | "microbiology";
+
+export const NON_BLOOD_FLUID_COMPARTMENTS = new Set<LabCompartment>([
+  "tracheal_wash",
+  "balf",
+  "peritoneal_fluid",
+  "pleural_fluid",
+  "synovial_fluid",
+  "csf",
+  "urinalysis",
+  "fwec",
+  "baermann",
+  "imaging",
+  "microbiology",
+  "reproduction_female",
+  "reproduction_male",
+  "electrophoresis",
+]);
+
+function detectCompartmentFromNormalized(norm: string): LabCompartment | null {
+  if (!norm) return null;
+  if (/\b(?:tracheal\s+(?:wash|aspirate)|trach\s+wash|transtracheal|ttw|tta)\b/.test(norm)) {
+    return "tracheal_wash";
+  }
+  if (/\b(?:bronchoalveolar|balf|bal)\b/.test(norm)) {
+    return "balf";
+  }
+  if (/\b(?:peritoneal|abdominocentesis)\b/.test(norm)) {
+    return "peritoneal_fluid";
+  }
+  if (/\b(?:pleural|thoracocentesis)\b/.test(norm)) {
+    return "pleural_fluid";
+  }
+  if (/\b(?:synovial|joint\s+fluid|arthrocentesis)\b/.test(norm)) {
+    return "synovial_fluid";
+  }
+  if (/\b(?:cerebrospinal|csf)\b/.test(norm)) {
+    return "csf";
+  }
+  if (
+    /\b(?:urinalysis|urine|usg|specific\s+gravity|fractional\s+excretion|creatinine\s+clearance|corticoid\s+creatinine|ggt\s+creatinine)\b/.test(
+      norm,
+    )
+  ) {
+    return "urinalysis";
+  }
+  if (
+    /\b(?:fwec|fec|fecal\s+(?:worm\s+|warm\s+(?:up\s+)?)?egg|worm\s+egg|mcmaster|fecal\s+(?:flotation|parasitology|count|sample|analysis)|strongyle\s+egg)\b/.test(
+      norm,
+    )
+  ) {
+    return "fwec";
+  }
+  if (/\b(?:baermann|baerman|lungworm\s+larv|dictyocaulus\s+larv)\b/.test(norm)) {
+    return "baermann";
+  }
+  if (/\b(?:radiograph\w*|x\s*ray\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|endoscop\w*|bronchoscop\w*|tracheoscop\w*|ecg|ekg)\b/.test(norm)) {
+    return "imaging";
+  }
+  if (/\b(?:culture|microbiolog\w*|bacteriolog\w*|antibiogram|pcr|serolog\w*|elisa|biops\w*|histopath\w*)\b/.test(norm)) {
+    return "microbiology";
+  }
+  if (/\b(?:reproduction\s+female|progesterone|estrus|diestrus|estradiol|estrone\s+sulphate\s+(?:non\s+)?pregnant)\b/.test(norm)) {
+    return "reproduction_female";
+  }
+  if (/\b(?:reproduction\s+male|stallion|cryptorchid|castrate|hcg)\b/.test(norm)) {
+    return "reproduction_male";
+  }
+  if (/\b(?:electrophoresis|alpha\s+[12]\s+globulin|beta\s+[12]\s+globulin|gamma\s+globulin)\b/.test(norm)) {
+    return "electrophoresis";
+  }
+  if (/\b(?:abg|arterial\s+blood\s+gas|arterial\s+ph|pao2|paco2)\b/.test(norm)) {
+    return "abg";
+  }
+  if (/\b(?:vbg|venous\s+blood\s+gas|venous\s+ph|ph\s+venous|pco2\s+venous|po2\s+venous|pvo2|pvco2)\b/.test(norm)) {
+    return "vbg";
+  }
+  if (/\b(?:coagulation|coag|aptt|pt|prothrombin|thromboplastin|activated\s+clotting|act|factor\s+(?:vii|viii|ix|x))\b/.test(norm)) {
+    return "coagulation";
+  }
+  return null;
+}
+
+/**
+ * Classifies a diagnostic finding or reference-range key into its biological
+ * compartment (blood vs tracheal wash vs BALF vs peritoneal/pleural/CSF/synovial/
+ * urinalysis/parasitology/imaging) so blood analytes never collide with fluid cytology.
+ */
+export function detectLabCompartment(label: string, category?: string): LabCompartment {
+  const catComp = category ? detectCompartmentFromNormalized(normalizeKey(category)) : null;
+  if (catComp) return catComp;
+  const lblComp = detectCompartmentFromNormalized(normalizeKey(label));
+  if (lblComp) return lblComp;
+  return "blood";
+}
+
+function stripCompartmentPrefix(label: string): string {
+  return String(label || "")
+    .replace(
+      /^(?:tracheal\s+wash(?:\s+cytology)?|bronchoalveolar(?:\s+lavage)?(?:\s+fluid)?(?:\s+cytology)?|balf|bal|peritoneal\s+fluid|pleural\s+fluid|synovial\s+fluid(?:\s+analysis)?|cerebrospinal\s+fluid|csf|urinalysis|abg|vbg|coagulation|serum\s+electrophoresis|reproduction\s*\((?:female|male)\))\s*[-–—:]\s*/i,
+      "",
+    )
+    .trim();
+}
+
 const LAB_ALIAS_GROUPS: string[][] = [
   ["bun", "urea", "blood urea nitrogen", "urea bun"],
-  ["pcv", "hct", "hematocrit", "haematocrit", "packed cell volume"],
-  ["total protein", "tp", "tpp", "total plasma protein", "serum total protein"],
+  ["pcv", "hct", "hematocrit", "haematocrit", "hematocrit hct", "haematocrit hct", "packed cell volume"],
+  ["total protein", "tp", "tpp", "total plasma protein", "total plasma protein tpp", "serum total protein", "protein"],
   ["serum amyloid a", "saa", "amyloid a"],
   ["bhb", "beta hydroxybutyrate", "betahydroxybutyrate"],
   ["hemoglobin", "haemoglobin", "hb", "hgb"],
-  ["wbc", "white blood cell", "white blood cells", "white cell count", "leukocytes", "leucocytes"],
-  ["rbc", "red blood cell", "red blood cells", "red cell count", "erythrocytes"],
-  ["platelets", "plt", "thrombocytes"],
-  ["creatinine", "creat"],
+  ["wbc", "white blood cell", "white blood cells", "white blood cells wbc", "white cell count", "leukocytes", "leucocytes"],
+  ["rbc", "red blood cell", "red blood cells", "red blood cells rbc", "red cell count", "red blood cell count", "red blood cell count rbc", "total rbc count", "total red blood cell count", "total red blood cell count rbc", "erythrocytes"],
+  ["platelets", "platelets plt", "plt", "thrombocytes"],
+  ["creatinine", "creatine", "creat"],
   ["glucose", "blood glucose"],
   ["albumin", "alb"],
   ["globulin", "glob"],
@@ -381,32 +511,47 @@ const LAB_ALIAS_GROUPS: string[][] = [
   ["chloride", "cl"],
   ["calcium", "ca", "total calcium"],
   ["phosphorus", "phosphate", "phos", "p"],
-  ["magnesium", "mg"],
-  ["ast", "aspartate aminotransferase"],
-  ["ck", "cpk", "creatine kinase"],
-  ["ggt", "gamma glutamyl transferase"],
-  ["gldh", "glutamate dehydrogenase"],
-  ["alp", "alkp", "alkaline phosphatase"],
+  ["magnesium", "mg", "total magnesium", "total magnesium mg"],
+  ["ast", "aspartate aminotransferase", "aspartate aminostransferase", "aspartate aminotransferase ast", "aspartate aminostransferase ast"],
+  ["ck", "cpk", "creatine kinase", "creatine kinase ck"],
+  ["ggt", "gamma glutamyl transferase", "gamma glutamyltransferase", "gamma glutamyltransferase ggt"],
+  ["gldh", "glutamate dehydrogenase", "glutamate dehydrogenase gldh"],
+  ["alp", "alkp", "alkaline phosphatase", "alkaline phosphatase alp"],
   ["alt", "alanine aminotransferase"],
-  ["sdh", "sorbitol dehydrogenase"],
+  ["sdh", "sorbitol dehydrogenase", "sorbitol dehydrogenase sdh"],
+  ["ldh", "lactate dehydrogenase", "lactate dehydrogenase ldh"],
   ["total bilirubin", "bilirubin", "tbil"],
-  ["bile acids", "total bile acids"],
+  ["direct bilirubin", "conjugated bilirubin", "conjugated bilirubin direct"],
+  ["indirect bilirubin", "unconjugated bilirubin", "unconjugated bilirubin indirect"],
+  ["bile acids", "total bile acids", "bile acids ba"],
   ["triglycerides", "trig"],
   ["nefa", "non esterified fatty acids"],
   ["lactate", "blood lactate"],
   ["sdma"],
-  ["ph venous", "venous ph", "ph"],
-  ["pco2 venous", "venous pco2", "pco2"],
+  ["troponin i", "cardiac troponin i", "cardiac troponin i ctni", "ctni", "troponin"],
+  ["aptt", "partial thromboplastin time", "partial thromboplastin time aptt", "ptt"],
+  ["pt", "prothrombin time", "prothrombin time pt"],
+  ["act", "activated clotting time", "activated clotting time act"],
+  ["base excess", "base excess be", "be"],
+  ["ph venous", "venous ph", "vbg ph", "ph"],
+  ["pco2 venous", "venous pco2", "pvco2", "vbg pvco2", "pco2"],
+  ["po2 venous", "venous po2", "pvo2", "vbg pvo2", "po2"],
   ["bicarbonate", "hco3"],
-  ["neutrophils", "segmented neutrophils", "neut"],
-  ["lymphocytes", "lymph"],
-  ["monocytes", "mono"],
-  ["eosinophils", "eos"],
-  ["basophils", "baso"],
+  ["neutrophils", "neutrophil", "neutrophil percent", "neutrophils percent", "neutrophil count", "segmented neutrophils", "neut"],
+  ["lymphocytes", "lymphocyte", "lymphocyte percent", "lymphocytes percent", "lymphocyte count", "lymph"],
+  ["monocytes", "monocyte", "monocyte count", "mononuclear cells", "mononuclear cells percent", "large mononuclear cell", "large mononuclear cell count", "large mononuclear cell percent", "mono"],
+  ["macrophages", "macrophage", "macrophage percent", "macrophages percent"],
+  ["eosinophils", "eosinophil", "eosinophil percent", "eosinophils percent", "eosinophil count", "eos"],
+  ["basophils", "basophil", "basophil percent", "basophils percent", "baso"],
+  ["mast cells", "mast cell", "mast cell percent", "mast cells percent"],
+  ["epithelial cells", "epithelial cell", "epithelial cell percent", "epithelial cells percent"],
+  ["total nucleated cell count", "total nucleated cell count tncc", "tncc", "ncc", "nucleated cell count"],
   ["mcv"],
   ["mch"],
   ["mchc"],
-  ["usg", "urine specific gravity"],
+  ["rdw"],
+  ["usg", "urine specific gravity", "specific gravity"],
+  ["urine ph"],
 ];
 
 const LAB_ALIAS_TO_GROUP = new Map<string, Set<string>>();
@@ -418,7 +563,8 @@ for (const group of LAB_ALIAS_GROUPS) {
 }
 
 function getLabAliases(label: string): Set<string> {
-  const norm = normalizeKey(label);
+  const stripped = stripCompartmentPrefix(label);
+  const norm = normalizeKey(stripped || label);
   const found = LAB_ALIAS_TO_GROUP.get(norm);
   if (found) return found;
   return new Set(norm ? [norm] : []);
@@ -428,10 +574,29 @@ export function findMatchingReferenceEntry(
   targetLabel: string,
   ranges: Record<string, string> | null | undefined,
   extraCandidates: string[] = [],
+  contextCategory?: string,
+  valueHint?: string,
 ): { label: string; range: string } | null {
   if (!ranges || typeof ranges !== "object") return null;
+
+  const targetCompartment = detectLabCompartment(targetLabel, contextCategory);
+  // Imaging, parasitology, and microbiology never take numeric lab reference ranges
+  if (
+    targetCompartment === "fwec" ||
+    targetCompartment === "baermann" ||
+    targetCompartment === "imaging" ||
+    targetCompartment === "microbiology"
+  ) {
+    return null;
+  }
+
+  const exactNorms = new Set<string>();
   const candidateAliases = new Set<string>();
   for (const raw of [targetLabel, ...extraCandidates]) {
+    const rawNorm = normalizeKey(raw);
+    const strippedNorm = normalizeKey(stripCompartmentPrefix(raw));
+    if (rawNorm) exactNorms.add(rawNorm);
+    if (strippedNorm) exactNorms.add(strippedNorm);
     for (const a of getLabAliases(raw)) {
       if (a) candidateAliases.add(a);
     }
@@ -442,29 +607,60 @@ export function findMatchingReferenceEntry(
     ([k, v]) => typeof k === "string" && k.trim() && typeof v === "string" && v.trim(),
   );
 
-  // Exclude fluid-specific analytes like "TP (peritoneal)" unless the caller mentions that fluid
-  const targetNorm = normalizeKey(targetLabel);
-  const mentionsFluid = /\b(?:peritoneal|pleural|synovial|joint|csf|cerebrospinal|urine|urinalysis|tracheal|bal)\b/.test(
-    targetNorm,
-  );
+  const wantsPercent = /%|\bpercent\b/i.test(`${targetLabel} ${valueHint ?? ""}`);
+  const wantsCount = /\bcount\b|10\s*(?:\^|⁹|⁶|¹²)|cells\s*\/\s*l/i.test(`${targetLabel} ${valueHint ?? ""}`);
+
+  let bestMatch: { label: string; range: string; score: number } | null = null;
 
   for (const [label, range] of entries) {
-    const entryNorm = normalizeKey(label);
-    if (
-      !mentionsFluid &&
-      /\b(?:peritoneal|pleural|synovial|csf|variation)\b/.test(entryNorm)
-    ) {
-      continue;
+    const entryFullNorm = normalizeKey(label);
+    if (/\bvariation\b/.test(entryFullNorm)) continue;
+
+    const entryCompartment = detectLabCompartment(label);
+    if (targetCompartment === "blood") {
+      // Blood lookups MUST NEVER pick up fluid, cytology, urinalysis, ABG/VBG, or reproduction ranges
+      if (entryCompartment !== "blood") continue;
+    } else {
+      // Non-blood compartments (Tracheal Wash, BALF, Peritoneal, Pleural, CSF, Synovial, Urinalysis,
+      // ABG, VBG, Coagulation, etc.) MUST ONLY match reference ranges from that EXACT compartment —
+      // NEVER falling back to blood serum/haematology reference ranges!
+      if (entryCompartment !== targetCompartment) continue;
     }
+
+    const entryStrippedNorm = normalizeKey(stripCompartmentPrefix(label));
     const entryAliases = getLabAliases(label);
-    for (const ca of candidateAliases) {
-      if (entryNorm === ca || entryAliases.has(ca)) {
-        return { label, range };
+
+    let score = 0;
+    if (exactNorms.has(entryFullNorm)) {
+      score = 100;
+    } else if (exactNorms.has(entryStrippedNorm)) {
+      score = 90;
+    } else {
+      let aliasHit = false;
+      for (const ca of candidateAliases) {
+        if (entryStrippedNorm === ca || entryFullNorm === ca || entryAliases.has(ca)) {
+          aliasHit = true;
+          break;
+        }
       }
+      if (!aliasHit) continue;
+      score = 50;
+    }
+
+    // Disambiguate fluid % vs absolute count entries (e.g. Pleural Fluid Neutrophil % vs Neutrophil count)
+    const entryIsPercent = /%|\bpercent\b/i.test(`${label} ${range}`);
+    const entryIsCount = /\bcount\b|10\s*(?:\^|⁹|⁶|¹²)|cells\s*\/\s*l/i.test(`${label} ${range}`);
+    if (wantsPercent && entryIsPercent) score += 20;
+    else if (wantsPercent && entryIsCount && !entryIsPercent) score -= 25;
+    if (wantsCount && entryIsCount) score += 20;
+    else if (wantsCount && entryIsPercent && !entryIsCount) score -= 25;
+
+    if (!bestMatch || score > bestMatch.score) {
+      bestMatch = { label, range, score };
     }
   }
 
-  return null;
+  return bestMatch ? { label: bestMatch.label, range: bestMatch.range } : null;
 }
 
 export function inferPhysicalCanonicalKey(label: string): string | null {
@@ -526,12 +722,13 @@ export function simulateLabNormalFinding(params: {
   requestedLabel: string;
   caseId: string;
   labReferenceRanges?: Record<string, string> | null;
+  contextCategory?: string;
 }): { label: string; value: string; referenceRange?: string } | null {
-  const { requestedLabel, caseId, labReferenceRanges } = params;
+  const { requestedLabel, caseId, labReferenceRanges, contextCategory } = params;
   const clean = requestedLabel.trim();
   if (!clean || NON_SIMULATABLE_DIAGNOSTIC_RE.test(clean)) return null;
 
-  const match = findMatchingReferenceEntry(clean, labReferenceRanges);
+  const match = findMatchingReferenceEntry(clean, labReferenceRanges, [], contextCategory);
   if (!match) return null;
 
   const seed = `${caseId}:diag:${normalizeKey(match.label)}`;
@@ -546,50 +743,68 @@ function isFindingAlreadyCovered(
   source: "physical" | "diagnostic",
   existingItems: ExistingFindingRef[],
   canonKey?: string,
+  targetCategory?: string,
 ): boolean {
   const candNorm = normalizeKey(candidateLabel);
   const candAliases = source === "diagnostic" ? getLabAliases(candidateLabel) : new Set([candNorm]);
+  const candComp = source === "diagnostic" ? detectLabCompartment(candidateLabel, targetCategory) : "blood";
 
   for (const item of existingItems) {
     if (item.source !== source) continue;
     const itemNorm = normalizeKey(item.label);
-    if (itemNorm === candNorm) return true;
 
-    if (source === "physical" && canonKey) {
-      const existingCanon = inferPhysicalCanonicalKey(item.label);
-      if (existingCanon === canonKey) return true;
-      const combined = normalizeKey(`${item.label} ${item.value}`);
-      if (canonKey === "rebreathing" && combined.includes("rebreath")) return true;
-      if (canonKey === "tracheal_auscultation" && combined.includes("trachea")) return true;
-      if (canonKey === "sinus_percussion" && combined.includes("sinus")) return true;
-      if (
-        canonKey === "thoracic_auscultation" &&
-        !itemNorm.includes("rebreath") &&
-        (itemNorm.includes("respiratory auscultat") ||
-          itemNorm.includes("thoracic auscultat") ||
-          itemNorm.includes("auscultation at rest") ||
-          itemNorm.includes("resting auscultat") ||
-          itemNorm.includes("lung sounds") ||
-          itemNorm === "respiratory")
-      ) {
-        return true;
+    if (source === "physical") {
+      if (itemNorm === candNorm) return true;
+      if (canonKey) {
+        const existingCanon = inferPhysicalCanonicalKey(item.label);
+        if (existingCanon === canonKey) return true;
+        const combined = normalizeKey(`${item.label} ${item.value}`);
+        if (canonKey === "rebreathing" && combined.includes("rebreath")) return true;
+        if (canonKey === "tracheal_auscultation" && combined.includes("trachea")) return true;
+        if (canonKey === "sinus_percussion" && combined.includes("sinus")) return true;
+        if (
+          canonKey === "thoracic_auscultation" &&
+          !itemNorm.includes("rebreath") &&
+          (itemNorm.includes("respiratory auscultat") ||
+            itemNorm.includes("thoracic auscultat") ||
+            itemNorm.includes("auscultation at rest") ||
+            itemNorm.includes("resting auscultat") ||
+            itemNorm.includes("lung sounds") ||
+            itemNorm === "respiratory")
+        ) {
+          return true;
+        }
+        if (canonKey === "capillary_refill_time" && /\bcrt\b|capillary refill/.test(combined)) {
+          return true;
+        }
       }
-      if (canonKey === "capillary_refill_time" && /\bcrt\b|capillary refill/.test(combined)) {
-        return true;
-      }
+      continue;
     }
 
-    if (source === "diagnostic") {
-      const itemAliases = getLabAliases(item.label);
-      for (const a of candAliases) {
-        if (itemAliases.has(a)) return true;
-      }
-      // Also avoid duplicating/contradicting an analyte already embedded inline inside a compound line
-      // e.g. "Haematology: Mild eosinophilia (1.4 x 10^9/L); PCV 38%; WBC 8.9 x 10^9/L"
+    // Diagnostic: enforce strict compartment isolation so Tracheal Wash / BALF / Peritoneal /
+    // Pleural / CSF / Synovial / Urinalysis cytology rows (e.g. "Neutrophils", "Lymphocytes",
+    // "Eosinophils") NEVER suppress blood Haematology/Biochemistry analytes!
+    const itemComp = detectLabCompartment(item.label, item.category);
+    if (itemComp !== candComp) continue;
+
+    if (itemNorm === candNorm) return true;
+
+    const itemAliases = getLabAliases(item.label);
+    for (const a of candAliases) {
+      if (itemAliases.has(a)) return true;
+    }
+    // Only scan inline `item.value` on compound blood-panel summary rows (e.g.
+    // "Haematology: Mild eosinophilia (1.4 x 10^9/L); PCV 38%; WBC 8.9 x 10^9/L"),
+    // NEVER on fluid/cytology rows or unrelated single-analyte notes.
+    const isCompoundBloodPanelRow =
+      candComp === "blood" &&
+      /\b(?:hematology|cbc|complete\s+blood\s+count|biochemistry|chemistry|bloodwork|blood\s+work|differential|electrolytes|blood\s+gas)\b/.test(
+        itemNorm,
+      );
+    if (isCompoundBloodPanelRow) {
       const normVal = normalizeKey(item.value);
       for (const a of candAliases) {
         if (a.length >= 2 && new RegExp(`(?:^| )${a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$| )`).test(normVal)) {
-          // Only treat single-letter/2-letter short abbreviations like "na"/"k"/"p" as covered if adjacent to a digit
           if (a.length <= 2) {
             if (new RegExp(`(?:^| )${a} \\d`).test(normVal)) return true;
           } else {
@@ -692,15 +907,23 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     source: "physical" | "diagnostic",
     canonKey?: string,
     referenceRange?: string,
+    category?: string,
   ) => {
-    if (isFindingAlreadyCovered(label, source, allItems, canonKey)) return;
-    const key = `${source === "physical" ? "phys" : "diag"}:${normalizeKey(label)}`;
+    if (isFindingAlreadyCovered(label, source, allItems, canonKey, category)) return;
+    const comp = source === "diagnostic" ? detectLabCompartment(label, category) : "blood";
+    const key =
+      source === "physical"
+        ? `phys:${normalizeKey(label)}`
+        : comp !== "blood"
+          ? `diag:${comp}:${normalizeKey(stripCompartmentPrefix(label) || label)}`
+          : `diag:${normalizeKey(label)}`;
     if (allItems.some((it) => it.key === key)) return;
     const item: SimulatedFindingItem = {
       key,
       label,
       value,
       source,
+      ...(category ? { category } : {}),
       ...(referenceRange ? { referenceRange } : {}),
       simulated: true,
     };
@@ -991,14 +1214,26 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         if (set) candidateAnalytes = Array.from(set);
       }
 
+      const bundleCategory =
+        bundleName === "urinalysis"
+          ? "Urinalysis"
+          : bundleName === "coagulation"
+            ? "Coagulation"
+            : bundleName === "blood_gas"
+              ? "VBG"
+              : undefined;
+
       for (const analyte of candidateAnalytes) {
-        if (isFindingAlreadyCovered(analyte, "diagnostic", allItems)) continue;
+        if (isFindingAlreadyCovered(analyte, "diagnostic", allItems, undefined, bundleCategory)) continue;
         const sim = simulateLabNormalFinding({
           requestedLabel: analyte,
           caseId,
           labReferenceRanges: labRanges,
+          contextCategory: bundleCategory,
         });
-        if (sim) pushSimulated(sim.label, sim.value, "diagnostic", undefined, sim.referenceRange);
+        if (sim) {
+          pushSimulated(sim.label, sim.value, "diagnostic", undefined, sim.referenceRange, bundleCategory);
+        }
       }
     }
   }
@@ -1226,9 +1461,61 @@ export function parseAuthorLabDirectives(params: {
     .filter(Boolean);
 
   const results = new Map<string, AuthorLabOverride>();
+  let currentSectionCompartment: LabCompartment | "non_clinical" = "blood";
+
+  const NON_CLINICAL_SECTION_HEADING_RE =
+    /^(?:#+\s*)?(?:references?|bibliography|further\s+reading|recommended\s+reading|reading\s+list|sources?|evidence\s+(?:base|table)|guidance|clinical\s+guidance|guidelines?|teaching\s+notes?|educator\s+notes?|facilitator\s+notes?|tutor\s+notes?|learning\s+objectives?|discussion\s+questions|case\s+(?:design|metadata)|image\s+(?:provenance|notes?|validation|credits?)|specimen\s+(?:provenance|notes?)|provenance|acknowledgements?|appendix)\b/i;
+
+  const BLOOD_SECTION_HEADING_RE =
+    /^(?:#+\s*|[-*•\d.)]+\s*)?(?:ha?ematology|cbc|complete\s+blood\s+count|biochemistry|serum\s+biochemistry|blood\s*work|blood\s+results?|blood\s+gas|coagulation|electrolytes?)\s*:?$/i;
+
+  const LEUKOCYTE_ABSOLUTE_ONLY_KEYS = new Set([
+    "neutrophils",
+    "lymphocytes",
+    "monocytes",
+    "eosinophils",
+    "basophils",
+  ]);
 
   for (const rawClause of rawClauses) {
     if (rawClause.includes("|") || rawClause.includes("?")) continue;
+
+    const bareHeading = rawClause.replace(/^[-*•\d.)]+\s*/, "").trim();
+    if (bareHeading.length <= 90) {
+      if (NON_CLINICAL_SECTION_HEADING_RE.test(bareHeading)) {
+        currentSectionCompartment = "non_clinical";
+        continue;
+      }
+      if (BLOOD_SECTION_HEADING_RE.test(bareHeading)) {
+        currentSectionCompartment = "blood";
+        continue;
+      }
+      // Track standalone non-blood section headings (e.g. "Tracheal wash cytology:", "BALF:", "Peritoneal fluid:")
+      if (!bareHeading.includes(":") || /:\s*$/.test(bareHeading)) {
+        const headingComp = detectLabCompartment(bareHeading);
+        if (NON_BLOOD_FLUID_COMPARTMENTS.has(headingComp)) {
+          currentSectionCompartment = headingComp;
+          continue;
+        }
+      }
+    }
+
+    // Reset back to blood if an inline clause explicitly opens with "Haematology:" / "Biochemistry:"
+    if (
+      /^(?:[-*•\d.)]+\s*)?(?:ha?ematology|cbc|complete\s+blood\s+count|biochemistry|serum\s+biochemistry|blood\s*work)\s*[:–—-]/i.test(
+        rawClause,
+      )
+    ) {
+      currentSectionCompartment = "blood";
+    }
+
+    if (currentSectionCompartment !== "blood") continue;
+
+    // Skip any single clause that explicitly references a non-blood fluid / parasitology compartment
+    if (NON_BLOOD_FLUID_COMPARTMENTS.has(detectLabCompartment(rawClause))) {
+      continue;
+    }
+
     // Strip leading bullets / panel labels like "- Haematology: neutrophils 9.63..."
     const clause = rawClause
       .replace(/^[-*•\d.)]+\s*/, "")
@@ -1299,6 +1586,11 @@ export function parseAuthorLabDirectives(params: {
         /^((?:[×x*]\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*\/\s*[a-zµμ]+|[%°]|(?:m(?:mol|g|Eq|L|U)|µmol|umol|g|ng|pg|IU|U|K|G|fL|sec(?:onds?)?|s|epg|cells?)\s*(?:\/\s*(?:[a-zµμ]+(?:\^\d+)?|dL|L|mL|uL|µL|hpf))?))/i,
       );
       let unitStr = unitMatch?.[1]?.trim() ?? "";
+      // Never treat cytology percentage counts (e.g. "Neutrophils 45%", "Eosinophils 12%")
+      // as absolute blood haematology counts (which are in × 10⁹/L).
+      if (unitStr === "%" && LEUKOCYTE_ABSOLUTE_ONLY_KEYS.has(matchedSpec.canonical)) {
+        continue;
+      }
       if (!unitStr && refRange) {
         unitStr = extractUnitFromRange(refRange);
       }
@@ -1411,11 +1703,18 @@ export function reconcileWbcWithDifferential<
     label: string;
     value: string;
     source: "physical" | "diagnostic";
+    category?: string;
     referenceRange?: string;
     simulated?: boolean;
   },
 >(items: T[], labReferenceRanges?: Record<string, string> | null): void {
-  const diagItems = items.filter((it) => it.source === "diagnostic");
+  // Only reconcile BLOOD haematology rows — never fold Tracheal Wash / BAL / Pleural /
+  // Peritoneal / CSF cell counts into blood WBC!
+  const diagItems = items.filter(
+    (it) =>
+      it.source === "diagnostic" &&
+      detectLabCompartment(it.label, it.category) === "blood",
+  );
   if (diagItems.length < 2) return;
 
   const wbcAliases = getLabAliases("wbc");

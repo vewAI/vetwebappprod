@@ -201,7 +201,7 @@ export default function NurseSpecializationsPage() {
     }
   };
 
-  const handleRestoreEquine = async (migrateCurrentToVet: boolean) => {
+  const handleRestoreEquine = async (migrateCurrentToVet: boolean, rangesOnly = false) => {
     setRestoringEquine(true);
     setSaveNotice("");
     try {
@@ -214,6 +214,7 @@ export default function NurseSpecializationsPage() {
         },
         body: JSON.stringify({
           species_key: "equine",
+          ...(rangesOnly ? { ranges_only: true } : {}),
           ...(migrateCurrentToVet ? { migrate_current_to_class: "veterinarian" } : {}),
         }),
       });
@@ -224,14 +225,23 @@ export default function NurseSpecializationsPage() {
       }
       await Promise.all([fetchSpecs(), fetchLibraryPersonas()]);
       const migratedName = payload.migratedPersona?.display_name;
-      if (migratedName) {
+      const restoredCount =
+        typeof payload.labRangeCount === "number"
+          ? payload.labRangeCount
+          : Object.keys(DEFAULT_EQUINE_NURSE.lab_reference_ranges).length;
+      if (rangesOnly) {
         setSaveNotice(
-          `Restored Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with full reference ranges, and saved "${migratedName}" under the Vets / Tutors tab.`
+          payload.warning ??
+            `Restored all ${restoredCount} equine lab reference ranges while keeping your custom Nurse prompt and settings.`
+        );
+      } else if (migratedName) {
+        setSaveNotice(
+          `Restored Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with all ${restoredCount} equine lab reference ranges, and saved "${migratedName}" under the Vets / Tutors tab.`
         );
       } else {
         setSaveNotice(
           payload.warning ??
-            `Restored default Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with all equine reference ranges and skills.`
+            `Restored default Equine Nurse (${DEFAULT_EQUINE_NURSE.display_name}) with all ${restoredCount} equine lab reference ranges and skills.`
         );
       }
     } catch (e) {
@@ -242,18 +252,26 @@ export default function NurseSpecializationsPage() {
     }
   };
 
+  const defaultEquineLabCount = Object.keys(DEFAULT_EQUINE_NURSE.lab_reference_ranges).length;
+  const defaultEquineVitalCount = Object.keys(DEFAULT_EQUINE_NURSE.vital_reference_ranges).length;
   const equineSpec = specs.find((s) => s.species_key.trim().toLowerCase() === "equine");
-  const equineNeedsRecovery =
-    !loading &&
-    (!equineSpec ||
-      equineSpec.display_name.trim().toLowerCase() !== DEFAULT_EQUINE_NURSE.display_name.toLowerCase() ||
-      Object.keys(equineSpec.lab_reference_ranges ?? {}).length < 5 ||
-      Object.keys(equineSpec.vital_reference_ranges ?? {}).length < 5);
+  const currentEquineLabCount = Object.keys(equineSpec?.lab_reference_ranges ?? {}).length;
   const equineDisplacedName =
     equineSpec &&
     equineSpec.display_name.trim().toLowerCase() !== DEFAULT_EQUINE_NURSE.display_name.toLowerCase()
       ? equineSpec.display_name.trim()
       : null;
+  const equineMissingFullLabRanges =
+    !loading &&
+    Boolean(equineSpec) &&
+    !equineDisplacedName &&
+    currentEquineLabCount < 100;
+  const equineNeedsRecovery =
+    !loading &&
+    (!equineSpec ||
+      Boolean(equineDisplacedName) ||
+      currentEquineLabCount < 100 ||
+      Object.keys(equineSpec.vital_reference_ranges ?? {}).length < 5);
   const activeLibraryRows = libraryPersonas.filter((p) => isLibraryPersonaRow(p));
   const tabCounts: Record<PersonaAdminTabId, number> = {
     nurses: specs.length,
@@ -402,16 +420,22 @@ export default function NurseSpecializationsPage() {
                 <p className="font-semibold text-amber-950 dark:text-amber-100">
                   {equineDisplacedName
                     ? `Equine Nurse slot currently holds "${equineDisplacedName}"`
-                    : "Default Equine Nurse (Sarah Mitchell) is missing or incomplete"}
+                    : equineMissingFullLabRanges
+                      ? `Equine Nurse currently has only ${currentEquineLabCount} of ${defaultEquineLabCount} lab reference ranges`
+                      : "Default Equine Nurse (Sarah Mitchell) is missing or incomplete"}
                 </p>
                 <p className="text-sm text-amber-900/90 dark:text-amber-200/90">
                   {equineDisplacedName ? (
                     <>
-                      Restore the original Equine Nurse (<strong>{DEFAULT_EQUINE_NURSE.display_name}</strong>, with all 37 equine lab ranges, 16 vital ranges, and 10 skills) while safely moving <strong>{equineDisplacedName}</strong> and their full description into the <strong>Veterinarian</strong> persona class.
+                      Restore the original Equine Nurse (<strong>{DEFAULT_EQUINE_NURSE.display_name}</strong>, with all {defaultEquineLabCount} equine lab ranges, {defaultEquineVitalCount} vital ranges, and {DEFAULT_EQUINE_NURSE.skills.length} skills) while safely moving <strong>{equineDisplacedName}</strong> and their full description into the <strong>Veterinarian</strong> persona class.
+                    </>
+                  ) : equineMissingFullLabRanges ? (
+                    <>
+                      Restore your full {defaultEquineLabCount}-parameter equine reference library (Haematology, Biochemistry, Specialised Assays, Reproduction, ABG/VBG, Coagulation, Electrophoresis, Peritoneal, Tracheal Wash, BALF, CSF, Pleural, Urinalysis, and Synovial Fluid) <strong>without changing your custom Nurse prompt or settings</strong>.
                     </>
                   ) : (
                     <>
-                      Restore the canonical Equine Nurse (<strong>{DEFAULT_EQUINE_NURSE.display_name}</strong>) with all equine skills, vital ranges, and lab reference ranges.
+                      Restore the canonical Equine Nurse (<strong>{DEFAULT_EQUINE_NURSE.display_name}</strong>) with all {defaultEquineLabCount} equine lab reference ranges, {defaultEquineVitalCount} vital ranges, and skills.
                     </>
                   )}
                 </p>
@@ -421,7 +445,7 @@ export default function NurseSpecializationsPage() {
               {equineDisplacedName ? (
                 <Button
                   size="sm"
-                  onClick={() => handleRestoreEquine(true)}
+                  onClick={() => handleRestoreEquine(true, false)}
                   disabled={restoringEquine}
                 >
                   {restoringEquine ? (
@@ -431,10 +455,23 @@ export default function NurseSpecializationsPage() {
                   )}
                   Move {equineDisplacedName} to Veterinarian &amp; Restore Sarah Mitchell
                 </Button>
+              ) : equineMissingFullLabRanges ? (
+                <Button
+                  size="sm"
+                  onClick={() => handleRestoreEquine(false, true)}
+                  disabled={restoringEquine}
+                >
+                  {restoringEquine ? (
+                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  ) : (
+                    <RotateCcw className="h-4 w-4 mr-2" />
+                  )}
+                  Restore All {defaultEquineLabCount} Lab Ranges (Keep Prompt)
+                </Button>
               ) : (
                 <Button
                   size="sm"
-                  onClick={() => handleRestoreEquine(false)}
+                  onClick={() => handleRestoreEquine(false, false)}
                   disabled={restoringEquine}
                 >
                   {restoringEquine ? (

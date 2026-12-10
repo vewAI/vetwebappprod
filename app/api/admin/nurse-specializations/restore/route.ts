@@ -26,6 +26,7 @@ export async function POST(request: NextRequest) {
   }
 
   const speciesKey = typeof body.species_key === "string" ? body.species_key.trim().toLowerCase() : "";
+  const rangesOnly = body.ranges_only === true;
   const migrateClassRaw = body.migrate_current_to_class;
   const migrateToClass: PersonaClassId | null = isPersonaClassId(migrateClassRaw)
     ? migrateClassRaw
@@ -130,21 +131,92 @@ export async function POST(request: NextRequest) {
     migratedPersona = inserted as Record<string, unknown>;
   }
 
-  // 2. Restore the canonical default nurse specialization (e.g. Sarah Mitchell for equine)
-  const restoreRow = {
-    species_key: defaultNurse.species_key,
-    display_name: defaultNurse.display_name,
-    image_url: defaultNurse.image_url,
-    sex: defaultNurse.sex,
-    voice_id: defaultNurse.voice_id,
-    behavior_prompt: defaultNurse.behavior_prompt,
-    skills: defaultNurse.skills,
-    lab_reference_ranges: defaultNurse.lab_reference_ranges,
-    vital_reference_ranges: defaultNurse.vital_reference_ranges,
-    common_pathologies: defaultNurse.common_pathologies,
-    metadata: defaultNurse.metadata,
-    updated_at: new Date().toISOString(),
+  // 2. Restore either full canonical default OR reference ranges only (preserving
+  //    custom behavior_prompt, display_name, portrait, voice, skills, and bundles).
+  const existingLabRanges =
+    currentRow?.lab_reference_ranges &&
+    typeof currentRow.lab_reference_ranges === "object" &&
+    !Array.isArray(currentRow.lab_reference_ranges)
+      ? (currentRow.lab_reference_ranges as Record<string, string>)
+      : {};
+  const existingVitalRanges =
+    currentRow?.vital_reference_ranges &&
+    typeof currentRow.vital_reference_ranges === "object" &&
+    !Array.isArray(currentRow.vital_reference_ranges)
+      ? (currentRow.vital_reference_ranges as Record<string, string>)
+      : {};
+
+  // Legacy 37-row seed keys superseded by compartmentalised defaults
+  const LEGACY_SUPERSEDED_KEYS = new Set([
+    "hemoglobin",
+    "bun",
+    "ph (venous)",
+    "pco2 (venous)",
+    "tp (peritoneal)",
+    "wbc (peritoneal)",
+  ]);
+  const defaultLabLower = new Set(
+    Object.keys(defaultNurse.lab_reference_ranges).map((k) => k.trim().toLowerCase()),
+  );
+  const preservedCustomLabRanges: Record<string, string> = {};
+  for (const [k, v] of Object.entries(existingLabRanges)) {
+    const low = k.trim().toLowerCase();
+    if (!low || defaultLabLower.has(low) || LEGACY_SUPERSEDED_KEYS.has(low)) continue;
+    if (typeof v === "string" && v.trim()) {
+      preservedCustomLabRanges[k] = v;
+    }
+  }
+  const mergedLabRanges: Record<string, string> = {
+    ...defaultNurse.lab_reference_ranges,
+    ...preservedCustomLabRanges,
   };
+  const mergedVitalRanges: Record<string, string> = {
+    ...defaultNurse.vital_reference_ranges,
+    ...existingVitalRanges,
+  };
+
+  const restoreRow =
+    rangesOnly && currentRow
+      ? {
+          species_key: defaultNurse.species_key,
+          display_name: currentRow.display_name || defaultNurse.display_name,
+          image_url: currentRow.image_url ?? defaultNurse.image_url,
+          sex: currentRow.sex || defaultNurse.sex,
+          voice_id: currentRow.voice_id || defaultNurse.voice_id,
+          behavior_prompt:
+            typeof currentRow.behavior_prompt === "string" && currentRow.behavior_prompt.trim()
+              ? currentRow.behavior_prompt
+              : defaultNurse.behavior_prompt,
+          skills:
+            Array.isArray(currentRow.skills) && currentRow.skills.length > 0
+              ? currentRow.skills
+              : defaultNurse.skills,
+          lab_reference_ranges: mergedLabRanges,
+          vital_reference_ranges: mergedVitalRanges,
+          common_pathologies:
+            Array.isArray(currentRow.common_pathologies) && currentRow.common_pathologies.length > 0
+              ? currentRow.common_pathologies
+              : defaultNurse.common_pathologies,
+          metadata:
+            currentRow.metadata && typeof currentRow.metadata === "object" && !Array.isArray(currentRow.metadata)
+              ? currentRow.metadata
+              : defaultNurse.metadata,
+          updated_at: new Date().toISOString(),
+        }
+      : {
+          species_key: defaultNurse.species_key,
+          display_name: defaultNurse.display_name,
+          image_url: defaultNurse.image_url,
+          sex: defaultNurse.sex,
+          voice_id: defaultNurse.voice_id,
+          behavior_prompt: defaultNurse.behavior_prompt,
+          skills: defaultNurse.skills,
+          lab_reference_ranges: defaultNurse.lab_reference_ranges,
+          vital_reference_ranges: defaultNurse.vital_reference_ranges,
+          common_pathologies: defaultNurse.common_pathologies,
+          metadata: defaultNurse.metadata,
+          updated_at: new Date().toISOString(),
+        };
 
   const { data: restored, error: restoreErr } = await supabase
     .from("nurse_specializations")
@@ -186,6 +258,8 @@ export async function POST(request: NextRequest) {
     specialization: restored,
     migratedPersona,
     refreshedCases,
+    rangesOnly,
+    labRangeCount: Object.keys(mergedLabRanges).length,
     warning,
   });
 }

@@ -313,7 +313,7 @@ describe("Live Result Panel pipeline regression tests", () => {
       expect(saa).toBeDefined();
       const saaNum = Number(saa?.value.match(/^\d+(?:\.\d+)?/)?.[0]);
       expect(saaNum).toBeGreaterThan(0);
-      expect(saaNum).toBeLessThan(10);
+      expect(saaNum).toBeLessThan(20);
 
       // Authored heart rate & temperature were NOT requested, so they must stay hidden
       expect(items.some((i) => i.label.toLowerCase().includes("heart rate"))).toBe(false);
@@ -362,8 +362,8 @@ describe("Live Result Panel pipeline regression tests", () => {
       const pcvData = await pcvRes.json();
       expect(pcvData.items.map((i: { label: string }) => i.label)).toEqual(["PCV"]);
       const pcvVal = Number(pcvData.items[0].value.match(/^\d+/)?.[0]);
-      expect(pcvVal).toBeGreaterThanOrEqual(32);
-      expect(pcvVal).toBeLessThanOrEqual(53);
+      expect(pcvVal).toBeGreaterThanOrEqual(28);
+      expect(pcvVal).toBeLessThanOrEqual(44);
 
       // 2. Full CBC / haematology request: keeps authored Eosinophils + simulates normal equine CBC analytes
       const cbcRes = await POST(
@@ -383,7 +383,7 @@ describe("Live Result Panel pipeline regression tests", () => {
       const eos = cbcItems.find((i) => i.label.toLowerCase() === "eosinophils");
       expect(eos?.value).toBe("1.4 x 10^9/L");
       expect(cbcItems.some((i) => i.label === "WBC")).toBe(true);
-      expect(cbcItems.some((i) => i.label === "PCV")).toBe(true);
+      expect(cbcItems.some((i) => i.label === "PCV" || i.label === "Haematocrit (Hct)")).toBe(true);
       expect(cbcItems.some((i) => i.label === "Platelets")).toBe(true);
       expect(cbcItems.some((i) => i.label === "Neutrophils")).toBe(true);
       // Should NOT leak biochemistry (e.g. AST, BUN) when only haematology was requested
