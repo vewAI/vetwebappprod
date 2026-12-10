@@ -33,6 +33,7 @@ export type UseGeminiLiveResult = {
   switchPersona: (persona: PersonaInstruction, conversationContext?: string) => void;
   sendContext: (context: string) => void;
   sendPacingUpdate: (note: string) => void;
+  sendPanelStatusUpdate: (note: string) => void;
   interrupt: () => void;
   setOnAudio: (cb: ((chunk: ArrayBuffer) => void) | null) => void;
   setOnInterrupted: (cb: (() => void) | null) => void;
@@ -679,6 +680,10 @@ export function useGeminiLive(
     serviceRef.current?.sendPacingUpdate(note);
   }, []);
 
+  const sendPanelStatusUpdate = useCallback((note: string) => {
+    serviceRef.current?.sendPanelStatusUpdate?.(note);
+  }, []);
+
   const interrupt = useCallback(() => {
     serviceRef.current?.interrupt();
     if (personaRef.current && pendingAssistantRef.current) {
@@ -731,6 +736,7 @@ export function useGeminiLive(
     switchPersona,
     sendContext,
     sendPacingUpdate,
+    sendPanelStatusUpdate,
     interrupt,
     setOnAudio,
     setOnInterrupted,

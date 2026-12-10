@@ -11,7 +11,7 @@ export type ClinicalMsgSnapshot = {
 };
 
 export const RETRY_OR_PANEL_FOLLOWUP_RE =
-  /\b(?:check\s+again|look\s+again|re[\s-]?check|double[\s-]?check|try\s+again|check\s+the\s+(?:file|record|notes?|results?)|missing(?:\s+from)?|not\s+(?:in|on|showing|appearing)(?:\s+(?:the\s+|my\s+)?panel)?|did(?:n't| not)\s+(?:show|appear|update)|update\s+(?:the\s+|my\s+)?panel|(?:add|put|send|show)\s+(?:it|that|them|those)\s+(?:to|in|into|on)\s+(?:the\s+|my\s+)?panel|read\s+(?:it|that|them)\s+(?:out|aloud)|relay(?:\s+(?:it|that|them))?|repeat(?:\s+(?:it|that|them))?|still\s+not\s+(?:there|showing|available))\b/i;
+  /\b(?:check\s+again|look\s+again|re[\s-]?check|double[\s-]?check|try\s+again|check\s+the\s+(?:file|record|notes?|results?)|missing(?:\s+from)?|not\s+(?:in|on|showing|appearing|displayed)(?:\s+(?:the\s+|my\s+)?panel)?|did(?:n't| not)\s+(?:show|appear|update|display)|update\s+(?:the\s+|my\s+)?panel|(?:add|put|send|show|display)\s+(?:it|that|them|those)(?:\s+(?:up|to|in|into|on)(?:\s+(?:the\s+|my\s+)?panel)?)?|display\s+(?:the|her|his|its)\s+\w+|bring\s+(?:it|that|them|those)\s+up|read\s+(?:it|that|them)\s+(?:out|aloud)|relay(?:\s+(?:it|that|them))?|repeat(?:\s+(?:it|that|them))?|still\s+not\s+(?:there|showing|displayed|available))\b/i;
 
 const PURE_CONVERSATIONAL_RE =
   /^(?:h(?:i|ello|ey)(?:\s+[a-z.]+){0,3}|good\s+(?:morning|afternoon|evening)(?:\s+[a-z.]+){0,3}|thank(?:s|\s+you)(?:\s+(?:so\s+much|very\s+much|[a-z]+))?|ok(?:ay)?|yes|no|yeah|yep|nope|sure|got\s+it|alright|right|great|fine|sounds\s+good|understood|cheers|bye|goodbye)[.!?\s]*$/i;
@@ -20,7 +20,7 @@ const PURE_AVAILABILITY_QUESTION_RE =
   /\b(?:what|which)\s+(?:tests?|labs?|results?|diagnostics?|panels?|findings?|exams?|parameters?|records?)\s+(?:do\s+(?:we|you)\s+have|are\s+(?:available|recorded|ready|in\s+the\s+file))\b/i;
 
 const EXPLICIT_REQUEST_PHRASE_RE =
-  /\b(?:can\s+(?:i|we)|could\s+(?:i|we|you)|may\s+(?:i|we)|(?:i|we)(?:'d|\s+would)\s+like|please\s+(?:run|check|get|give|show|add|send|do|perform|pull|provide|order|upload|release)|let(?:'s|\s+us)\s+(?:run|check|do|get|perform|order)|what(?:'s|\s+is|\s+are)\s+(?:the|her|his|its)\s+\w+|give\s+(?:me|us)|show\s+(?:me|us)|send\s+(?:me|us|over)|pull\s+up|add\s+(?:the|her|his|a|an)\s+\w+|(?:run|do|check|perform|order|release)\s+(?:a|an|the|her|his|its)\s+\w+|results?\s+(?:for|of)\s+\w+)\b/i;
+  /\b(?:can\s+(?:i|we|you)|could\s+(?:i|we|you)|may\s+(?:i|we)|(?:i|we)(?:'d|\s+would)\s+like|please\s+(?:run|check|get|give|show|display|add|send|do|perform|pull|provide|order|upload|release)|let(?:'s|\s+us)\s+(?:run|check|do|get|perform|order)|what(?:'s|\s+is|\s+are)\s+(?:the|her|his|its)\s+\w+|give\s+(?:me|us)|show\s+(?:me|us)|display\s+(?:the|her|his|its|a|an|it|that|them)?\s*\w*|send\s+(?:me|us|over)|pull\s+up|bring\s+up|add\s+(?:the|her|his|a|an)\s+\w+|(?:run|do|check|perform|order|release)\s+(?:a|an|the|her|his|its)\s+\w+|results?\s+(?:for|of)\s+\w+)\b/i;
 
 const NURSE_DECLARATIVE_RELEASE_SIGNAL_RE =
   /\b(?:panel|added|recorded|uploaded|updated|released|here\s+(?:is|are)|results?\s+(?:is|are|shows?|for)|epg|negative|positive|larva\w*|no\s+(?:growth|eggs?|ova|larva\w*|parasites?|significant\s+growth)|growth|strongyle\w*|dictyocaul\w*|cytolog\w*|neutrophil\w*|eosinophil\w*|\d)\b/i;

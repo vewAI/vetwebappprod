@@ -306,7 +306,9 @@ export function buildWorkupProgressContext(params: {
     );
     const upcoming = allStageTitles.slice(currentStageIndex + 1).filter(Boolean);
     if (upcoming.length > 0) {
-      lines.push(`- Upcoming later stages: ${upcoming.join(" -> ")}`);
+      lines.push(
+        `- Upcoming later stages (INTERNAL ONLY — do NOT mention, preview, or recommend these stages or their tests until reached): ${upcoming.join(" -> ")}`,
+      );
     }
   }
 
@@ -336,7 +338,7 @@ export function buildWorkupProgressContext(params: {
   }
   if (missingBasics.length > 0) {
     lines.push(
-      `- Missing baseline steps before invasive/advanced procedures (tracheal wash, BAL, endoscopy, centesis, biopsy): ${missingBasics.join(", ")}.`,
+      `- Missing baseline steps before any invasive/advanced procedure (ONLY mention if the student proposes one prematurely — never name unrequested procedures yourself): ${missingBasics.join(", ")}.`,
     );
   }
 

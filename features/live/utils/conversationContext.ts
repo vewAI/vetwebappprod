@@ -81,6 +81,18 @@ export function buildConversationContext(
     );
   }
 
+  if (isNurse && findings !== undefined) {
+    const nurseStatusBlock =
+      findings.length > 0
+        ? [
+            "[RESULT PANEL STATUS — ALREADY DISPLAYED in the student's Result Panel right now:]",
+            ...findings.slice(-40).map((f) => `- [${f.source === "physical" ? "Exam" : "Lab/Diag"}] ${f.label}`),
+            "IMPORTANT: Every item listed above is ALREADY visible in the student's Result Panel. If the student asks for an item that is already listed above, do NOT say 'wait, I will provide them' — calmly confirm it is already in their Result Panel (e.g. 'Those are already in your Result Panel, Doctor — let me know if you need me to read any of them aloud.'). Only read a value aloud if the student says it is missing from their panel or asks you to read it aloud.",
+          ].join("\n")
+        : "[RESULT PANEL STATUS: Nothing has been added to the student's Result Panel yet.]";
+    blocks.push(nurseStatusBlock);
+  }
+
   if (isVet && findings !== undefined) {
     const statusBlock =
       findings.length > 0

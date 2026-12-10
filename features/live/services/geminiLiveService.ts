@@ -306,6 +306,26 @@ export class GeminiLiveService {
     });
   }
 
+  sendPanelStatusUpdate(note: string): void {
+    if (!this.session || !note.trim()) return;
+
+    // Silent Result Panel state sync for the active Nurse/Lab Tech session:
+    // turnComplete: false updates the model's awareness without speaking or interrupting.
+    this.session.sendClientContent({
+      turns: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: `[RESULT PANEL SYNC — silent state update, do NOT speak this note aloud or interrupt]\n${note}`,
+            },
+          ],
+        },
+      ],
+      turnComplete: false,
+    });
+  }
+
   interrupt(): void {
     if (!this.session) return;
 

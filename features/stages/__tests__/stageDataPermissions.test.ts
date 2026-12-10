@@ -192,7 +192,7 @@ describe("Tutor Result Panel status sync in buildConversationContext", () => {
     { id: "2", role: "assistant", content: "Results released.", personaRoleKey: "veterinary-nurse", displayRole: "Veterinary Nurse", timestamp: "2026-12-04T12:00:05Z" },
   ];
 
-  it("appends revealed Result Panel items for veterinarian viewer only", () => {
+  it("appends full Result Panel values for veterinarian, label-only display awareness for nurse, and nothing for owner", () => {
     const tutorCtx = buildConversationContext(msgs, {
       viewerRoleKey: "veterinarian",
       revealedFindings: [
@@ -210,7 +210,15 @@ describe("Tutor Result Panel status sync in buildConversationContext", () => {
       viewerRoleKey: "veterinary-nurse",
       revealedFindings: [{ label: "Heart rate", value: "36 bpm", source: "physical" }],
     });
-    expect(nurseCtx).not.toContain("[RESULT PANEL STATUS");
+    expect(nurseCtx).toContain("ALREADY DISPLAYED in the student's Result Panel");
+    expect(nurseCtx).toContain("- [Exam] Heart rate");
+    expect(nurseCtx).not.toContain("36 bpm");
+
+    const ownerCtx = buildConversationContext(msgs, {
+      viewerRoleKey: "owner",
+      revealedFindings: [{ label: "Heart rate", value: "36 bpm", source: "physical" }],
+    });
+    expect(ownerCtx).not.toContain("[RESULT PANEL STATUS");
   });
 
   it("explicitly informs the Tutor when no Result Panel findings have been obtained yet", () => {

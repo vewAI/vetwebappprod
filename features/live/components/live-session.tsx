@@ -1900,6 +1900,8 @@ export function LiveSession({
   const liveHasPendingInput = Boolean(live.pendingInput);
   const liveSendText = live.sendText;
   const liveSendPacingUpdate = live.sendPacingUpdate;
+  const liveSendPanelStatusUpdate = live.sendPanelStatusUpdate;
+  const lastSyncedNursePanelSigRef = useRef<string>("");
   const liveMessagesRef = useRef(live.messages);
   liveMessagesRef.current = live.messages;
   const liveStatusRef = useRef(liveStatus);
@@ -1908,6 +1910,35 @@ export function LiveSession({
   liveIsSpeakingRef.current = liveIsSpeaking;
   const liveHasPendingInputRef = useRef(liveHasPendingInput);
   liveHasPendingInputRef.current = liveHasPendingInput;
+
+  // Keep the active Nurse/Lab Tech silently synchronized with every parameter
+  // currently displayed in the Result Panel (`turnComplete: false`) so they
+  // immediately know when respiratory or lab results have already been provided
+  // instead of replying "wait, I will provide them".
+  useEffect(() => {
+    if (!isViewingClinicalStaff || liveStatus !== "connected") {
+      lastSyncedNursePanelSigRef.current = "";
+      return;
+    }
+    if (revealedFindings.length === 0) return;
+    const panelSig = `${activePersonaKey}|${progress.currentStageIndex}|${revealedFindings.map((f) => f.key).join(",")}`;
+    if (panelSig === lastSyncedNursePanelSigRef.current) return;
+    lastSyncedNursePanelSigRef.current = panelSig;
+    const labelList = revealedFindings
+      .slice(-40)
+      .map((f) => `${f.label} (${f.source === "physical" ? "Exam" : "Lab/Diag"})`)
+      .join(", ");
+    liveSendPanelStatusUpdate(
+      `The following items are ALREADY displayed in the student's Result Panel right now: ${labelList}. If the student asks for any of these again, calmly confirm they are already visible in the Result Panel instead of saying you still need to provide them. Only read a specific value aloud if the student explicitly says it is missing from their panel or asks you to read it aloud.`,
+    );
+  }, [
+    isViewingClinicalStaff,
+    liveStatus,
+    activePersonaKey,
+    progress.currentStageIndex,
+    revealedFindings,
+    liveSendPanelStatusUpdate,
+  ]);
 
   useEffect(() => {
     if (stageTimerMode !== "suggested") {

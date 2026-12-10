@@ -105,10 +105,25 @@ export function extractFindingsFromDetails(details: string): { physical: string;
   // 3. Generic fallback for non-numbered teaching case documents (e.g.
   //    "History and examination", "Clinical examination", "Initial investigations",
   //    "Haematology", "Faecal worm egg count", "Baermann test", "Tracheal wash", "BAL").
-  if (!physical || !diagnostic) {
-    const flex = extractFlexibleFindingsFromDetails(details);
-    if (!physical && flex.physical) physical = flex.physical;
-    if (!diagnostic && flex.diagnostic) diagnostic = flex.diagnostic;
+  //    Always merge specialised diagnostic blocks (FWEC, Baermann, etc.) from the
+  //    flexible parser even when Section 5 produced some entries so standalone
+  //    headings outside Section 5 are never missed.
+  const flex = extractFlexibleFindingsFromDetails(details);
+  if (!physical && flex.physical) physical = flex.physical;
+  if (!diagnostic && flex.diagnostic) {
+    diagnostic = flex.diagnostic;
+  } else if (diagnostic && flex.diagnostic) {
+    const existingLow = diagnostic.toLowerCase();
+    const extraDiagLines = flex.diagnostic
+      .split("\n")
+      .filter((line) => {
+        const clean = line.trim();
+        if (!clean) return false;
+        return !existingLow.includes(clean.toLowerCase().slice(0, 40));
+      });
+    if (extraDiagLines.length > 0) {
+      diagnostic = `${diagnostic}\n${extraDiagLines.join("\n")}`;
+    }
   }
 
   return { physical, diagnostic };
@@ -130,7 +145,7 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
       currentDiagProse.length > 0
     ) {
       const combined = currentDiagProse.join(" ").trim();
-      if (combined.length >= 6) {
+      if (combined.length >= 2 || /\d/.test(combined)) {
         diagLines.push(`${currentDiagHeading}: ${combined.slice(0, 600)}`);
       }
     }
@@ -246,9 +261,9 @@ function extractFlexibleFindingsFromDetails(details: string): { physical: string
         !isNonResultTeachingLine(cleanedDiagLine.replace(/^[-*•]\s*/, ""))
       ) {
         // Capture plain non-colon prose paragraphs directly beneath a specific test
-        // heading (e.g. "Tracheal wash — 5 min\n28% eosinophils, 42% macrophages...").
+        // heading (including concise lines such as "0 epg", "< 50 epg", "Negative").
         const stripped = cleanedDiagLine.replace(/^[-*•]\s*/, "").trim();
-        if (stripped.length >= 6 && currentDiagProse.length < 6) {
+        if ((stripped.length >= 2 || /\d/.test(stripped)) && currentDiagProse.length < 6) {
           currentDiagProse.push(stripped);
         }
       }
@@ -1488,16 +1503,38 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
       const trimmedPlain = line.trim().replace(/\*\*/g, "");
       if (!trimmedPlain) continue;
       const headerMatch = trimmedPlain.match(
-        /^(?:#+\s*|[-*•]\s*)?(?:stage\s+\d+\s*[:.\-–—]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC|FEC|Fa?ecal\s+(?:Worm\s+)?Egg\s+Count(?:\s*\((?:FWEC|FEC)\))?|Fa?ecal\s+(?:Flotation|Parasitology)|McMaster(?:\s+Test)?|Baermann(?:\s+(?:Test|Sedimentation))?|Tracheal\s+(?:Wash|Aspirate)|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?|BAL|Endoscopy|Radiographs?|Ultrasound|Cytology|PCR|Bacterial\s+Culture)(?:\s*[—–-]\s*\d+\s*min(?:ute)?s?)?:?$/i,
+        /^(?:#+\s*|[-*•]\s*)?(?:(?:stage|part)\s+\d+\s*[:.\-–—]\s*)?(?:(?:parasitology|initial\s+investigations?|investigations?|diagnostics?)\s*[:/\-–—]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC(?:\s*\([^)]{2,40}\))?|FEC(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Worm\s+)?Egg\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Flotation|Parasitology)|McMaster(?:\s+Test)?|Baermann(?:\s+(?:Test|Sedimentation))?|Tracheal\s+(?:Wash|Aspirate)|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?|BAL|Endoscopy|Radiographs?|Ultrasound|Cytology|PCR|Bacterial\s+Culture)(?:\s+results?)?(?:\s*[—–-]\s*\d+\s*min(?:ute)?s?)?:?$/i,
       );
       if (headerMatch) {
         currentCategory = headerMatch[1].trim();
         continue;
       }
       const isSpecificTestCategory =
-        /^(?:fwec|fec|fa?ecal\s+(?:worm\s+)?egg|fa?ecal\s+(?:flotation|parasitology)|mcmaster|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal\b|endoscop|radiograph|ultrasound|cytology|pcr\b|bacterial\s+culture)/i.test(
+        /\b(?:fwec|fec|fa?ecal\s+(?:worm\s+)?egg|fa?ecal\s+count|fa?ecal\s+(?:flotation|parasitology)|mcmaster|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal\b|endoscop|radiograph|ultrasound|cytology|pcr\b|bacterial\s+culture)/i.test(
           currentCategory,
         );
+      // Check whole-line no-colon specialised diagnostic formats BEFORE splitting on ` - `
+      // so lines like "FWEC - 0 epg (no strongyle eggs)" or "Faecal worm egg count - negative"
+      // are never split apart and discarded.
+      const wholeLinePart = trimmedPlain.replace(/^[-*•]\s*/, "").trim();
+      const noColonSpecialTestRe =
+        /^(fa?ecal\s+(?:worm\s+)?egg\s+count(?:\s*\((?:fwec|fec)\))?|fa?ecal\s+count(?:\s*\((?:fwec|fec)\))?|fwec(?:\s*\([^)]{2,40}\))?|fec|strongyle\s+eggs?(?:\s+count)?|parascaris\s+eggs?|mcmaster(?:\s+fa?ecal\s+egg\s+count)?|baermann(?:\s+(?:test|sedimentation))?|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage(?:\s*\(bal\))?|bal(?:\s+cytology)?)\s*(?:[=—–-]\s*|\s+(?=(?:[<>≤≥~≈]?\s*\d|negative|positive|none|no\s+|zero|nil|absent|present|normal|wnl|low|moderate|high|mild|marked|detected|undetected|dictyocaulus|strongyle|parascaris|cyathostomin|larva|eggs?|neutrophil|eosinophil|macrophage)))/i;
+      const wholeNoColonMatch = !wholeLinePart.includes(":")
+        ? wholeLinePart.match(noColonSpecialTestRe)
+        : null;
+      if (wholeNoColonMatch) {
+        const lbl = wholeNoColonMatch[1].trim();
+        const rawRest = wholeLinePart.slice(wholeNoColonMatch[0].length).trim();
+        const cleanedVal = stripUrlsAndCitations(rawRest);
+        if (cleanedVal && !cleanedVal.includes("?") && !isResourceOrUrlEntry(lbl, cleanedVal)) {
+          entries.push({
+            label: lbl,
+            value: cleanedVal,
+            category: currentCategory || lbl,
+          });
+          continue;
+        }
+      }
       const parts = trimmedPlain.replace(/\r?\n/g, " - ").split(/\s-\s+/);
       for (const partRaw of parts) {
         const part = partRaw.trim().replace(/^[-*•]\s*/, "");
@@ -1527,9 +1564,7 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
 
         // Handle no-colon specialised diagnostic lines (e.g. "FWEC 350 epg",
         // "Faecal worm egg count — 0 epg (<200)", "Baermann test = Dictyocaulus larvae seen")
-        const noColonTestMatch = part.match(
-          /^(fa?ecal\s+(?:worm\s+)?egg\s+count(?:\s*\((?:fwec|fec)\))?|fwec|fec|strongyle\s+eggs?(?:\s+count)?|parascaris\s+eggs?|mcmaster(?:\s+fa?ecal\s+egg\s+count)?|baermann(?:\s+(?:test|sedimentation))?|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage(?:\s*\(bal\))?|bal(?:\s+cytology)?)\s*(?:[=—–-]\s*|\s+(?=(?:[<>≤≥~≈]?\s*\d|negative|positive|none|no\s+|zero|nil|absent|present|normal|wnl|low|moderate|high|mild|marked|detected|undetected|dictyocaulus|strongyle|parascaris|cyathostomin|larva|eggs?|neutrophil|eosinophil|macrophage)))/i,
-        );
+        const noColonTestMatch = part.match(noColonSpecialTestRe);
         if (noColonTestMatch) {
           const lbl = noColonTestMatch[1].trim();
           const rawRest = part.slice(noColonTestMatch[0].length).trim();
@@ -1549,13 +1584,13 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
         if (isSpecificTestCategory && !part.includes("?")) {
           const cleanedVal = stripUrlsAndCitations(part);
           if (
-            cleanedVal.length >= 2 &&
+            (cleanedVal.length >= 2 || /\d/.test(cleanedVal)) &&
             cleanedVal.length <= 280 &&
             !isResourceOrUrlEntry("", cleanedVal) &&
             !/^(?:ask|prompt|quiz|discuss|tell|explain|do\s+not|never|if\s+the\s+student|when\s+the\s+student|tutor|teaching|learning|objective|note|hint|timing|duration|suggested)\b/i.test(
               cleanedVal,
             ) &&
-            /(?:\d|\b(?:epg|eggs?|negative|positive|none|no\s+(?:eggs?|ova|larva\w*|parasites?|growth|abnormalit\w*)|nil|zero|normal|wnl|unremarkable|larva\w*|strongyle\w*|dictyocaulus|parascaris|cyathostomin\w*|eosinophil\w*|neutrophil\w*|macrophage\w*|mucus|bacteria|detected|seen|observed|identified)\b)/i.test(
+            /(?:\d|\b(?:epg|eggs?|negative|positive|none|no\s+(?:eggs?|ova|larva\w*|parasites?|worm\w*|strongyle\w*|growth|abnormalit\w*)|nil|zero|normal|wnl|unremarkable|larva\w*|strongyle\w*|dictyocaulus|parascaris|cyathostomin\w*|eosinophil\w*|neutrophil\w*|macrophage\w*|mucus|bacteria|detected|seen|observed|identified|within\s+normal)\b)/i.test(
               cleanedVal,
             )
           ) {
@@ -1976,6 +2011,98 @@ function diagEntryIdentityKey(label: string, category?: string): string {
     return `${catNorm}:${labelNorm}`;
   }
   return labelNorm;
+}
+
+const PROSE_FALLBACK_DIAG_PATTERNS: Record<string, RegExp> = {
+  fwec: /\b(?:fwec|fec\b|fa?ecal\s+(?:worm\s+)?egg\s+count|fa?ecal\s+count|worm\s+egg\s+count|eggs?\s*(?:per|\/)\s*g|\bepg\b|mcmaster|strongyle\s+eggs?)\b/i,
+  baermann: /\b(?:ba?ermann|dictyocaulus\s+arnfieldi|lungworm\s+larva\w*)\b/i,
+  tracheal_wash: /\b(?:trach(?:eal)?\s+(?:wash|aspirate)|transtracheal\s+(?:wash|aspirate)|\bttw\b|\btta\b)\b/i,
+  bal: /\b(?:broncho[\s-]*alveolar\s+lavage|\bbal\b|\bbalf\b)\b/i,
+  cytology: /\b(?:cytolog\w*)\b/i,
+  pcr_culture: /\b(?:bacterial\s+culture|culture\s+and\s+sensitivity|microbiolog\w*|nasopharyngeal\s+swab|\bpcr\b)\b/i,
+  xray: /\b(?:radiograph\w*|x\s*-?\s*rays?)\b/i,
+  ultrasound: /\b(?:ultrasound|sonogram|echocardiograph\w*)\b/i,
+  endoscopy: /\b(?:endoscop\w*|bronchoscop\w*|tracheoscop\w*|guttural\s+pouch\s+endoscop\w*)\b/i,
+};
+
+const PROSE_FACTUAL_RESULT_SIGNAL_RE =
+  /(?:\d|\b(?:epg|negative|positive|none|no\s+(?:eggs?|ova|larva\w*|strongyle\w*|parasites?|worm\w*|growth|significant\s+growth|abnormalit\w*|lesions?)|nil|zero|normal|wnl|unremarkable|detected|undetected|seen|observed|identified|absent|present|low|moderate|high|mild|marked|eosinophil\w*|neutrophil\w*|macrophage\w*|strongyle\w*|dictyocaul\w*|larva\w*|growth|within\s+normal)\b)/i;
+
+const PROSE_NON_RESULT_INSTRUCTION_RE =
+  /\b(?:do\s+not\s+(?:ask|explain|quiz|interpret|speak|release|volunteer)|never\s+(?:ask|explain|quiz|interpret|read\s+out|volunteer)|ask\s+the\s+student|tell\s+the\s+student|direct\s+the\s+student|click\s+the\s+nurse|next\s+stage|learning\s+objective|if\s+the\s+student|when\s+the\s+student|would\s+you\s+like|consider\s+(?:a|an|running|performing)|recommend(?:ed)?\s+(?:to|for|if)|should\s+be\s+(?:performed|run|ordered|collected)|collect\s+\d|submit\s+\d|used\s+to\s+detect|not\s+(?:recorded|available|performed|run|unlocked))\b/i;
+
+/**
+ * Deterministic prose fallback strictly for explicitly requested specialised
+ * diagnostics (e.g. FWEC, Baermann) authored as narrative sentences inside
+ * `details`, `diagnostic_findings`, or persona/stage instructions when
+ * structured `label: value` parsing missed them.
+ */
+function extractProseDiagnosticFromCorpus(
+  diagKey: string,
+  corpusTexts: readonly string[],
+): FindingsEntry | null {
+  const testRe = PROSE_FALLBACK_DIAG_PATTERNS[diagKey];
+  if (!testRe) return null;
+  const displayLabel = DIAG_DISPLAY_LABELS[diagKey] ?? capitalizeLabel(diagKey.replace(/_/g, " "));
+
+  for (const src of corpusTexts) {
+    if (!src || !src.trim()) continue;
+    const rawLines = src.split(/\r?\n/);
+    for (let i = 0; i < rawLines.length; i++) {
+      const cleanedLine = stripUrlsAndCitations(rawLines[i].replace(/\*\*/g, "").trim());
+      if (!cleanedLine || cleanedLine.includes("?")) continue;
+      if (isResourceOrUrlEntry("", cleanedLine)) continue;
+      if (!testRe.test(cleanedLine)) continue;
+
+      // Split long paragraphs into individual sentences so we only pull the
+      // factual sentence describing the requested test (never neighboring tests).
+      const sentences = cleanedLine
+        .split(/(?<=[.!])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const sentence of sentences) {
+        if (sentence.includes("?")) continue;
+        if (PROSE_NON_RESULT_INSTRUCTION_RE.test(sentence)) continue;
+        if (!testRe.test(sentence)) continue;
+        if (PROSE_FACTUAL_RESULT_SIGNAL_RE.test(sentence) && sentence.length <= 320) {
+          // Strip redundant leading test title ("FWEC: ..." / "Faecal worm egg count - ...")
+          const trimmedVal = sentence
+            .replace(
+              /^(?:[-*•]\s*)?(?:fa?ecal\s+(?:worm\s+)?egg\s+count(?:\s*\([^)]{2,30}\))?|fa?ecal\s+count|fwec(?:\s*\([^)]{2,30}\))?|fec|ba?ermann(?:\s+test)?|trach(?:eal)?\s+(?:wash|aspirate)|broncho[\s-]*alveolar\s+lavage(?:\s*\(bal\))?|bal|cytology|bacterial\s+culture)\s*(?:[:=—–-]\s*|(?:is|was|shows?|showed|came\s+back|revealed|returned|demonstrated)\s+)/i,
+              "",
+            )
+            .trim();
+          const finalVal = stripUrlsAndCitations(trimmedVal || sentence);
+          if (finalVal && !isResourceOrUrlEntry(displayLabel, finalVal)) {
+            return {
+              label: displayLabel,
+              value: finalVal,
+              category: displayLabel,
+            };
+          }
+        }
+      }
+
+      // Also check the immediate next non-empty line when the current line was a
+      // bare prose heading (e.g. "Faecal worm egg count (Moredun)\nNegative, 0 epg").
+      for (let j = i + 1; j < Math.min(rawLines.length, i + 3); j++) {
+        const nextLine = stripUrlsAndCitations(rawLines[j].replace(/\*\*/g, "").trim());
+        if (!nextLine) continue;
+        if (nextLine.includes("?")) break;
+        if (isResourceOrUrlEntry("", nextLine)) continue;
+        if (PROSE_NON_RESULT_INSTRUCTION_RE.test(nextLine)) break;
+        if (PROSE_FACTUAL_RESULT_SIGNAL_RE.test(nextLine) && nextLine.length <= 280) {
+          return {
+            label: displayLabel,
+            value: nextLine.replace(/^[-*•]\s*/, "").trim(),
+            category: displayLabel,
+          };
+        }
+        break;
+      }
+    }
+  }
+  return null;
 }
 
 const ASSISTANT_REFUSAL_OR_GREETING_RE =
@@ -2569,6 +2696,48 @@ export async function POST(request: Request) {
     };
 
     const { detItems, detNotRecorded } = runDeterministicMatch();
+
+    // Deterministic prose fallback for explicitly requested specialised tests (e.g. FWEC,
+    // Baermann) authored as narrative sentences or irregular headings inside case/nurse
+    // instructions, details, or diagnostic_findings so the Result Panel displays them in ~1 ms.
+    if (diagAllowed && effectiveAuthoredDiagKeys.size > 0) {
+      const proseCorpus = [
+        personaInstrForCase["veterinary-nurse"] ?? "",
+        personaInstrForCase["lab-technician"] ?? "",
+        nurseProfile?.behaviorPrompt ?? "",
+        isPlaceholderDiag ? "" : rawDiagText,
+        detailsText,
+        stagePromptText,
+        personaInstrForCase.veterinarian ?? "",
+        descText,
+      ].filter((s) => s.trim().length > 0);
+
+      for (const dk of effectiveAuthoredDiagKeys) {
+        if (!PROSE_FALLBACK_DIAG_PATTERNS[dk]) continue;
+        const alreadyFound = detItems.some(
+          (it) =>
+            it.source === "diagnostic" &&
+            (findMatchingSynonymKeys(it.label, DIAG_SYNONYMS).has(dk) ||
+              doesEntryBelongToPanel(it.label, dk, it.category)),
+        );
+        if (alreadyFound) continue;
+        const extracted = extractProseDiagnosticFromCorpus(dk, proseCorpus);
+        if (!extracted || isGarbageEntry(extracted.label, extracted.value)) continue;
+        const cleanVal = stripUrlsAndCitations(cleanValue(extracted.value));
+        if (!cleanVal) continue;
+        const identity = diagEntryIdentityKey(extracted.label, extracted.category);
+        const dedupeKey = `diag:${identity}`;
+        if (!detItems.some((it) => it.key === dedupeKey)) {
+          detItems.push({
+            key: dedupeKey,
+            label: capitalizeLabel(extracted.label),
+            value: normalizeSpokenNumbersToDigits(cleanVal),
+            source: "diagnostic",
+            ...(extracted.category ? { category: extracted.category } : {}),
+          });
+        }
+      }
+    }
 
     // Detect when the student explicitly requested a diagnostic test during a physical-only stage
     // (e.g. Stage 1 "History and examination" configured with allow_diagnostics: false) so the
