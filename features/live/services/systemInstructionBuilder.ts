@@ -616,7 +616,20 @@ function buildClinicalDataSection(
     sections.push(`\nPhysical Examination Findings:\n${formatPhysicalExamFindingsForClinicalData(caseItem.physicalExamFindings)}`);
   }
 
-  if (caseItem.diagnosticFindings && !isPlaceholderCaseFieldValue(caseItem.diagnosticFindings) && allowDiagnostics) {
+  const structuredFindingTitles = (caseItem.structuredFindings ?? [])
+    .map((block) => (typeof block?.title === "string" ? block.title.trim() : ""))
+    .filter(Boolean);
+
+  if (allowDiagnostics && structuredFindingTitles.length > 0) {
+    // Structured per-test chunks: never inject the values. Give the persona the
+    // test index only, and let `/api/live/findings` release one test at a time.
+    sections.push(
+      `\nAvailable diagnostic tests (INDEX ONLY — results are released one test at a time through the Result Panel):\n${structuredFindingTitles.join(", ")}`,
+    );
+    sections.push(
+      "DIAGNOSTIC TEST ISOLATION: Never recite, summarise, list, or volunteer the values of tests the student has not explicitly requested. Release only the single test the student asks for. If they ask for several tests, release them one at a time as separate requests.",
+    );
+  } else if (caseItem.diagnosticFindings && !isPlaceholderCaseFieldValue(caseItem.diagnosticFindings) && allowDiagnostics) {
     const safeDiag = isTutor
       ? caseItem.diagnosticFindings
       : stripTutorQuestionsAndTeachingNotes(stripExternalLinksAndReferences(caseItem.diagnosticFindings));

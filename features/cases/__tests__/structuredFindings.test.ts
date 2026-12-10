@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vitest";
+import {
+  isGenericSingleFindingBlock,
+  matchStructuredFindings,
+  normalizeStructuredFindings,
+  parseDiagnosticFindingsText,
+  readStructuredFindings,
+  serializeStructuredFindingsToText,
+  slugifyFindingId,
+  withStructuredFindings,
+  type StructuredFindingBlock,
+} from "@/features/cases/models/structuredFindings";
+
+const PASTED = `Haematology (CBC)
+WBC 9.8 x10^9/L (5.5-12.5)
+Neutrophils 6.1 x10^9/L (2.5-7.0)
+
+Biochemistry
+Creatinine 210 umol/L (60-180)
+Urea 8.4 mmol/L (2.5-6.5)
+
+Abdominal ultrasound
+Moderate amount of free abdominal fluid; small intestinal wall mildly thickened.`;
+
+describe("structured diagnostic findings", () => {
+  it("splits pasted/legacy diagnostic text into one block per test heading", () => {
+    const blocks = parseDiagnosticFindingsText(PASTED);
+
+    expect(blocks.map((block) => block.title)).toEqual([
+      "Haematology (CBC)",
+      "Biochemistry",
+      "Abdominal ultrasound",
+    ]);
+    expect(blocks.map((block) => block.id)).toEqual(["haematology_cbc", "biochemistry", "abdominal_ultrasound"]);
+    expect(blocks[0].content).toContain("WBC 9.8 x10^9/L");
+    expect(blocks[2].content).toContain("free abdominal fluid");
+    // Values never move into a different block.
+    expect(blocks[1].content).not.toContain("WBC");
+    expect(blocks[1].content).not.toContain("ultrasound");
+  });
+
+  it("splits markdown headings and 'Heading: value' lines, and keeps a single generic block when no heading exists", () => {
+    const markdown = parseDiagnosticFindingsText("## Haematology\nWBC 9.8\n\n## Biochemistry\nCreatinine 210");
+    expect(markdown).toHaveLength(2);
+    expect(markdown[0].id).toBe("haematology");
+
+    const labelled = parseDiagnosticFindingsText("Haematology: WBC 9.8\nBiochemistry: Creatinine 210");
+    expect(labelled).toHaveLength(2);
+    expect(labelled[1].content).toBe("Creatinine 210");
+
+    const flat = parseDiagnosticFindingsText("All results were within normal limits.");
+    expect(flat).toHaveLength(1);
+    expect(isGenericSingleFindingBlock(flat)).toBe(true);
+  });
+
+  it("round-trips through settings JSON and keeps diagnostic_findings text readable", () => {
+    const blocks = parseDiagnosticFindingsText(PASTED);
+    const settings = withStructuredFindings({ selected_persona_roles: ["veterinary-nurse"] }, blocks);
+
+    expect(settings.selected_persona_roles).toEqual(["veterinary-nurse"]);
+    const read = readStructuredFindings(settings);
+    expect(read.map((block) => block.id)).toEqual(["haematology_cbc", "biochemistry", "abdominal_ultrasound"]);
+
+    const text = serializeStructuredFindingsToText(read);
+    expect(text).toContain("Biochemistry\nCreatinine 210 umol/L (60-180)");
+    expect(isGenericSingleFindingBlock(read)).toBe(false);
+
+    // Re-parsing the concatenated text recovers the same test headings.
+    expect(parseDiagnosticFindingsText(text).map((block) => block.id)).toEqual([
+      "haematology_cbc",
+      "biochemistry",
+      "abdominal_ultrasound",
+    ]);
+  });
+
+  it("drops the settings key when there are no blocks and rejects malformed entries", () => {
+    expect(withStructuredFindings({ keep: true }, [])).toEqual({ keep: true });
+    expect(normalizeStructuredFindings([null, 3, { title: "", content: "" }, { title: "Urinalysis", content: "SG 1.030" }])).toEqual([
+      { id: "urinalysis", title: "Urinalysis", content: "SG 1.030" },
+    ]);
+    expect(readStructuredFindings(undefined)).toEqual([]);
+    expect(slugifyFindingId("Haematology (CBC)")).toBe("haematology_cbc");
+  });
+
+  it("releases only the requested test block, never every block", () => {
+    const blocks = parseDiagnosticFindingsText(PASTED);
+
+    const biochem = matchStructuredFindings(blocks, "Can I see the biochemistry results please?");
+    expect(biochem.map((block) => block.id)).toEqual(["biochemistry"]);
+
+    const cbc = matchStructuredFindings(blocks, "what were the CBC values");
+    expect(cbc.map((block) => block.id)).toEqual(["haematology_cbc"]);
+
+    const ultrasound = matchStructuredFindings(blocks, "anything on the abdominal ultrasound?");
+    expect(ultrasound.map((block) => block.id)).toEqual(["abdominal_ultrasound"]);
+
+    // Unrelated request releases nothing.
+    expect(matchStructuredFindings(blocks, "hello, how is the patient doing?")).toEqual([]);
+
+    // Analyte-only request finds the block that owns it.
+    const analyte = matchStructuredFindings(blocks, "was creatinine high?");
+    expect(analyte.map((block) => block.id)).toEqual(["biochemistry"]);
+  });
+
+  it("matches bundles and aliases deterministically", () => {
+    const blocks: StructuredFindingBlock[] = [
+      { id: "haematology", title: "Haematology (CBC)", content: "WBC 9.8" },
+      { id: "biochemistry", title: "Biochemistry", content: "Creatinine 210" },
+      { id: "fwec", title: "Faecal worm egg count", content: "0 epg" },
+    ];
+
+    expect(matchStructuredFindings(blocks, "can I have the bloodwork?").map((b) => b.id)).toEqual([
+      "haematology",
+      "biochemistry",
+    ]);
+    expect(matchStructuredFindings(blocks, "FWEC please").map((b) => b.id)).toEqual(["fwec"]);
+    expect(matchStructuredFindings(blocks, "fecal egg count").map((b) => b.id)).toEqual(["fwec"]);
+  });
+});

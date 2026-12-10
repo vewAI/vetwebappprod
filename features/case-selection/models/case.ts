@@ -1,5 +1,6 @@
 import type { CaseMediaItem } from "@/features/cases/models/caseMedia";
 import type { CasePersonaInstructions } from "@/features/cases/utils/casePersonaFields";
+import type { StructuredFindingBlock } from "@/features/cases/models/structuredFindings";
 
 export type Case = {
     id: string
@@ -24,6 +25,8 @@ export type Case = {
     physicalExamFindings?: string
     learningObjectives?: string
     diagnosticFindings?: string
+    /** Per-test diagnostic chunks from `cases.settings.structured_findings`. */
+    structuredFindings?: StructuredFindingBlock[]
     details?: string
     patientName?: string
     patientBreed?: string

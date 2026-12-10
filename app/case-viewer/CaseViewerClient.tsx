@@ -35,6 +35,14 @@ import {
   isCaseFieldVisibleForPersonas,
 } from "@/features/cases/utils/casePersonaFields";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
+import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
+import {
+  parseDiagnosticFindingsText,
+  readStructuredFindings,
+  serializeStructuredFindingsToText,
+  withStructuredFindings,
+  type StructuredFindingBlock,
+} from "@/features/cases/models/structuredFindings";
 
 type CaseRecord = Record<string, unknown>;
 
@@ -467,6 +475,20 @@ export default function CaseViewerClient() {
 
   const updateField = (field: string, value: string) => {
     setFormState((prev) => (prev ? { ...prev, [field]: value } : prev));
+  };
+
+  /** Edits the per-test chunks and keeps `diagnostic_findings` text in sync. */
+  const updateStructuredFindings = (blocks: StructuredFindingBlock[]) => {
+    setFormState((prev) => {
+      if (!prev) return prev;
+      const settings = withStructuredFindings(prev["settings"], blocks);
+      const text = serializeStructuredFindingsToText(blocks);
+      return {
+        ...prev,
+        settings,
+        ...(text ? { diagnostic_findings: text } : {}),
+      };
+    });
   };
 
   const applyPublished = (isPublished: boolean) => {
@@ -1426,6 +1448,28 @@ export default function CaseViewerClient() {
             if (meta.isAvatarSelector) {
               // Skip legacy avatar selectors - they're replaced by PersonaEditor
               return null;
+            }
+
+            if (key === "diagnostic_findings") {
+              const storedBlocks = readStructuredFindings(formState["settings"]);
+              const editorBlocks =
+                storedBlocks.length > 0
+                  ? storedBlocks
+                  : parseDiagnosticFindingsText(formatValue(rawValue, true));
+              return (
+                <div key={key}>
+                  <StructuredFindingsEditor
+                    blocks={editorBlocks}
+                    onChange={updateStructuredFindings}
+                    legacyText={formatValue(rawValue, true)}
+                    readOnly={!editable}
+                    label={meta.label}
+                    help={meta.help}
+                    helpId={helpId}
+                    badge={badgeNode}
+                  />
+                </div>
+              );
             }
 
             if (meta.multiline) {

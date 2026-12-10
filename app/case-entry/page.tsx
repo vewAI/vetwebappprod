@@ -17,6 +17,12 @@ import {
   isCaseFieldVisibleForPersonas,
 } from "@/features/cases/utils/casePersonaFields";
 import { CaseMediaEditor } from "@/features/cases/components/case-media-editor";
+import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
+import {
+  parseDiagnosticFindingsText,
+  serializeStructuredFindingsToText,
+  type StructuredFindingBlock,
+} from "@/features/cases/models/structuredFindings";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
 import {
   CasePersonaSelector,
@@ -117,6 +123,7 @@ export default function CaseEntryForm() {
   const [error, setError] = useState("");
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [mediaItems, setMediaItems] = useState<CaseMediaItem[]>([]);
+  const [structuredFindings, setStructuredFindings] = useState<StructuredFindingBlock[]>([]);
   const [savedCaseId, setSavedCaseId] = useState<string>("");
 
   const [verificationResult, setVerificationResult] = useState<CaseVerificationResult | null>(null);
@@ -266,6 +273,19 @@ export default function CaseEntryForm() {
       return prev;
     });
   }, []);
+
+  // Split pasted / AI-filled diagnostic text into per-test cards as soon as it
+  // arrives, unless the author already typed into the cards.
+  const structuredFindingsSourceRef = useRef("");
+  useEffect(() => {
+    const text = form.diagnostic_findings ?? "";
+    if (!text.trim()) return;
+    if (structuredFindingsSourceRef.current === text) return;
+    structuredFindingsSourceRef.current = text;
+    setStructuredFindings((prev) =>
+      prev.some((block) => block.content.trim()) ? prev : parseDiagnosticFindingsText(text),
+    );
+  }, [form.diagnostic_findings]);
 
   // Auto-assign and load specialized nurse when species changes (defaults to Equine)
   useEffect(() => {
@@ -762,6 +782,11 @@ export default function CaseEntryForm() {
     try {
       const payload: Record<string, unknown> = { ...form };
       payload["media"] = mediaItems;
+      const blocksWithContent = structuredFindings.filter((block) => block.content.trim().length > 0);
+      if (blocksWithContent.length > 0) {
+        payload["_structuredFindings"] = blocksWithContent;
+        payload["diagnostic_findings"] = serializeStructuredFindingsToText(blocksWithContent);
+      }
       payload["_selectedPersonaRoles"] = selectedPersonaRoles;
       if (saveExtractedStages && extractedStages.length > 0) {
         payload["_extractedStages"] = extractedStages;
@@ -1212,6 +1237,22 @@ Remain collaborative, use everyday language, and avoid offering your own medical
               {meta.personaBadge}
             </span>
           ) : null;
+
+          if (key === "diagnostic_findings") {
+            return (
+              <div key={key}>
+                <StructuredFindingsEditor
+                  blocks={structuredFindings}
+                  onChange={setStructuredFindings}
+                  legacyText={form.diagnostic_findings ?? ""}
+                  label={meta.label}
+                  help={meta.help}
+                  helpId={helpId}
+                  badge={badgeNode}
+                />
+              </div>
+            );
+          }
 
           if (meta.options && meta.options.length > 0) {
             return (

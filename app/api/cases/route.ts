@@ -25,6 +25,11 @@ import {
   moveCasePersonaInstructionFields,
 } from "@/features/cases/utils/casePersonaFields";
 import { normalizeExtractedStages } from "@/features/stages/services/stageExtractor";
+import {
+  normalizeStructuredFindings,
+  serializeStructuredFindingsToText,
+  withStructuredFindings,
+} from "@/features/cases/models/structuredFindings";
 import { validatePersonaVoices, type PersonaVoiceEntry } from "@/features/personas/utils/personaVoiceValidation";
 
 let openaiInstance: OpenAi | null = null;
@@ -51,8 +56,33 @@ function normalizeIncomingMedia(raw: unknown): CaseMediaItem[] {
   });
 }
 
+/**
+ * Moves per-test diagnostic chunks into `settings.structured_findings` and keeps
+ * `diagnostic_findings` as a readable concatenation for legacy readers.
+ */
+function moveStructuredFindingsFields(body: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...body };
+  const hasIncoming = Object.prototype.hasOwnProperty.call(next, "_structuredFindings");
+  const raw = hasIncoming ? next["_structuredFindings"] : next["structured_findings"];
+  delete next["_structuredFindings"];
+  if (!hasIncoming && !Object.prototype.hasOwnProperty.call(next, "structured_findings")) {
+    return next;
+  }
+  delete next["structured_findings"];
+
+  const blocks = normalizeStructuredFindings(raw);
+  next["settings"] = withStructuredFindings(next["settings"], blocks);
+  const text = serializeStructuredFindingsToText(blocks);
+  if (text) {
+    next["diagnostic_findings"] = text;
+  }
+  return next;
+}
+
 function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknown> {
-  const next = moveCasePersonaInstructionFields(moveCaseAuthorFields(body));
+  const next = moveStructuredFindingsFields(
+    moveCasePersonaInstructionFields(moveCaseAuthorFields(body)),
+  );
 
   // Remove temporary UI-only fields that aren't database columns
   delete next["_ownerPersonaConfig"];
@@ -65,6 +95,7 @@ function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknow
   delete next["custom_personas"];
   delete next["_extractedStages"];
   delete next["extracted_stages"];
+  delete next["structured_findings"];
 
   // patient_breed: normalize and mirror to settings so it is always preserved
   if (next["patient_breed"] !== undefined && next["patient_breed"] !== "") {

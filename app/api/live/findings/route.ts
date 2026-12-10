@@ -320,6 +320,14 @@ import {
   getCaseSelectedPersonaRoles,
 } from "@/features/cases/utils/casePersonaFields";
 import {
+  isGenericSingleFindingBlock,
+  matchStructuredFindings,
+  readStructuredFindings,
+  serializeStructuredFindingsToText,
+  structuredFindingEntries,
+  type StructuredFindingBlock,
+} from "@/features/cases/models/structuredFindings";
+import {
   isNonOwnerTutorTeamRoles,
   resolveStageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
@@ -2555,6 +2563,23 @@ export async function POST(request: Request) {
     let physText = isPlaceholderPhys ? "" : rawPhysText;
     let diagText = isPlaceholderDiag ? "" : rawDiagText;
 
+    // Structured per-test chunks (`cases.settings.structured_findings`): release
+    // ONLY the test(s) the student asked for. A case that stores chunks keeps no
+    // other diagnostic values in play here, so an unrelated request can never
+    // dump every test. Legacy cases (no chunks, or one unnamed catch-all block)
+    // keep the existing free-text parser untouched.
+    const structuredFindings = readStructuredFindings((caseRow as Record<string, unknown>).settings);
+    const hasStructuredFindings =
+      diagAllowed && structuredFindings.length > 0 && !isGenericSingleFindingBlock(structuredFindings);
+    let structuredMatchedBlocks: StructuredFindingBlock[] = [];
+    if (hasStructuredFindings) {
+      const structuredQuery = [userText, latestUserText, assistantText]
+        .filter((part) => typeof part === "string" && part.trim().length > 0)
+        .join("\n");
+      structuredMatchedBlocks = matchStructuredFindings(structuredFindings, structuredQuery);
+      diagText = serializeStructuredFindingsToText(structuredMatchedBlocks);
+    }
+
     const caseSpeciesKey = resolveCaseSpeciesKey(caseRow as Record<string, unknown>);
     const nurseProfile = await loadNurseReferenceProfile(adminReadDb, caseId, caseSpeciesKey);
 
@@ -2656,6 +2681,17 @@ export async function POST(request: Request) {
 
     const personaInstrForCase = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
     const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
+    if (hasStructuredFindings && structuredMatchedBlocks.length > 0) {
+      // Structured chunks bypass the free-text heading rules: build exact
+      // `label: value` entries for the requested test only.
+      const existingLabels = new Set(diagEntries.map((entry) => normalizeForMatch(entry.label)));
+      for (const entry of structuredFindingEntries(structuredMatchedBlocks)) {
+        const norm = normalizeForMatch(entry.label);
+        if (existingLabels.has(norm)) continue;
+        existingLabels.add(norm);
+        diagEntries.push(entry);
+      }
+    }
     if (diagAllowed && detailsDiagEntries.length > 0) {
       const existingDiagNorms = new Set(
         diagEntries.map((e) => diagEntryIdentityKey(e.label, e.category)).filter(Boolean),

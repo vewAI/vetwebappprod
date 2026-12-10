@@ -3,6 +3,7 @@ import type { Case } from "../models/case";
 import { normalizeCaseMedia } from "@/features/cases/models/caseMedia";
 import { getCaseAuthorDetails, getCaseCreatorUserId } from "@/features/cases/utils/caseAuthorship";
 import { getCasePersonaInstructions, getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
+import { readStructuredFindings } from "@/features/cases/models/structuredFindings";
 
 // Use shared singleton Supabase client to avoid multiple GoTrue instances
 
@@ -292,6 +293,7 @@ export function mapDbCaseToCase(dbCase: DbCase): Case {
     physicalExamFindings: dbCase.physical_exam_findings ?? undefined,
     learningObjectives: dbCase.learning_objectives ?? undefined,
     diagnosticFindings: dbCase.diagnostic_findings ?? undefined,
+    structuredFindings: readStructuredFindings(dbCase.settings),
     details: dbCase.details ?? undefined,
     patientName: dbCase.patient_name ?? undefined,
     patientBreed: dbCase.patient_breed ?? (dbCase as any).settings?.patient_breed ?? undefined,

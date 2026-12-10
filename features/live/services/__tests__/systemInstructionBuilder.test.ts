@@ -71,6 +71,29 @@ describe("buildPersonaSystemInstruction", () => {
     expect(result.systemInstruction).toContain("PERSONA IDENTITY (STRICT)");
   });
 
+  it("injects only the structured test index, never the values, and forbids dumping unrequested tests", () => {
+    const structuredCase: Case = {
+      ...caseItem,
+      diagnosticFindings: "Haematology\nWBC 9.8 x10^9/L\n\nBiochemistry\nCreatinine 210 umol/L",
+      structuredFindings: [
+        { id: "haematology", title: "Haematology (CBC)", content: "WBC 9.8 x10^9/L (5.5-12.5)" },
+        { id: "biochemistry", title: "Biochemistry", content: "Creatinine 210 umol/L (60-180)" },
+      ],
+    };
+
+    const result = buildPersonaSystemInstruction({
+      caseItem: structuredCase,
+      stage: { ...stage, settings: { stage_type: "laboratory" } },
+      personaRoleKey: "veterinary-nurse",
+    });
+
+    expect(result.systemInstruction).toContain("Available diagnostic tests (INDEX ONLY");
+    expect(result.systemInstruction).toContain("Haematology (CBC), Biochemistry");
+    expect(result.systemInstruction).toContain("DIAGNOSTIC TEST ISOLATION");
+    expect(result.systemInstruction).not.toContain("9.8 x10^9/L");
+    expect(result.systemInstruction).not.toContain("210 umol/L");
+  });
+
   it("omits diagnostic findings from clinical data during history and physical exam stages", () => {
     const caseWithBoth: Case = {
       ...caseItem,
