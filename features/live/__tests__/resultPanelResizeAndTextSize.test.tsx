@@ -1,0 +1,231 @@
+// @vitest-environment jsdom
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import {
+  TestResultsPanel,
+  type RevealedFinding,
+} from "@/features/live/components/test-results-panel";
+
+const SAMPLE_FINDINGS: RevealedFinding[] = [
+  {
+    key: "diag:neutrophils",
+    label: "Neutrophils",
+    value: "9.63 × 10⁹/L",
+    referenceRange: "2.7–6.7 × 10⁹/L",
+    source: "diagnostic",
+    revealedAt: 1,
+    abnormalFlag: "high",
+  },
+];
+
+function mountPanel(findings: RevealedFinding[] = SAMPLE_FINDINGS) {
+  (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+    true;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(React.createElement(TestResultsPanel, { findings, defaultOpen: true }));
+  });
+  return {
+    container,
+    unmount() {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? (map.get(key) ?? null) : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+describe("TestResultsPanel adjustable size and text-size controls", () => {
+  beforeEach(() => {
+    Object.defineProperty(window, "localStorage", {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("scales text size up/down via A+/A−, resets to 100%, and persists across remounts", () => {
+    const first = mountPanel();
+    const content = first.container.querySelector('[data-testid="result-panel-content"]') as HTMLElement;
+    const dec = first.container.querySelector('[data-testid="result-panel-text-decrease"]') as HTMLButtonElement;
+    const inc = first.container.querySelector('[data-testid="result-panel-text-increase"]') as HTMLButtonElement;
+    const reset = first.container.querySelector('[data-testid="result-panel-text-reset"]') as HTMLButtonElement;
+
+    expect(content.style.fontSize).toBe("0.75rem");
+    expect(reset.textContent).toBe("100%");
+    expect(dec.disabled).toBe(true);
+    expect(inc.disabled).toBe(false);
+
+    // Increase twice -> 135% (1rem)
+    act(() => {
+      inc.click();
+    });
+    act(() => {
+      inc.click();
+    });
+    expect(content.style.fontSize).toBe("1rem");
+    expect(reset.textContent).toBe("135%");
+    expect(dec.disabled).toBe(false);
+
+    // Increase once more -> max 150% (1.125rem)
+    act(() => {
+      inc.click();
+    });
+    expect(content.style.fontSize).toBe("1.125rem");
+    expect(reset.textContent).toBe("150%");
+    expect(inc.disabled).toBe(true);
+    first.unmount();
+
+    // Remount restores persisted 150% scale
+    const second = mountPanel();
+    const restoredContent = second.container.querySelector(
+      '[data-testid="result-panel-content"]',
+    ) as HTMLElement;
+    const restoredReset = second.container.querySelector(
+      '[data-testid="result-panel-text-reset"]',
+    ) as HTMLButtonElement;
+    expect(restoredContent.style.fontSize).toBe("1.125rem");
+    expect(restoredReset.textContent).toBe("150%");
+
+    // Clicking the percentage resets back to 100%
+    act(() => {
+      restoredReset.click();
+    });
+    expect(restoredContent.style.fontSize).toBe("0.75rem");
+    expect(restoredReset.textContent).toBe("100%");
+    second.unmount();
+  });
+
+  it("expands/restores via single click and resizes via keyboard arrow keys on the corner handle", () => {
+    const mounted = mountPanel();
+    const popover = mounted.container.querySelector(
+      '[data-testid="result-panel-popover"]',
+    ) as HTMLElement;
+    const expandBtn = mounted.container.querySelector(
+      '[data-testid="result-panel-expand-toggle"]',
+    ) as HTMLButtonElement;
+    const handle = mounted.container.querySelector(
+      '[data-testid="result-panel-resize-handle"]',
+    ) as HTMLButtonElement;
+
+    expect(popover.style.width).toBe("576px");
+
+    // Expand toggle widens and sets explicit height
+    act(() => {
+      expandBtn.click();
+    });
+    expect(parseInt(popover.style.width, 10)).toBeGreaterThan(700);
+    expect(parseInt(popover.style.height, 10)).toBeGreaterThan(500);
+
+    // Restore toggle returns to default width
+    act(() => {
+      expandBtn.click();
+    });
+    expect(popover.style.width).toBe("576px");
+
+    // Keyboard resize: ArrowLeft widens (+32px), ArrowUp increases height (+32px)
+    act(() => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(popover.style.width).toBe("608px");
+
+    const heightAfterLeft = parseInt(popover.style.height, 10);
+    act(() => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(parseInt(popover.style.height, 10)).toBe(heightAfterLeft + 32);
+
+    // Persisted dimensions survive remount
+    mounted.unmount();
+    const remounted = mountPanel();
+    const restoredPopover = remounted.container.querySelector(
+      '[data-testid="result-panel-popover"]',
+    ) as HTMLElement;
+    expect(restoredPopover.style.width).toBe("608px");
+    remounted.unmount();
+  });
+
+  it("supports pointer drag resizing without accidentally closing the panel", () => {
+    const mounted = mountPanel();
+    const popover = mounted.container.querySelector(
+      '[data-testid="result-panel-popover"]',
+    ) as HTMLElement;
+    const handle = mounted.container.querySelector(
+      '[data-testid="result-panel-resize-handle"]',
+    ) as HTMLButtonElement;
+
+    // Mock initial bounding box
+    popover.getBoundingClientRect = () =>
+      ({
+        width: 576,
+        height: 400,
+        top: 200,
+        left: 600,
+        right: 1176,
+        bottom: 600,
+        x: 600,
+        y: 200,
+        toJSON: () => {},
+      }) as DOMRect;
+
+    const PE = typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent;
+    act(() => {
+      handle.dispatchEvent(
+        new PE("pointerdown", { bubbles: true, button: 0, clientX: 600, clientY: 200 }),
+      );
+    });
+    act(() => {
+      handle.dispatchEvent(
+        new PE("pointermove", { bubbles: true, button: 0, clientX: 480, clientY: 110 }),
+      );
+    });
+    // Dragging left by 120px and up by 90px increases width & height cleanly
+    expect(popover.style.width).toBe("696px");
+    expect(popover.style.height).toBe("490px");
+
+    act(() => {
+      handle.dispatchEvent(
+        new PE("pointerup", { bubbles: true, button: 0, clientX: 480, clientY: 110 }),
+      );
+    });
+    // Panel stays open after drag release
+    expect(
+      mounted.container.querySelector('[data-testid="result-panel-popover"]'),
+    ).not.toBeNull();
+    mounted.unmount();
+  });
+});
