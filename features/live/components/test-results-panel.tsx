@@ -105,7 +105,7 @@ export function TestResultsPanel({
         onClick={() => setIsOpen((prev) => !prev)}
         className={cn(
           "h-10 gap-2 px-3",
-          glow && "ring-2 ring-yellow-400 shadow-[0_0_20px_rgba(250,204,21,0.7)] animate-pulse",
+          glow && "ring-2 ring-emerald-700 dark:ring-emerald-400 shadow-[0_0_20px_rgba(4,120,87,0.55)] animate-pulse",
         )}
         title="Result Panel"
       >
@@ -117,7 +117,7 @@ export function TestResultsPanel({
           </span>
         ) : totalNotices > 0 ? (
           <span
-            className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-white"
+            className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-700 px-1 text-[10px] font-semibold text-white"
             title={`${totalNotices} notice(s) in Result Panel`}
           >
             !
@@ -268,26 +268,26 @@ export function TestResultsPanel({
                   {heldForWorkup.map((item) => (
                     <div
                       key={item.key}
-                      className="rounded-md border border-amber-400/60 bg-amber-50/70 dark:bg-amber-950/30 px-2.5 py-2"
+                      className="rounded-md border border-emerald-700/40 bg-emerald-50/90 dark:border-emerald-500/40 dark:bg-emerald-950/40 px-2.5 py-2"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200">
                           Held — check first-opinion steps first
                         </p>
                         {onReleaseHeldItem && (
                           <button
                             type="button"
                             onClick={() => onReleaseHeldItem(item.key)}
-                            className="text-[10px] font-semibold underline text-amber-900 dark:text-amber-100 hover:opacity-80 shrink-0"
+                            className="text-[10px] font-semibold underline text-emerald-900 dark:text-emerald-100 hover:opacity-80 shrink-0"
                           >
                             Release anyway
                           </button>
                         )}
                       </div>
-                      <p className="text-xs font-medium text-amber-950 dark:text-amber-50 mt-0.5">
+                      <p className="text-xs font-medium text-emerald-950 dark:text-emerald-50 mt-0.5">
                         {item.label}
                       </p>
-                      <p className="text-xs text-amber-900/85 dark:text-amber-200/90 mt-0.5">
+                      <p className="text-xs text-emerald-900/90 dark:text-emerald-100/90 mt-0.5">
                         {item.message}
                       </p>
                     </div>

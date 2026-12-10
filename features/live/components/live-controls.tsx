@@ -290,10 +290,10 @@ export function LiveControls({
                     isTimeLow
                       ? "stroke-red-500 drop-shadow-[0_0_8px_rgba(239,68,68,0.9)] animate-pulse"
                       : timerMode === "suggested" && (isOvertime || isTimeApproaching)
-                        ? "stroke-amber-400"
+                        ? "stroke-amber-500"
                         : timerMode === "suggested"
                           ? "stroke-sky-400"
-                          : "stroke-yellow-400",
+                          : "stroke-emerald-700 dark:stroke-emerald-400",
                   )}
                   strokeDasharray={157.08}
                   strokeDashoffset={157.08 * (1 - (stageProgress ?? 1))}
@@ -403,9 +403,9 @@ export function LiveControls({
             onClick={onAdvanceStage}
             className={cn(
               "gap-2 rounded-full px-4",
-              "border-yellow-400/50 text-yellow-400 hover:bg-yellow-400/10",
+              "border-emerald-700/50 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 hover:text-emerald-900 dark:border-emerald-400/50 dark:bg-emerald-950/40 dark:text-emerald-200 dark:hover:bg-emerald-900/60",
               stageTimeReachedHint &&
-                "border-amber-400 bg-amber-500/15 text-amber-600 dark:text-amber-300 ring-2 ring-amber-400/40",
+                "border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800 hover:text-white dark:border-emerald-400 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-500 ring-2 ring-emerald-700/35 dark:ring-emerald-400/40",
               showAdvanceHint && "animate-pulse",
             )}
           >

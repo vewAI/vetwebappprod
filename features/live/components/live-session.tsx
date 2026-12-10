@@ -2540,7 +2540,7 @@ export function LiveSession({
 
         {/* P3.8: Idle indicator */}
         {isIdle && (
-          <div className="mx-4 mb-1 rounded-md bg-amber-50 dark:bg-amber-950/20 px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400 text-center animate-in fade-in duration-500">
+          <div className="mx-4 mb-1 rounded-md border border-emerald-700/25 bg-emerald-50 dark:border-emerald-500/35 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-200 text-center animate-in fade-in duration-500">
             Still connected, waiting for you…
           </div>
         )}
@@ -2558,8 +2558,8 @@ export function LiveSession({
 
         {/* P3.4: Stage advance confirmation banner */}
         {showAdvanceConfirm && nextStage && (
-          <div role="alert" className="mx-4 mb-2 rounded-lg border border-yellow-400/50 bg-yellow-50 dark:bg-yellow-950/20 p-3 animate-in slide-in-from-bottom-2 duration-200">
-            <p className="text-sm font-medium text-yellow-800 dark:text-yellow-200 mb-2">
+          <div role="alert" className="mx-4 mb-2 rounded-lg border border-emerald-700/40 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-950/40 p-3 animate-in slide-in-from-bottom-2 duration-200">
+            <p className="text-sm font-medium text-emerald-900 dark:text-emerald-100 mb-2">
               Did you finish the{" "}
               <strong>{currentStage?.title ?? "current stage"}</strong>?
             </p>
@@ -2567,7 +2567,7 @@ export function LiveSession({
               <Button
                 size="sm"
                 onClick={handleConfirmAdvance}
-                className="bg-yellow-500 hover:bg-yellow-600 text-white text-xs"
+                className="bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs"
               >
                 Yes, advance to {nextStage.title}
               </Button>
@@ -2724,7 +2724,7 @@ export function LiveSession({
           </div>
         )}
         {!live.error && live.status === "disconnected" && retryCountRef.current >= 3 && (
-          <div className="mx-4 mb-4 rounded-lg bg-amber-50 dark:bg-amber-950/30 p-3 text-sm text-amber-600 dark:text-amber-400">
+          <div className="mx-4 mb-4 rounded-lg border border-emerald-700/35 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-950/40 p-3 text-sm font-medium text-emerald-900 dark:text-emerald-100">
             Connection lost. Tap the mic to retry or end the session.
           </div>
         )}

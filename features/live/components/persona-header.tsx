@@ -71,7 +71,7 @@ export function PersonaHeader({ persona, stageTitle, isSpeaking, waveformMode = 
 
       {/* Stage + voice activity on the right */}
       <div className="ml-auto flex shrink-0 items-center gap-3">
-        <div className="rounded-full border border-yellow-400/60 bg-yellow-400/10 px-4 py-1.5 text-sm font-semibold tracking-wide text-yellow-400">
+        <div className="rounded-full border border-emerald-700/40 bg-emerald-50 px-4 py-1.5 text-sm font-semibold tracking-wide text-emerald-800 dark:border-emerald-400/50 dark:bg-emerald-950/50 dark:text-emerald-200">
           {stageTitle}
         </div>
         {waveformMode !== "idle" && (

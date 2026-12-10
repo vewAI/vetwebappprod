@@ -33,10 +33,10 @@ export function StageAdvanceHint({ visible }: StageAdvanceHintProps) {
     <div className="absolute -top-16 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 animate-bounce pointer-events-none">
       {/* Arrow pointing down to the button */}
       <div className="flex flex-col items-center">
-        <p className="text-[10px] font-medium text-yellow-400 whitespace-nowrap bg-yellow-400/10 px-2 py-0.5 rounded-full border border-yellow-400/30">
+        <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 whitespace-nowrap bg-emerald-50 dark:bg-emerald-950/90 px-2.5 py-1 rounded-full border border-emerald-700/40 dark:border-emerald-400/50 shadow-sm">
           Click here to advance stage
         </p>
-        <ArrowUp className="h-5 w-5 text-yellow-400 animate-pulse" />
+        <ArrowUp className="h-5 w-5 text-emerald-700 dark:text-emerald-300 animate-pulse" />
       </div>
     </div>
   );
