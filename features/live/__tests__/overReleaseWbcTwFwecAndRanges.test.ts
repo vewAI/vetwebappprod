@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { DEFAULT_EQUINE_NURSE } from "@/features/personas/data/defaultNurseSpecializations";
+import {
+  DEFAULT_EQUINE_NURSE,
+  isLegacyEquineSeedLabRanges,
+} from "@/features/personas/data/defaultNurseSpecializations";
 import {
   detectLabCompartment,
   findMatchingReferenceEntry,
@@ -183,6 +186,73 @@ describe("Regression suite: Equine 200+ lab ranges, Haematology WBC + TW compart
       expect(restoredLabRanges["Tracheal Wash - Neutrophil %"]).toBe("0–20%");
       expect(restoredLabRanges.Eosinophils).toBe("0.00–0.80 × 10⁹/L");
       expect(restoredLabRanges["Custom Equine Biomarker"]).toBe("10–25 U/L");
+    });
+
+    it("GET /api/admin/nurse-specializations auto-upgrades a legacy 37-range Equine seed row to 203 ranges non-destructively (preserving custom display_name and behavior_prompt)", async () => {
+      mockRequireAdmin.mockResolvedValue({ user: { id: "admin-1" }, role: "admin" });
+
+      const legacy37Row = {
+        species_key: "equine",
+        display_name: "Sarah Mitchell",
+        behavior_prompt: "CUSTOM EQUINE NURSE PROMPT — DO NOT TOUCH",
+        lab_reference_ranges: {
+          PCV: "32–53%",
+          WBC: "5.4–14.3 × 10⁹/L",
+          BUN: "2.5–8.9 mmol/L",
+          Hemoglobin: "110–190 g/L",
+          "TP (peritoneal)": "< 20 g/L",
+          "WBC (peritoneal)": "< 5 × 10⁹/L",
+          "Custom Marco Assay": "1–5 U/L",
+        },
+        vital_reference_ranges: { "Heart Rate": "28–44 bpm" },
+      };
+
+      expect(isLegacyEquineSeedLabRanges(legacy37Row.lab_reference_ranges)).toBe(true);
+      expect(isLegacyEquineSeedLabRanges(DEFAULT_EQUINE_NURSE.lab_reference_ranges)).toBe(false);
+      // Admin-edited subset without the legacy peritoneal seed keys is NOT auto-overwritten
+      expect(isLegacyEquineSeedLabRanges({ PCV: "32–53%", WBC: "5–11 × 10⁹/L" })).toBe(false);
+
+      const capturedUpdates: Array<Record<string, unknown>> = [];
+      mockGetSupabaseAdminClient.mockReturnValue({
+        from: (table: string) => {
+          if (table === "nurse_specializations") {
+            return {
+              select: () => ({
+                order: async () => ({ data: [legacy37Row], error: null }),
+              }),
+              update: (patch: Record<string, unknown>) => {
+                capturedUpdates.push(patch);
+                return {
+                  eq: () => ({
+                    select: () => ({
+                      single: async () => ({
+                        data: { ...legacy37Row, ...patch },
+                        error: null,
+                      }),
+                    }),
+                  }),
+                };
+              },
+            };
+          }
+          return {};
+        },
+      });
+
+      const { GET: listSpecsGet } = await import("@/app/api/admin/nurse-specializations/route");
+      const req = new NextRequest("http://localhost/api/admin/nurse-specializations");
+      const res = await listSpecsGet(req);
+      expect(res.status).toBe(200);
+      const data = await res.json();
+
+      expect(capturedUpdates).toHaveLength(1);
+      expect(mockRefreshSpecializedNurseCases).toHaveBeenCalledWith(expect.anything(), "equine");
+      const upgraded = data.specializations[0];
+      expect(upgraded.behavior_prompt).toBe("CUSTOM EQUINE NURSE PROMPT — DO NOT TOUCH");
+      expect(Object.keys(upgraded.lab_reference_ranges).length).toBeGreaterThanOrEqual(200);
+      expect(upgraded.lab_reference_ranges["Tracheal Wash - Neutrophil %"]).toBe("0–20%");
+      expect(upgraded.lab_reference_ranges["Custom Marco Assay"]).toBe("1–5 U/L");
+      expect(upgraded.lab_reference_ranges["TP (peritoneal)"]).toBeUndefined();
     });
   });
 

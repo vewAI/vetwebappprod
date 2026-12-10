@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase-admin";
 import { requireAdmin } from "@/app/api/_lib/auth";
-import { getDefaultNurseSpecialization } from "@/features/personas/data/defaultNurseSpecializations";
+import {
+  getDefaultNurseSpecialization,
+  mergeRestoredEquineLabRanges,
+} from "@/features/personas/data/defaultNurseSpecializations";
 import {
   buildCustomPersonaRoleKey,
   isPersonaClassId,
@@ -146,30 +149,10 @@ export async function POST(request: NextRequest) {
       ? (currentRow.vital_reference_ranges as Record<string, string>)
       : {};
 
-  // Legacy 37-row seed keys superseded by compartmentalised defaults
-  const LEGACY_SUPERSEDED_KEYS = new Set([
-    "hemoglobin",
-    "bun",
-    "ph (venous)",
-    "pco2 (venous)",
-    "tp (peritoneal)",
-    "wbc (peritoneal)",
-  ]);
-  const defaultLabLower = new Set(
-    Object.keys(defaultNurse.lab_reference_ranges).map((k) => k.trim().toLowerCase()),
+  const mergedLabRanges: Record<string, string> = mergeRestoredEquineLabRanges(
+    existingLabRanges,
+    defaultNurse.lab_reference_ranges,
   );
-  const preservedCustomLabRanges: Record<string, string> = {};
-  for (const [k, v] of Object.entries(existingLabRanges)) {
-    const low = k.trim().toLowerCase();
-    if (!low || defaultLabLower.has(low) || LEGACY_SUPERSEDED_KEYS.has(low)) continue;
-    if (typeof v === "string" && v.trim()) {
-      preservedCustomLabRanges[k] = v;
-    }
-  }
-  const mergedLabRanges: Record<string, string> = {
-    ...defaultNurse.lab_reference_ranges,
-    ...preservedCustomLabRanges,
-  };
   const mergedVitalRanges: Record<string, string> = {
     ...defaultNurse.vital_reference_ranges,
     ...existingVitalRanges,

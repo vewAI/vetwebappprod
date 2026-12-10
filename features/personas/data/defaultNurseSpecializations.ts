@@ -368,6 +368,72 @@ const DEFAULT_NURSE_BY_SPECIES: Record<string, DefaultNurseSpecializationSeed> =
   equine: DEFAULT_EQUINE_NURSE,
 };
 
+const LEGACY_EQUINE_SUPERSEDED_KEYS = new Set([
+  "hemoglobin",
+  "bun",
+  "ph (venous)",
+  "pco2 (venous)",
+  "po2 (venous)",
+  "tp (peritoneal)",
+  "wbc (peritoneal)",
+  "pt",
+  "aptt",
+  "usg",
+  "urine ph",
+  "direct bilirubin",
+  "troponin i",
+]);
+
+/**
+ * Returns true when an Equine Nurse specialization row is still carrying the
+ * stale 37-entry (or 58-entry) legacy seed instead of Marco's full 200+ equine
+ * reference range library (which includes Eosinophils + compartmentalised fluid
+ * cytology ranges like "Tracheal Wash - Neutrophil %").
+ */
+export function isLegacyEquineSeedLabRanges(
+  ranges: Record<string, string> | null | undefined,
+): boolean {
+  if (!ranges || typeof ranges !== "object" || Array.isArray(ranges)) return true;
+  const keys = Object.keys(ranges);
+  if (keys.length === 0) return true;
+  if (keys.length >= 100) return false;
+  const lowerKeys = new Set(keys.map((k) => k.trim().toLowerCase()));
+  const hasLegacyPeritonealSeed =
+    lowerKeys.has("tp (peritoneal)") && lowerKeys.has("wbc (peritoneal)");
+  const hasFullFluidCompartments =
+    lowerKeys.has("tracheal wash - neutrophil %") ||
+    lowerKeys.has("balf - neutrophil %") ||
+    lowerKeys.has("csf - glucose");
+  return hasLegacyPeritonealSeed && !hasFullFluidCompartments;
+}
+
+/**
+ * Non-destructively merges the canonical 203-parameter equine lab reference
+ * library with any custom user-added parameters not superseded by the legacy seed.
+ */
+export function mergeRestoredEquineLabRanges(
+  existingRanges: Record<string, string> | null | undefined,
+  defaultRanges: Record<string, string> = DEFAULT_EQUINE_NURSE.lab_reference_ranges,
+): Record<string, string> {
+  const defaultLower = new Set(
+    Object.keys(defaultRanges).map((k) => k.trim().toLowerCase()),
+  );
+  const preservedCustom: Record<string, string> = {};
+  if (existingRanges && typeof existingRanges === "object" && !Array.isArray(existingRanges)) {
+    for (const [k, v] of Object.entries(existingRanges)) {
+      const low = k.trim().toLowerCase();
+      if (!low || defaultLower.has(low) || LEGACY_EQUINE_SUPERSEDED_KEYS.has(low)) continue;
+      if (typeof v === "string" && v.trim()) {
+        preservedCustom[k] = v;
+      }
+    }
+  }
+  return {
+    ...defaultRanges,
+    ...preservedCustom,
+  };
+}
+
 export function getDefaultNurseSpecialization(
   speciesKey: string
 ): DefaultNurseSpecializationSeed | null {

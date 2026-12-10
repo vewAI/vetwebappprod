@@ -442,20 +442,7 @@ export default function NurseSpecializationsPage() {
               </div>
             </div>
             <div className="flex flex-wrap gap-2 flex-shrink-0">
-              {equineDisplacedName ? (
-                <Button
-                  size="sm"
-                  onClick={() => handleRestoreEquine(true, false)}
-                  disabled={restoringEquine}
-                >
-                  {restoringEquine ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : (
-                    <RotateCcw className="h-4 w-4 mr-2" />
-                  )}
-                  Move {equineDisplacedName} to Veterinarian &amp; Restore Sarah Mitchell
-                </Button>
-              ) : equineMissingFullLabRanges ? (
+              {equineSpec && currentEquineLabCount < 100 && (
                 <Button
                   size="sm"
                   onClick={() => handleRestoreEquine(false, true)}
@@ -468,7 +455,22 @@ export default function NurseSpecializationsPage() {
                   )}
                   Restore All {defaultEquineLabCount} Lab Ranges (Keep Prompt)
                 </Button>
-              ) : (
+              )}
+              {equineDisplacedName ? (
+                <Button
+                  size="sm"
+                  variant={currentEquineLabCount < 100 ? "outline" : "default"}
+                  onClick={() => handleRestoreEquine(true, false)}
+                  disabled={restoringEquine}
+                >
+                  {restoringEquine ? (
+                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  ) : (
+                    <RotateCcw className="h-4 w-4 mr-2" />
+                  )}
+                  Move {equineDisplacedName} to Veterinarian &amp; Restore Sarah Mitchell
+                </Button>
+              ) : !equineMissingFullLabRanges ? (
                 <Button
                   size="sm"
                   onClick={() => handleRestoreEquine(false, false)}
@@ -481,7 +483,7 @@ export default function NurseSpecializationsPage() {
                   )}
                   Restore Default Equine Nurse
                 </Button>
-              )}
+              ) : null}
             </div>
           </div>
         </div>
@@ -520,6 +522,14 @@ export default function NurseSpecializationsPage() {
               onCancel={cancelEdit}
               onSave={() => handleSave(editForm, "update")}
               onDelete={() => handleDelete(spec.species_key)}
+              onRestoreRanges={
+                spec.species_key.trim().toLowerCase() === "equine" &&
+                Object.keys(spec.lab_reference_ranges ?? {}).length < 100
+                  ? () => handleRestoreEquine(false, true)
+                  : undefined
+              }
+              restoringRanges={restoringEquine}
+              defaultEquineLabCount={defaultEquineLabCount}
               saving={saving}
               newLabKey={newLabKey}
               setNewLabKey={setNewLabKey}
@@ -588,7 +598,7 @@ export default function NurseSpecializationsPage() {
 
 /* ─── Sub-components ─── */
 
-function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCancel, onSave, onDelete, saving, newLabKey, setNewLabKey, newLabValue, setNewLabValue, newVitalKey, setNewVitalKey, newVitalValue, setNewVitalValue, newPathology, setNewPathology, newSkillName, setNewSkillName, newSkillCategory, setNewSkillCategory, newSkillDesc, setNewSkillDesc }: {
+function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCancel, onSave, onDelete, onRestoreRanges, restoringRanges, defaultEquineLabCount, saving, newLabKey, setNewLabKey, newLabValue, setNewLabValue, newVitalKey, setNewVitalKey, newVitalValue, setNewVitalValue, newPathology, setNewPathology, newSkillName, setNewSkillName, newSkillCategory, setNewSkillCategory, newSkillDesc, setNewSkillDesc }: {
   spec: Specialization;
   isEditing: boolean;
   editForm: Specialization;
@@ -597,6 +607,9 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
   onCancel: () => void;
   onSave: () => void;
   onDelete: () => void;
+  onRestoreRanges?: () => void;
+  restoringRanges?: boolean;
+  defaultEquineLabCount?: number;
   saving: boolean;
   newLabKey: string;
   setNewLabKey: (v: string) => void;
@@ -647,6 +660,16 @@ function SpecCard({ spec, isEditing, editForm, setEditForm, onStartEdit, onCance
             </>
           ) : (
             <>
+              {onRestoreRanges && (
+                <Button size="sm" onClick={onRestoreRanges} disabled={restoringRanges}>
+                  {restoringRanges ? (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1.5" />
+                  ) : (
+                    <RotateCcw className="h-3 w-3 mr-1.5" />
+                  )}
+                  Restore {defaultEquineLabCount ?? 203} Ranges
+                </Button>
+              )}
               <Button size="sm" variant="outline" onClick={onStartEdit}>
                 <Edit className="h-3 w-3" />
               </Button>
