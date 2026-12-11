@@ -14,7 +14,7 @@ function ShellFrame({ children }: { children: React.ReactNode }) {
   const { isExpanded, isHovered } = useSidebar();
 
   return (
-    <div className="min-h-screen w-full shrink-0 bg-gray-50 xl:flex dark:bg-gray-900">
+    <div className="min-h-screen w-full shrink-0 bg-gray-50 [--app-header-height:65px] xl:flex xl:[--app-header-height:77px] dark:bg-gray-900">
       <AppSidebar />
       <Backdrop />
       <div

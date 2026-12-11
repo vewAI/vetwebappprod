@@ -4,7 +4,7 @@
  * Adapted from TailAdmin React (MIT).
  * https://github.com/TailAdmin/free-react-tailwind-admin-dashboard
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,33 @@ import { UserDropdown } from "@/features/navigation/components/user-dropdown";
 export function AppHeader() {
   const [isApplicationMenuOpen, setApplicationMenuOpen] = useState(false);
   const { isMobileOpen, toggleSidebar, toggleMobileSidebar } = useSidebar();
+  const headerRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof document === "undefined") return;
+
+    const syncHeight = () => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty("--app-header-height", `${h}px`);
+      }
+    };
+
+    syncHeight();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncHeight);
+      ro.observe(el);
+    }
+    window.addEventListener("resize", syncHeight);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncHeight);
+      document.documentElement.style.removeProperty("--app-header-height");
+    };
+  }, []);
 
   const handleToggle = () => {
     if (window.innerWidth >= 1280) {
@@ -25,7 +52,10 @@ export function AppHeader() {
   };
 
   return (
-    <header className="sticky top-0 z-99999 flex w-full border-gray-200 bg-white xl:border-b dark:border-gray-800 dark:bg-gray-900">
+    <header
+      ref={headerRef}
+      className="sticky top-0 z-99999 flex w-full border-gray-200 bg-white xl:border-b dark:border-gray-800 dark:bg-gray-900"
+    >
       <div className="flex grow flex-col items-center justify-between xl:flex-row xl:px-6">
         <div className="flex w-full items-center justify-between gap-2 border-b border-gray-200 px-3 py-3 sm:gap-4 xl:justify-normal xl:border-b-0 xl:px-0 xl:py-4 dark:border-gray-800">
           <button

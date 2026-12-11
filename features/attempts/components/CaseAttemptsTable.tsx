@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 import { attemptViewHref, type AttemptViewFrom } from "@/features/attempts/attemptViewHref";
 import { professorSessionHref } from "@/features/case-sessions/sessionViewHref";
@@ -82,10 +82,8 @@ export function CaseAttemptsTable({
   const colSpan = (showStudent ? 1 : 0) + (showCase ? 1 : 0) + (showSession ? 1 : 0) + (showYearGroup ? 1 : 0) + 4;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-      <div className="max-w-full overflow-x-auto">
-        <div className="min-w-[720px]">
-          <Table>
+    <StickyTableContainer ariaLabel="Case attempts" minWidthClassName="min-w-[720px]">
+      <Table>
             <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
               <TableRow>
                 {showStudent && <SortHeader label={studentLabel} column="student" sort={sort} onSort={toggle} />}
@@ -189,8 +187,6 @@ export function CaseAttemptsTable({
               )}
             </TableBody>
           </Table>
-        </div>
-      </div>
-    </div>
+    </StickyTableContainer>
   );
 }

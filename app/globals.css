@@ -147,6 +147,66 @@
 
 html {
   font-size: var(--user-font-size-base, 100%);
+  scroll-padding-top: calc(var(--app-header-height, 77px) + 3.5rem);
+}
+
+/* Frozen spreadsheet table headers across case lists and data menus */
+table[data-sticky-table="true"] {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+table[data-sticky-table="true"] > tbody > tr:not(:last-child) > td,
+table[data-sticky-table="true"] > tbody > tr:not(:last-child) > th {
+  border-bottom: 1px solid var(--color-gray-100);
+}
+
+.dark table[data-sticky-table="true"] > tbody > tr:not(:last-child) > td,
+.dark table[data-sticky-table="true"] > tbody > tr:not(:last-child) > th {
+  border-bottom-color: rgba(255, 255, 255, 0.05);
+}
+
+table[data-sticky-table="true"] > thead[data-sticky-table-header="true"] > tr > th {
+  background-color: var(--color-gray-50);
+  border-bottom: 1px solid var(--color-gray-200);
+  transition: box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.dark table[data-sticky-table="true"] > thead[data-sticky-table-header="true"] > tr > th {
+  background-color: #161e2e;
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-sticky-mode="native"] table[data-sticky-table="true"] > thead[data-sticky-table-header="true"] > tr > th {
+  position: sticky;
+  inset-block-start: var(--app-header-height, 0px);
+  z-index: 30;
+}
+
+table[data-sticky-table="true"] > thead[data-sticky-table-header="true"] > tr > th:first-child {
+  border-top-left-radius: 0.75rem;
+}
+
+table[data-sticky-table="true"] > thead[data-sticky-table-header="true"] > tr > th:last-child {
+  border-top-right-radius: 0.75rem;
+}
+
+table[data-sticky-table="true"] > thead[data-sticky-table-header="true"][data-stuck="true"] > tr > th {
+  background-color: #ffffff;
+  border-bottom-color: var(--color-gray-300);
+  box-shadow: 0 4px 10px -2px rgba(16, 24, 40, 0.1);
+}
+
+.dark table[data-sticky-table="true"] > thead[data-sticky-table-header="true"][data-stuck="true"] > tr > th {
+  background-color: #131b2b;
+  border-bottom-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 14px -2px rgba(0, 0, 0, 0.48);
+}
+
+table[data-sticky-table="true"] > thead[data-sticky-table-header="true"][data-stuck="true"] > tr > th:first-child,
+table[data-sticky-table="true"] > thead[data-sticky-table-header="true"][data-stuck="true"] > tr > th:last-child {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 .dark {

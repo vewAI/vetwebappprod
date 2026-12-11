@@ -8,7 +8,7 @@ import { Pagination } from "@/features/navigation/components/pagination";
 import { FilterSearch } from "@/features/navigation/components/filter-search";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import type { TableSort } from "@/features/navigation/models/table-sort";
 import { buildAuthHeaders, getAccessToken } from "@/lib/auth-headers";
 import type { YearGroup } from "@/features/year-groups/models/yearGroup";
@@ -176,10 +176,18 @@ export function ProfessorStudentsList() {
         {loading ? "Loading…" : `${total} ${total === 1 ? "student" : "students"}`}
       </p>
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-        <div className="max-w-full overflow-x-auto">
-          <div className="min-w-[720px]">
-            <Table>
+      <StickyTableContainer
+        ariaLabel="Students"
+        minWidthClassName="min-w-[720px]"
+        footer={
+          total > PAGE_SIZE ? (
+            <div className="border-t border-gray-100 dark:border-white/[0.05]">
+              <Pagination page={Math.min(page, totalPages)} totalPages={totalPages} onPageChange={setPage} />
+            </div>
+          ) : null
+        }
+      >
+        <Table>
               <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
                 <TableRow>
                   <SortHeader label="Email" column="email" sort={sort} onSort={toggleSort} />
@@ -224,14 +232,7 @@ export function ProfessorStudentsList() {
                 )}
               </TableBody>
             </Table>
-          </div>
-        </div>
-        {total > PAGE_SIZE ? (
-          <div className="border-t border-gray-100 dark:border-white/[0.05]">
-            <Pagination page={Math.min(page, totalPages)} totalPages={totalPages} onPageChange={setPage} />
-          </div>
-        ) : null}
-      </div>
+      </StickyTableContainer>
     </div>
   );
 }

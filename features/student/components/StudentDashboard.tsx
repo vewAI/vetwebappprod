@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { YearGroupRequiredAlert } from "@/features/year-groups/components/YearGroupRequiredAlert";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import type { AttemptMonthCount } from "../models/dashboard";
 import { AttemptsPerMonthChart } from "./charts/AttemptsPerMonthChart";
 
@@ -182,9 +182,8 @@ export function StudentDashboard() {
           </CardAction>
         </CardHeader>
         <CardContent>
-          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-            <div className="max-w-full overflow-x-auto">
-              <Table>
+          <StickyTableContainer ariaLabel="Active attempts">
+            <Table>
                 <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
                   <TableRow>
                     <TableCell isHeader className="px-5 py-3 text-start text-theme-xs font-medium text-gray-500 sm:px-6 dark:text-gray-400">
@@ -241,8 +240,7 @@ export function StudentDashboard() {
                   )}
                 </TableBody>
               </Table>
-            </div>
-          </div>
+          </StickyTableContainer>
         </CardContent>
       </Card>
     </div>

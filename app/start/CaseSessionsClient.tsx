@@ -13,7 +13,7 @@ import { studentCaseHref } from "@/features/case-selection/caseViewHref";
 import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 import { useAuth } from "@/features/auth/services/authService";
 import { YearGroupRequiredAlert } from "@/features/year-groups/components/YearGroupRequiredAlert";
@@ -228,10 +228,8 @@ export default function CaseSessionsClient() {
           <p className="mb-2 text-end text-sm text-muted-foreground">
             {profileLoading || loading ? "Loading…" : `${sorted.length} ${sorted.length === 1 ? "session" : "sessions"}`}
           </p>
-          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-            <div className="max-w-full overflow-x-auto">
-              <div className="min-w-[720px]">
-                <Table>
+          <StickyTableContainer ariaLabel="Case sessions" minWidthClassName="min-w-[720px]">
+            <Table>
                   <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
                     <TableRow>
                       <SortHeader label="Session" column="session" sort={sort} onSort={toggle} />
@@ -317,9 +315,7 @@ export default function CaseSessionsClient() {
                     )}
                   </TableBody>
                 </Table>
-              </div>
-            </div>
-          </div>
+          </StickyTableContainer>
         </>
       )}
     </div>

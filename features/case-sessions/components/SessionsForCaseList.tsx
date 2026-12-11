@@ -9,7 +9,7 @@ import type { CaseSession, SessionStatus } from "../models/caseSession";
 import { deriveStatus } from "../models/caseSession";
 import { professorSessionHref } from "../sessionViewHref";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 import { Loader2 } from "lucide-react";
 
@@ -111,10 +111,8 @@ export function SessionsForCaseList({
   );
 
   return (
-    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-      <div className="max-w-full overflow-x-auto">
-        <div className="min-w-[720px]">
-          <Table>
+    <StickyTableContainer ariaLabel="Sessions for case" minWidthClassName="min-w-[720px]">
+      <Table>
             <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
               <TableRow>
                 <SortHeader label="Session" column="session" sort={sort} onSort={toggle} />
@@ -201,8 +199,6 @@ export function SessionsForCaseList({
               )}
             </TableBody>
           </Table>
-        </div>
-      </div>
-    </div>
+    </StickyTableContainer>
   );
 }

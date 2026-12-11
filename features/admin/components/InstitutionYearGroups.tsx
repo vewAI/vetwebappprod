@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getAccessToken } from "@/lib/auth-headers";
 import type { YearGroup } from "@/features/year-groups/models/yearGroup";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 
 type InstitutionYearGroupsProps = {
   institutionId: string;
@@ -116,7 +116,7 @@ export function InstitutionYearGroups({
         </form>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
+      <StickyTableContainer ariaLabel="Year groups">
         <Table>
           <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
             <TableRow>
@@ -161,7 +161,7 @@ export function InstitutionYearGroups({
             )}
           </TableBody>
         </Table>
-      </div>
+      </StickyTableContainer>
     </div>
   );
 }

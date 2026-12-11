@@ -13,7 +13,7 @@ import { GroupAttemptBadge } from "@/features/attempts/components/group-attempt"
 import { Breadcrumb } from "@/features/navigation/components/breadcrumb";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 import type { AttemptSummary } from "@/features/attempts/models/attempt";
 import { defaultAcademicYearEnd, isAfterAcademicYearCutoff } from "@/features/year-groups/models/yearGroup";
@@ -201,10 +201,8 @@ function AttemptsPageContent() {
         </div>
       </header>
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-        <div className="max-w-full overflow-x-auto">
-          <div className="min-w-[720px]">
-            <Table>
+      <StickyTableContainer ariaLabel="Case attempts" minWidthClassName="min-w-[720px]">
+        <Table>
               <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
                 <TableRow>
                   <SortHeader label="Case" column="case" sort={sort} onSort={toggle} />
@@ -303,9 +301,7 @@ function AttemptsPageContent() {
                 )}
               </TableBody>
             </Table>
-          </div>
-        </div>
-      </div>
+      </StickyTableContainer>
     </div>
   );
 }

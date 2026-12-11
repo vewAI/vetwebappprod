@@ -13,7 +13,7 @@ import { InstitutionDefaultRoles } from "@/features/admin/components/Institution
 import { InstitutionYearGroups } from "@/features/admin/components/InstitutionYearGroups";
 import { formatAcademicYearEnd } from "@/features/year-groups/models/yearGroup";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 import { ChevronLeft } from "lucide-react";
 
@@ -348,10 +348,8 @@ export function InstitutionManagement({
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-      <div className="max-w-full overflow-x-auto">
-        <div className="min-w-[720px]">
-          <Table>
+    <StickyTableContainer ariaLabel="Institutions" minWidthClassName="min-w-[720px]">
+      <Table>
             <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
               <TableRow>
                 <SortHeader label="Name" column="name" sort={sort} onSort={toggle} />
@@ -403,8 +401,6 @@ export function InstitutionManagement({
               )}
             </TableBody>
           </Table>
-        </div>
-      </div>
-    </div>
+    </StickyTableContainer>
   );
 }

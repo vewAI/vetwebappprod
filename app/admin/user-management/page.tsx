@@ -13,7 +13,7 @@ import { Modal } from "@/features/navigation/components/modal";
 import { FilterSearch } from "@/features/navigation/components/filter-search";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 
 type UserProfile = {
@@ -368,10 +368,8 @@ export default function UserManagementPage() {
 
       {error && <div className="mb-6 rounded-md bg-destructive/10 p-4 text-destructive">{error}</div>}
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-        <div className="max-w-full overflow-x-auto">
-          <div className="min-w-[720px]">
-            <Table>
+      <StickyTableContainer ariaLabel="Users" minWidthClassName="min-w-[720px]">
+        <Table>
               <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
                 <TableRow>
                   <SortHeader label="Email" column="email" sort={sort} onSort={toggle} />
@@ -434,9 +432,7 @@ export default function UserManagementPage() {
                 )}
               </TableBody>
             </Table>
-          </div>
-        </div>
-      </div>
+      </StickyTableContainer>
       {userDialog}
     </div>
   );

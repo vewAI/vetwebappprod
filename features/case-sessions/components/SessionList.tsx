@@ -13,7 +13,7 @@ import { getAccessToken } from "@/lib/auth-headers";
 import type { YearGroup } from "@/features/year-groups/models/yearGroup";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 
 type SessionSortKey = "session" | "case" | "year" | "status" | "start" | "end";
@@ -182,10 +182,8 @@ export function SessionList({ initialCaseId }: { initialCaseId?: string }) {
         {loading ? "Loading…" : `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"}`}
       </p>
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-        <div className="max-w-full overflow-x-auto">
-          <div className="min-w-[720px]">
-            <Table>
+      <StickyTableContainer ariaLabel="Case sessions" minWidthClassName="min-w-[720px]">
+        <Table>
               <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
                 <TableRow>
                   <SortHeader label="Session" column="session" sort={sort} onSort={toggle} />
@@ -264,9 +262,7 @@ export function SessionList({ initialCaseId }: { initialCaseId?: string }) {
                 )}
               </TableBody>
             </Table>
-          </div>
-        </div>
-      </div>
+      </StickyTableContainer>
 
     </>
   );

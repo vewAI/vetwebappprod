@@ -13,7 +13,7 @@ import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
 import { caseFieldMeta } from "@/features/cases/fieldMeta";
 import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
+import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 
 type CaseSortKey = "case" | "species" | "discipline" | "difficulty" | "time" | "published" | "author" | "institution" | "created";
@@ -165,10 +165,13 @@ export function CaseLibrary({
         )}
       </header>
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-white/[0.05] dark:bg-white/[0.03]">
-        <div className="max-w-full overflow-x-auto">
-          <div className={showAuthorship ? "min-w-[1300px]" : showPublished ? "min-w-[840px]" : canTest ? "min-w-[840px]" : "min-w-[720px]"}>
-            <Table>
+      <StickyTableContainer
+        ariaLabel={title}
+        minWidthClassName={
+          showAuthorship ? "min-w-[1300px]" : showPublished ? "min-w-[840px]" : canTest ? "min-w-[840px]" : "min-w-[720px]"
+        }
+      >
+        <Table>
               <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
                 <TableRow>
                   <SortHeader label="Case" column="case" sort={sort} onSort={toggle} />
@@ -290,9 +293,7 @@ export function CaseLibrary({
                 )}
               </TableBody>
             </Table>
-          </div>
-        </div>
-      </div>
+      </StickyTableContainer>
     </>
   );
 }
