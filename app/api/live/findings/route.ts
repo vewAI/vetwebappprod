@@ -319,6 +319,7 @@ import {
   getCasePersonaInstructions,
   getCaseSelectedPersonaRoles,
 } from "@/features/cases/utils/casePersonaFields";
+import { sanitizeTeachingMetaRow } from "@/features/live/utils/lessonMetaText";
 import {
   isGenericSingleFindingBlock,
   matchStructuredFindings,
@@ -3255,6 +3256,13 @@ export async function POST(request: Request) {
       if (isResourceOrUrlEntry(item.label, noUrlVal)) continue;
       const normalizedRow = normalizeResultRowLabelAndValue(item.label, noUrlVal, item.source);
       if (!normalizedRow) continue;
+      // Never show authoring / teaching commentary (e.g. a model-written
+      // "Constructed chemistry values for teaching" label, or "Other unlisted
+      // results to be assumed normal.") as if it were patient data.
+      const metaSafeRow = sanitizeTeachingMetaRow(normalizedRow);
+      if (!metaSafeRow) continue;
+      normalizedRow.label = metaSafeRow.label;
+      normalizedRow.value = metaSafeRow.value;
       const split = splitInlineReferenceRange(normalizedRow.value, item.referenceRange);
       let refRange = item.referenceRange?.trim() || split.referenceRange;
       if (!refRange && nurseProfile) {

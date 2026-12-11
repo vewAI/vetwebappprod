@@ -27,6 +27,8 @@ import {
 import { normalizeExtractedStages } from "@/features/stages/services/stageExtractor";
 import {
   normalizeStructuredFindings,
+  parseDiagnosticFindingsText,
+  readStructuredFindings,
   serializeStructuredFindingsToText,
   withStructuredFindings,
 } from "@/features/cases/models/structuredFindings";
@@ -65,10 +67,23 @@ function moveStructuredFindingsFields(body: Record<string, unknown>): Record<str
   const hasIncoming = Object.prototype.hasOwnProperty.call(next, "_structuredFindings");
   const raw = hasIncoming ? next["_structuredFindings"] : next["structured_findings"];
   delete next["_structuredFindings"];
-  if (!hasIncoming && !Object.prototype.hasOwnProperty.call(next, "structured_findings")) {
+  const hasExplicitKey = Object.prototype.hasOwnProperty.call(next, "structured_findings");
+  delete next["structured_findings"];
+
+  if (!hasIncoming && !hasExplicitKey) {
+    // Automatic Phase-1 generation for uploads / auto-fill / LLM intake: when the
+    // case already has structured blocks keep them; otherwise split a newly
+    // authored diagnostic_findings text into per-test chunks (only when at least
+    // two headings exist, so plain free text stays untouched).
+    const existingBlocks = readStructuredFindings(next["settings"]);
+    if (existingBlocks.length > 0) return next;
+    const diagText = typeof next["diagnostic_findings"] === "string" ? next["diagnostic_findings"] : "";
+    if (!diagText.trim()) return next;
+    const derived = parseDiagnosticFindingsText(diagText);
+    if (derived.length < 2) return next;
+    next["settings"] = withStructuredFindings(next["settings"], derived);
     return next;
   }
-  delete next["structured_findings"];
 
   const blocks = normalizeStructuredFindings(raw);
   next["settings"] = withStructuredFindings(next["settings"], blocks);
