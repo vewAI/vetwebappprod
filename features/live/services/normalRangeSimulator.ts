@@ -410,7 +410,7 @@ function detectCompartmentFromNormalized(norm: string): LabCompartment | null {
   if (/\b(?:tracheal\s+(?:wash|aspirate)|trach\s+wash|transtracheal|ttw|tta)\b/.test(norm)) {
     return "tracheal_wash";
   }
-  if (/\b(?:bronchoalveolar|balf|bal)\b/.test(norm)) {
+  if (/\b(?:broncho\s*alveolar|balf|bal)\b/.test(norm)) {
     return "balf";
   }
   if (/\b(?:peritoneal|abdominocentesis)\b/.test(norm)) {
@@ -485,7 +485,7 @@ export function detectLabCompartment(label: string, category?: string): LabCompa
 function stripCompartmentPrefix(label: string): string {
   return String(label || "")
     .replace(
-      /^(?:tracheal\s+wash(?:\s+cytology)?|bronchoalveolar(?:\s+lavage)?(?:\s+fluid)?(?:\s+cytology)?|balf|bal|peritoneal\s+fluid|pleural\s+fluid|synovial\s+fluid(?:\s+analysis)?|cerebrospinal\s+fluid|csf|urinalysis|abg|vbg|coagulation|serum\s+electrophoresis|reproduction\s*\((?:female|male)\))\s*[-–—:]\s*/i,
+      /^(?:tracheal\s+wash(?:\s+cytology)?|broncho[\s-]*alveolar(?:\s+lavage)?(?:\s+fluid)?(?:\s+cytology)?|balf|bal|peritoneal\s+fluid|pleural\s+fluid|synovial\s+fluid(?:\s+analysis)?|cerebrospinal\s+fluid|csf|urinalysis|abg|vbg|coagulation|serum\s+electrophoresis|reproduction\s*\((?:female|male)\))\s*[-–—:]\s*/i,
       "",
     )
     .trim();
@@ -1468,7 +1468,7 @@ export function parseAuthorLabDirectives(params: {
     /^(?:#+\s*)?(?:references?|bibliography|further\s+reading|recommended\s+reading|reading\s+list|sources?|evidence\s+(?:base|table)|guidance|clinical\s+guidance|guidelines?|teaching\s+notes?|educator\s+notes?|facilitator\s+notes?|tutor\s+notes?|learning\s+objectives?|discussion\s+questions|case\s+(?:design|metadata)|image\s+(?:provenance|notes?|validation|credits?)|specimen\s+(?:provenance|notes?)|provenance|acknowledgements?|appendix)\b/i;
 
   const BLOOD_SECTION_HEADING_RE =
-    /^(?:#+\s*|[-*•\d.)]+\s*)?(?:ha?ematology|cbc|complete\s+blood\s+count|biochemistry|serum\s+biochemistry|blood\s*work|blood\s+results?|blood\s+gas|coagulation|electrolytes?)\s*:?$/i;
+    /^(?:#+\s*|[-*•]\s*|\d+(?:\.\d+)*[.)]?\s*)?(?:ha?ematolog\w*|cbc|complete\s+blood\s+count|hemogram|biochem\w*|serum\s+biochem\w*|serum\s+chem\w*|blood\s*work|blood\s+results?|blood\s+gas|coagulat\w*|electrolytes?)(?:\s*(?:\([^)]{1,30}\)|(?:&|and|\/)\s*(?:biochem\w*|ha?ematolog\w*|cbc|electrolytes?)|results?|panel|profile|day\s*\d+|#\d+|[—–-]\s*[^:]{1,40}))*\s*:?$/i;
 
   const LEUKOCYTE_ABSOLUTE_ONLY_KEYS = new Set([
     "neutrophils",

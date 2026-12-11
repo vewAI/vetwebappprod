@@ -52,6 +52,9 @@ export function hasExplicitFindingsRequestIntent(text: string): boolean {
  * When `requireReleaseSignal` is true (first-request ASR-mangle recovery), each
  * kept sentence must also carry an explicit release or result signal.
  */
+const NURSE_DEFERRED_OR_UNPERFORMED_SENTENCE_RE =
+  /\b(?:has\s+been\s+deferred|was\s+deferred|is\s+deferred|deferred(?:\s+(?:for|until|at|pending|unless))?|not\s+(?:yet\s+)?(?:performed|done|indicated|run|ordered|requested|completed)|held\s+off|pending\s+(?:later|further))\b/i;
+
 export function extractDeclarativeNurseRelayText(params: {
   assistantText: string;
   refusalOrGreetingRe: RegExp;
@@ -66,6 +69,7 @@ export function extractDeclarativeNurseRelayText(params: {
   const eligible = sentences.filter((sentence) => {
     if (sentence.includes("?")) return false;
     if (params.refusalOrGreetingRe.test(sentence)) return false;
+    if (NURSE_DEFERRED_OR_UNPERFORMED_SENTENCE_RE.test(sentence)) return false;
     if (params.requireReleaseSignal && !NURSE_DECLARATIVE_RELEASE_SIGNAL_RE.test(sentence)) {
       return false;
     }

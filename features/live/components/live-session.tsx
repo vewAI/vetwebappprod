@@ -20,6 +20,7 @@ import type { AllowedChatPersonaKey } from "@/features/chat/utils/persona-guardr
 import type { LivePersonaDef, LivePersonaRoleKey } from "./live-controls";
 import { LiveControls } from "./live-controls";
 import { ProgressSidebar } from "@/features/chat/components/progress-sidebar";
+import { ResizableSidebar } from "@/features/chat/components/resizable-sidebar";
 import { LiveTranscript } from "./live-transcript";
 import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
 import { TestResultsPanel, type RevealedFinding } from "./test-results-panel";
@@ -635,7 +636,9 @@ export function LiveSession({
           changed = true;
         } else {
           const cur = next[existingIdx];
+          const shouldUpgradeSimulated = cur.simulated === true && it.simulated !== true;
           if (
+            shouldUpgradeSimulated ||
             (!cur.referenceRange && it.referenceRange) ||
             (!cur.category && it.category) ||
             (!cur.panelId && it.panelId) ||
@@ -643,11 +646,16 @@ export function LiveSession({
           ) {
             next[existingIdx] = {
               ...cur,
-              referenceRange: cur.referenceRange ?? it.referenceRange,
+              ...(shouldUpgradeSimulated ? { value: it.value, simulated: it.simulated } : {}),
+              referenceRange: shouldUpgradeSimulated
+                ? (it.referenceRange ?? cur.referenceRange)
+                : (cur.referenceRange ?? it.referenceRange),
               category: cur.category ?? it.category,
               panelId: cur.panelId ?? it.panelId,
               panelTitle: cur.panelTitle ?? it.panelTitle,
-              abnormalFlag: cur.abnormalFlag ?? it.abnormalFlag,
+              abnormalFlag: shouldUpgradeSimulated
+                ? (it.abnormalFlag ?? cur.abnormalFlag)
+                : (cur.abnormalFlag ?? it.abnormalFlag),
             };
             changed = true;
           }
@@ -2661,8 +2669,8 @@ export function LiveSession({
     live.messages.length > 0;
   return (
     <div className="flex h-full bg-background">
-      {/* P2.5: Progress Sidebar (fixed on desktop, capped at 1/3 width) */}
-      <div className="hidden h-full max-w-[33.333vw] lg:block">
+      {/* P2.5: Progress Sidebar (resizable on desktop via right-edge drag handle) */}
+      <ResizableSidebar className="hidden lg:block">
         <ProgressSidebar
           caseItem={caseItem}
           stages={progress.stages}
@@ -2683,7 +2691,7 @@ export function LiveSession({
           sessionElapsedText={sessionElapsedText}
           sessionTotalText={sessionTotalText}
         />
-      </div>
+      </ResizableSidebar>
 
       {/* F5.4: Progress Sidebar drawer (mobile) */}
       {sidebarOpen && (

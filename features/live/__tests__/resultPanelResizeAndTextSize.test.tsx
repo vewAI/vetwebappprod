@@ -130,32 +130,27 @@ describe("TestResultsPanel adjustable size and text-size controls", () => {
     second.unmount();
   });
 
-  it("expands/restores via single click and resizes via keyboard arrow keys on the corner handle", () => {
+  it("resizes via keyboard arrow keys on the corner handle, removes top-right expand toggle, and resets on remount", () => {
     const mounted = mountPanel();
     const popover = mounted.container.querySelector(
       '[data-testid="result-panel-popover"]',
     ) as HTMLElement;
     const expandBtn = mounted.container.querySelector(
       '[data-testid="result-panel-expand-toggle"]',
-    ) as HTMLButtonElement;
+    );
     const handle = mounted.container.querySelector(
       '[data-testid="result-panel-resize-handle"]',
     ) as HTMLButtonElement;
+    const footer = mounted.container.querySelector(
+      '[data-testid="result-panel-footer"]',
+    ) as HTMLElement;
+    const resetBtn = footer.querySelector(
+      '[data-testid="result-panel-reset-size"]',
+    ) as HTMLButtonElement;
 
     expect(popover.style.width).toBe("576px");
-
-    // Expand toggle widens and sets explicit height
-    act(() => {
-      expandBtn.click();
-    });
-    expect(parseInt(popover.style.width, 10)).toBeGreaterThan(700);
-    expect(parseInt(popover.style.height, 10)).toBeGreaterThan(500);
-
-    // Restore toggle returns to default width
-    act(() => {
-      expandBtn.click();
-    });
-    expect(popover.style.width).toBe("576px");
+    // Top-right expand toggle was intentionally removed
+    expect(expandBtn).toBeNull();
 
     // Keyboard resize: ArrowLeft widens (+32px), ArrowUp increases height (+32px)
     act(() => {
@@ -169,7 +164,19 @@ describe("TestResultsPanel adjustable size and text-size controls", () => {
     });
     expect(parseInt(popover.style.height, 10)).toBe(heightAfterLeft + 32);
 
-    // Remount starts cleanly at the original smaller default size (does NOT restore oversized dimensions)
+    // Bottom-right circular-arrow reset button restores default width & auto height
+    act(() => {
+      resetBtn.click();
+    });
+    expect(popover.style.width).toBe("576px");
+    expect(popover.style.height).toBe("");
+
+    // Resize again, then remount -> starts cleanly at original smaller default size
+    act(() => {
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(popover.style.width).toBe("608px");
+
     mounted.unmount();
     const remounted = mountPanel();
     const restoredPopover = remounted.container.querySelector(
@@ -180,13 +187,12 @@ describe("TestResultsPanel adjustable size and text-size controls", () => {
     remounted.unmount();
   });
 
-  it("ignores and clears any legacy oversized localStorage size on case start and places Original size button in the bottom-right footer", () => {
+  it("ignores and clears any legacy oversized localStorage size on case start and places text-size + icon-only reset in the bottom-right footer", () => {
     window.localStorage.setItem(
       "vewai:result-panel-size",
       JSON.stringify({ width: 1120, height: 820 }),
     );
 
-    // Even when empty (case just started), starts at original compact size with Original size button in bottom footer
     const emptyMounted = mountPanel([]);
     const emptyPopover = emptyMounted.container.querySelector(
       '[data-testid="result-panel-popover"]',
@@ -197,12 +203,17 @@ describe("TestResultsPanel adjustable size and text-size controls", () => {
     const emptyResetBtn = emptyFooter.querySelector(
       '[data-testid="result-panel-reset-size"]',
     ) as HTMLButtonElement;
+    const footerTextInc = emptyFooter.querySelector(
+      '[data-testid="result-panel-text-increase"]',
+    ) as HTMLButtonElement;
 
     expect(emptyPopover.style.width).toBe("576px");
     expect(emptyPopover.style.height).toBe("");
     expect(window.localStorage.getItem("vewai:result-panel-size")).toBeNull();
     expect(emptyResetBtn).not.toBeNull();
-    expect(emptyResetBtn.textContent).toContain("Original size");
+    expect(emptyResetBtn.textContent?.trim()).toBe("");
+    expect(emptyResetBtn.getAttribute("aria-label")).toMatch(/reset.*original size/i);
+    expect(footerTextInc).not.toBeNull();
     emptyMounted.unmount();
   });
 

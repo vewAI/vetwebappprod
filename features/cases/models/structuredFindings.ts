@@ -32,7 +32,7 @@ const GENERIC_BLOCK_ID = "diagnostic_results";
 const GENERIC_BLOCK_TITLE = "Diagnostic Results";
 
 const KNOWN_HEADING_RE =
-  /(?:ha?ematolog\w*|\bcbc\b|blood\s+(?:count|film|smear)|biochem\w*|serum\s+chem\w*|chemistr\w*|\bchem\b|electroly\w*|urinal\w*|urine(?:\s+(?:analysis|culture|sediment))?|\bculture\b|cytolog\w*|histopath\w*|microbiolog\w*|\bpcr\b|radiograph\w*|x\s*-?\s*rays?|ultrasou?n?d\w*|echocardiogra\w*|endoscop\w*|bronchoscop\w*|trach(?:eal)?\s+(?:wash|aspirate)|\bbal\b|bronchoalveolar|fa?ecal\s+(?:worm\s+)?egg|\bfwec\b|\bfec\b|baermann|coagulat\w*|\bpt\b|\baptt\b|blood\s+gas|fibrinogen|serum\s+amyloid|acth|insulin|thyroid|\bt4\b|cortisol|bile\s+acid\w*|vitamin|\bsnap\b|elisa|serolog\w*|biops\w*|aspirat\w*|fluid\s+analysis|joint\s+fluid|\bcsf\b|abdominocentesis|peritoneal|pleural|thoracocentesis|gastroscop\w*|imaging|scintigraph\w*)/i;
+  /(?:ha?ematolog\w*|\bcbc\b|blood\s+(?:count|film|smear)|biochem\w*|serum\s+chem\w*|chemistr\w*|\bchem\b|electroly\w*|urinal\w*|urine(?:\s+(?:analysis|culture|sediment))?|\bculture\b|cytolog\w*|histopath\w*|microbiolog\w*|\bpcr\b|radiograph\w*|x\s*-?\s*rays?|ultrasou?n?d\w*|echocardiogra\w*|endoscop\w*|bronchoscop\w*|trach(?:eal)?\s+(?:wash|aspirate)|\bbal\b|\bbalf\b|broncho[\s-]*alveolar|fa?ecal\s+(?:worm\s+)?egg|\bfwec\b|\bfec\b|baermann|coagulat\w*|\bpt\b|\baptt\b|blood\s+gas|fibrinogen|serum\s+amyloid|acth|insulin|thyroid|\bt4\b|cortisol|bile\s+acid\w*|vitamin|\bsnap\b|elisa|serolog\w*|biops\w*|aspirat\w*|fluid\s+analysis|joint\s+fluid|\bcsf\b|abdominocentesis|peritoneal|pleural|thoracocentesis|gastroscop\w*|imaging|scintigraph\w*)/i;
 
 /** Words that never identify a test on their own. */
 const MATCH_STOPWORDS = new Set([
@@ -98,6 +98,94 @@ const MATCH_STOPWORDS = new Set([
   "check",
   "look",
   "see",
+  "import",
+  "console",
+  "consult",
+  "consultation",
+  "deferred",
+  "defer",
+  "deferring",
+  "indicated",
+  "performed",
+  "pending",
+  "optional",
+  "later",
+  "normal",
+  "abnormal",
+  "high",
+  "low",
+  "mild",
+  "moderate",
+  "marked",
+  "severe",
+  "present",
+  "absent",
+  "seen",
+  "none",
+  "negative",
+  "positive",
+  "doing",
+  "hello",
+  "thanks",
+  "thank",
+]);
+
+/** Anatomical and boilerplate title modifiers that never identify a test on their own. */
+const GENERIC_BLOCK_TITLE_TOKENS = new Set([
+  "thoracic",
+  "chest",
+  "respiratory",
+  "pulmonary",
+  "lung",
+  "abdominal",
+  "abdomen",
+  "cardiac",
+  "heart",
+  "equine",
+  "canine",
+  "feline",
+  "bovine",
+  "horse",
+  "initial",
+  "baseline",
+  "admission",
+  "stage",
+  "diagnostic",
+  "diagnostics",
+  "investigation",
+  "investigations",
+  "profile",
+  "serum",
+  "plasma",
+  "fluid",
+  "analysis",
+  "sample",
+  "count",
+  "routine",
+  "basic",
+  "general",
+  "clinical",
+  "workup",
+  "exam",
+  "examination",
+  "day",
+  "repeat",
+  "recheck",
+  "follow",
+  "first",
+  "second",
+  "third",
+  "summary",
+  "overview",
+  "notes",
+  "note",
+  "additional",
+  "other",
+  "standard",
+  "complete",
+  "full",
+  "total",
+  "blood",
 ]);
 
 /** Student wording -> block id fragments. */
@@ -110,7 +198,7 @@ const TEST_ALIASES: ReadonlyArray<{ alias: RegExp; ids: readonly string[] }> = [
   { alias: /radiograph|x\s*-?\s*ray|\brads\b/i, ids: ["radiograph", "radiography", "xray"] },
   { alias: /ultrasou?nd|sonograph|\bscan\b/i, ids: ["ultrasound", "sonography"] },
   { alias: /\bfwec\b|fa?ecal\s+(worm\s+)?egg|worm\s+egg|egg\s+count/i, ids: ["fwec", "fecal_egg_count", "faecal_egg_count"] },
-  { alias: /\bbal\b|bronchoalveolar/i, ids: ["bal", "bronchoalveolar_lavage"] },
+  { alias: /\bbal\b|\bbalf\b|broncho[\s-]*alveolar/i, ids: ["bal", "balf", "bronchoalveolar", "broncho_alveolar"] },
   { alias: /trach(eal)?\s+(wash|aspirate)|\btw\b/i, ids: ["tracheal_wash", "tw"] },
   { alias: /endoscop|gastroscop/i, ids: ["endoscopy"] },
   { alias: /bronchoscop/i, ids: ["bronchoscopy"] },
@@ -120,7 +208,6 @@ const TEST_ALIASES: ReadonlyArray<{ alias: RegExp; ids: readonly string[] }> = [
   { alias: /cultur/i, ids: ["culture", "bacterial_culture"] },
   { alias: /coagul|\bpt\b|\baptt\b/i, ids: ["coagulation"] },
   { alias: /blood\s+gas/i, ids: ["blood_gas"] },
-  { alias: /abdomen|abdominal/i, ids: ["abdominal"] },
 ];
 
 export function slugifyFindingId(title: string): string {
@@ -165,6 +252,20 @@ function looksLikeHeading(line: string): { title: string; inline: string } | nul
     const wordCount = title.split(/\s+/).length;
     const isKnown = KNOWN_HEADING_RE.test(title);
     const hasDigits = /\d/.test(title);
+    // Multi-word analyte/sub-field rows inside a test block (e.g. "Mast cells: 2%",
+    // "Total Protein: 74 g/L", "Total nucleated cell count: 0.5 × 10⁹/L",
+    // "Differential count: ...") must stay inside the active test block instead of
+    // splitting into rogue standalone test cards.
+    const isMeasuredSubRow =
+      !isKnown &&
+      rest.length > 0 &&
+      (/^[<>≤≥~≈]?\s*-?\d/.test(rest) ||
+        /^(?:mast\s+cells?|epithelial\s+cells?|giant\s+cells?|nucleated\s+cells?|total\s+(?:nucleated\s+)?cell\s+count|cell\s+count|differential(?:\s+count)?|total\s+protein|alkaline\s+phosphatase|creatine\s+kinase|total\s+bilirubin|direct\s+bilirubin|indirect\s+bilirubin|bile\s+acids?|serum\s+amyloid\s+a|red\s+blood\s+cells?|white\s+blood\s+cells?|packed\s+cell\s+volume|band\s+neutrophils?|segmented\s+neutrophils?|specific\s+gravity|gross\s+appearance|mucus|cellularity|background|microscopic|bacteria|larvae|parasites?)$/i.test(
+          title,
+        ));
+    if (isMeasuredSubRow) {
+      return null;
+    }
     if (!hasDigits && (isKnown || (wordCount >= 2 && wordCount <= 6 && /^[A-Z]/.test(title)))) {
       // Do not treat "Result: 0 epg" or "Findings: ..." as a new test heading.
       if (!/^(result|results|findings?|interpretation|comment|comments|note|notes)$/i.test(title)) {
@@ -333,13 +434,22 @@ function meaningfulTokens(text: string): string[] {
   return tokenize(text).filter((token) => token.length >= 3 && !MATCH_STOPWORDS.has(token));
 }
 
+function containsWholePhrase(haystack: string, phrase: string): boolean {
+  const cleanPhrase = phrase.trim().replace(/[^a-z0-9]+/gi, " ").replace(/\s+/g, " ").trim();
+  if (cleanPhrase.length < 3) return false;
+  const escaped = cleanPhrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  const cleanHaystack = haystack.replace(/[^a-z0-9]+/gi, " ");
+  return new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`, "i").test(cleanHaystack);
+}
+
 /**
  * Deterministic match of a student request against block ids, titles and
- * aliases. Returns the blocks to release — never every block unless the
- * student asked for a bundle (e.g. "bloodwork").
+ * aliases. Returns ONLY the specifically requested block(s) — never dragging
+ * in unrelated tests (e.g. Thoracic Radiography) via shared generic/anatomical
+ * words like "thoracic", "initial", or "deferred".
  *
- * When the request names no test, blocks whose content holds the requested
- * analyte (e.g. "potassium") are matched, but only analytes unique to one block.
+ * When the request names no test, blocks whose content uniquely contains a
+ * requested analyte (e.g. "creatinine", "potassium") are matched.
  */
 export function matchStructuredFindings(
   blocks: readonly StructuredFindingBlock[],
@@ -351,54 +461,82 @@ export function matchStructuredFindings(
   if (!query.trim()) return [];
 
   const queryTokens = meaningfulTokens(query);
-  const titleScores = new Map<string, number>();
+  const queryTokenSet = new Set(queryTokens);
+  const matchedBlocks: StructuredFindingBlock[] = [];
 
   for (const block of clean) {
     const haystack = `${block.title} ${block.id.replace(/_/g, " ")}`.toLowerCase();
-    const hayTokens = new Set(tokenize(haystack));
-    let score = 0;
+    const hayTokens = tokenize(haystack);
 
     const spacedId = block.id.replace(/_/g, " ");
-    if (spacedId && query.includes(spacedId)) score += 3;
-    if (query.includes(block.title.toLowerCase())) score += 3;
+    const exactMatch =
+      containsWholePhrase(query, spacedId) || containsWholePhrase(query, block.title);
 
-    for (const token of queryTokens) {
-      if (hayTokens.has(token)) score += 1;
-    }
+    let aliasMatch = false;
     for (const { alias, ids } of TEST_ALIASES) {
       if (!alias.test(query)) continue;
-      if (ids.some((id) => block.id.includes(id) || haystack.includes(id.replace(/_/g, " ")))) {
-        score += 2;
+      if (
+        ids.some(
+          (id) =>
+            block.id === id ||
+            block.id.includes(id) ||
+            containsWholePhrase(haystack, id.replace(/_/g, " ")),
+        )
+      ) {
+        aliasMatch = true;
+        break;
       }
     }
 
-    if (score > 0) titleScores.set(block.id, score);
+    const distinctiveHayTokens = Array.from(
+      new Set(
+        hayTokens.filter(
+          (token) =>
+            token.length >= 3 &&
+            !MATCH_STOPWORDS.has(token) &&
+            !GENERIC_BLOCK_TITLE_TOKENS.has(token),
+        ),
+      ),
+    );
+    const matchedDistinctiveCount = distinctiveHayTokens.filter((token) =>
+      queryTokenSet.has(token),
+    ).length;
+    const distinctiveTokenMatch =
+      distinctiveHayTokens.length > 0 &&
+      (distinctiveHayTokens.length === 1
+        ? matchedDistinctiveCount === 1
+        : matchedDistinctiveCount === distinctiveHayTokens.length);
+
+    if (exactMatch || aliasMatch || distinctiveTokenMatch) {
+      matchedBlocks.push(block);
+    }
   }
 
-  if (titleScores.size > 0) {
-    const top = Math.max(...titleScores.values());
-    return clean.filter((block) => (titleScores.get(block.id) ?? 0) >= Math.max(1, top - 1));
+  if (matchedBlocks.length > 0) {
+    return matchedBlocks;
   }
 
-  // Analyte fallback: a token that appears in exactly one block's content.
+  // Analyte fallback: a specific clinical token (excluding generic prose words)
+  // that appears as a whole word in exactly one block's content.
   if (queryTokens.length === 0) return [];
-  const candidates = queryTokens.filter((token) => token.length >= 4);
+  const candidates = queryTokens.filter(
+    (token) => token.length >= 4 && !GENERIC_BLOCK_TITLE_TOKENS.has(token),
+  );
   if (candidates.length === 0) return [];
 
-  const hits: string[] = [];
+  const hits = new Set<string>();
   for (const block of clean) {
-    const content = block.content.toLowerCase();
     for (const token of candidates) {
-      if (!content.includes(token)) continue;
-      const owners = clean.filter((other) => other.content.toLowerCase().includes(token));
+      if (!containsWholePhrase(block.content, token)) continue;
+      const owners = clean.filter((other) => containsWholePhrase(other.content, token));
       if (owners.length === 1) {
-        hits.push(block.id);
+        hits.add(block.id);
         break;
       }
     }
   }
 
-  return clean.filter((block) => hits.includes(block.id));
+  return clean.filter((block) => hits.has(block.id));
 }
 
 /**
@@ -677,7 +815,7 @@ export function structuredFindingEntries(
 
     const narrative: string[] = [];
     for (const rawLine of remainingLines) {
-      const line = rawLine.trim().replace(/^[-*•]\s*/, "");
+      const line = rawLine.trim().replace(/^[-*•]\s*/, "").replace(/\*\*/g, "").trim();
       if (!line || line.includes("|")) continue;
 
       const colon = line.match(/^([^:]{1,50}):\s*(.+)$/);

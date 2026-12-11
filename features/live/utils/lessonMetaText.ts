@@ -9,7 +9,7 @@
  */
 
 const META_SENTENCE_RE =
-  /\b(?:constructed(?:\s+(?:values?|chemistry|data|results?))?|for\s+teaching(?:\s+purposes?)?|teaching\s+(?:values?|purposes?|example)|example\s+values?|illustrative(?:\s+values?)?|placeholder(?:\s+values?)?|synthetic(?:\s+(?:values?|data|results?))?|fabricat\w*|assumed\s+normal|to\s+be\s+assumed|assume\s+(?:the\s+)?(?:rest|remaining|other|all\s+other)\b|not\s+(?:listed|recorded)\s+(?:here|in\s+this\s+case)|generated\s+for\s+(?:teaching|this\s+case)|for\s+the\s+purposes?\s+of\s+this\s+(?:case|exercise|simulation)|values?\s+were\s+(?:invented|made\s+up))\b/i;
+  /\b(?:constructed(?:\s+(?:values?|chemistry|data|results?))?|for\s+teaching(?:\s+purposes?)?|teaching\s+(?:values?|purposes?|example)|example\s+values?|illustrative(?:\s+values?)?|placeholder(?:\s+values?)?|synthetic(?:\s+(?:values?|data|results?))?|fabricat\w*|assumed\s+normal|to\s+be\s+assumed|assume\s+(?:the\s+)?(?:rest|remaining|other|all\s+other)\b|not\s+(?:listed|recorded)\s+(?:here|in\s+this\s+case)|generated\s+for\s+(?:teaching|this\s+case)|for\s+the\s+purposes?\s+of\s+this\s+(?:case|exercise|simulation)|values?\s+were\s+(?:invented|made\s+up)|make\s+it\s+up\s+within\s+normal\s+limits|any\s+other\s+(?:marker|parameter|value|analyte)s?\s+that\s+(?:is|are)\s+missing|as\s+long\s+as\s+they\s+add\s+up)\b/i;
 
 /** True when a short label or heading is authoring commentary, not a finding. */
 export function isTeachingMetaText(text: string): boolean {

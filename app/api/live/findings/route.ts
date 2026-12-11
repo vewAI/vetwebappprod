@@ -353,6 +353,7 @@ import {
   evaluateAbnormalFlag,
   extractRepeatQualifier,
   isBareClinicalHeading,
+  isLabGenerationInstructionRow,
   isNonClinicalCommentaryOrMetadata,
   isResourceOrUrlEntry,
   normalizeResultRowLabelAndValue,
@@ -1593,14 +1594,14 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
       const trimmedPlain = line.trim().replace(/\*\*/g, "");
       if (!trimmedPlain) continue;
       const headerMatch = trimmedPlain.match(
-        /^(?:#+\s*|[-*•]\s*)?(?:(?:stage|part)\s+\d+\s*[:.\-–—]\s*)?(?:(?:parasitology|initial\s+investigations?|investigations?|diagnostics?)\s*[:/\-–—]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC(?:\s*\([^)]{2,40}\))?|FEC(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Worm\s+)?Egg\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Flotation|Parasitology)|(?:Modified\s+(?:Wisconsin[- ])?)?McMaster(?:\s+(?:Fa?ecal\s+(?:Worm\s+)?)?Egg\s+Count|\s+Test)?|Baermann(?:\s+(?:Test|Sedimentation))?|Tracheal\s+(?:Wash|Aspirate)(?:\s+Cytology)?|Bronchoalveolar\s+Lavage(?:\s*\(BAL\))?(?:\s+Cytology)?|BALF?(?:\s+Cytology)?|Peritoneal\s+Fluid(?:\s+Analysis)?|Pleural\s+Fluid(?:\s+Analysis)?|Synovial\s+Fluid(?:\s+Analysis)?|(?:Cerebrospinal\s+Fluid|CSF)(?:\s+Analysis)?|Endoscopy|Radiographs?|Ultrasound|Cytology|PCR|Bacterial\s+Culture)(?:\s+results?)?(?:\s*[—–-]\s*\d+\s*min(?:ute)?s?)?:?$/i,
+        /^(?:#+\s*|[-*•]\s*)?(?:(?:stage|part)\s+\d+\s*[:.\-–—]\s*)?(?:(?:parasitology|initial\s+investigations?|investigations?|diagnostics?)\s*[:/\-–—]\s*)?([A-Z\s]{3,32}|CBC|Biochemistry|Serum\s+Biochemistry|Ha?ematology|Urinalysis|Coagulation|Blood\s+Gas|FWEC(?:\s*\([^)]{2,40}\))?|FEC(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Worm\s+)?Egg\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+Count(?:\s*\([^)]{2,40}\))?|Fa?ecal\s+(?:Flotation|Parasitology)|(?:Modified\s+(?:Wisconsin[- ])?)?McMaster(?:\s+(?:Fa?ecal\s+(?:Worm\s+)?)?Egg\s+Count|\s+Test)?|Baermann(?:\s+(?:Test|Sedimentation))?|Tracheal\s+(?:Wash|Aspirate)(?:\s+Cytology)?|Broncho[\s-]*Alveolar\s+Lavage(?:\s*\(BAL\))?(?:\s+Cytology)?|BALF?(?:\s+Cytology)?|Peritoneal\s+Fluid(?:\s+Analysis)?|Pleural\s+Fluid(?:\s+Analysis)?|Synovial\s+Fluid(?:\s+Analysis)?|(?:Cerebrospinal\s+Fluid|CSF)(?:\s+Analysis)?|Endoscopy|Radiographs?|Ultrasound|Cytology|PCR|Bacterial\s+Culture)(?:\s+results?)?(?:\s*[—–-]\s*\d+\s*min(?:ute)?s?)?:?$/i,
       );
       if (headerMatch) {
         currentCategory = headerMatch[1].trim();
         continue;
       }
       const isSpecificTestCategory =
-        /\b(?:fwec|fec|fa?ecal\s+(?:worm\s+)?egg|fa?ecal\s+count|fa?ecal\s+(?:flotation|parasitology)|mcmaster|baermann|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal\b|endoscop|radiograph|ultrasound|cytology|pcr\b|bacterial\s+culture)/i.test(
+        /\b(?:fwec|fec|fa?ecal\s+(?:worm\s+)?egg|fa?ecal\s+count|fa?ecal\s+(?:flotation|parasitology)|mcmaster|baermann|trach(?:eal)?\s+(?:wash|aspirate)|broncho[\s-]*alveolar\s+lavage|bal\b|balf\b|endoscop|radiograph|ultrasound|cytology|pcr\b|bacterial\s+culture)/i.test(
           currentCategory,
         );
       // Check whole-line no-colon specialised diagnostic formats BEFORE splitting on ` - `
@@ -1608,7 +1609,7 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
       // are never split apart and discarded.
       const wholeLinePart = trimmedPlain.replace(/^[-*•]\s*/, "").trim();
       const noColonSpecialTestRe =
-        /^(fa?ecal\s+(?:worm\s+)?egg\s+count(?:\s*\((?:fwec|fec)\))?|fa?ecal\s+count(?:\s*\((?:fwec|fec)\))?|fwec(?:\s*\([^)]{2,40}\))?|fec|strongyle\s+eggs?(?:\s+count)?|parascaris\s+eggs?|mcmaster(?:\s+fa?ecal\s+egg\s+count)?|baermann(?:\s+(?:test|sedimentation))?|trach(?:eal)?\s+(?:wash|aspirate)|bronchoalveolar\s+lavage(?:\s*\(bal\))?|bal(?:\s+cytology)?)\s*(?:[=—–-]\s*|\s+(?=(?:[<>≤≥~≈]?\s*\d|negative|positive|none|no\s+|zero|nil|absent|present|normal|wnl|low|moderate|high|mild|marked|detected|undetected|dictyocaulus|strongyle|parascaris|cyathostomin|larva|eggs?|neutrophil|eosinophil|macrophage)))/i;
+        /^(fa?ecal\s+(?:worm\s+)?egg\s+count(?:\s*\((?:fwec|fec)\))?|fa?ecal\s+count(?:\s*\((?:fwec|fec)\))?|fwec(?:\s*\([^)]{2,40}\))?|fec|strongyle\s+eggs?(?:\s+count)?|parascaris\s+eggs?|mcmaster(?:\s+fa?ecal\s+egg\s+count)?|baermann(?:\s+(?:test|sedimentation))?|trach(?:eal)?\s+(?:wash|aspirate)|broncho[\s-]*alveolar\s+lavage(?:\s*\(bal\))?|balf?(?:\s+cytology)?)\s*(?:[=—–-]\s*|\s+(?=(?:[<>≤≥~≈]?\s*\d|negative|positive|none|no\s+|zero|nil|absent|present|normal|wnl|low|moderate|high|mild|marked|detected|undetected|dictyocaulus|strongyle|parascaris|cyathostomin|larva|eggs?|neutrophil|eosinophil|macrophage)))/i;
       const wholeNoColonMatch = !wholeLinePart.includes(":")
         ? wholeLinePart.match(noColonSpecialTestRe)
         : null;
@@ -2574,11 +2575,17 @@ export async function POST(request: Request) {
       if (requestedReportIds.length > 0) {
         structuredMatchedBlocks = matchStructuredFindingsByIds(structuredFindings, requestedReportIds);
       } else if (!isPureAvailability) {
-        if (positiveQuery) {
+        if (!isRetryFollowUp && positiveLatestTurn) {
+          structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveLatestTurn);
+        }
+        if (structuredMatchedBlocks.length === 0 && positiveQuery) {
           structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveQuery);
         }
         if (structuredMatchedBlocks.length === 0 && declarativeRelay) {
-          structuredMatchedBlocks = matchStructuredFindings(structuredFindings, declarativeRelay);
+          const positiveRelay = stripNegatedClauses(declarativeRelay);
+          if (positiveRelay) {
+            structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveRelay);
+          }
         }
       }
       diagText = serializeStructuredFindingsToText(structuredMatchedBlocks);
@@ -2669,18 +2676,18 @@ export async function POST(request: Request) {
     }
 
     const personaInstrForCase = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
-    const diagEntries = diagAllowed && diagText ? extractDiagPairs(diagText) : [];
-    if (hasStructuredFindings && structuredMatchedBlocks.length > 0) {
-      // Structured chunks bypass the free-text heading rules: build exact
-      // `label: value` entries for the requested test only.
-      const existingLabels = new Set(diagEntries.map((entry) => normalizeForMatch(entry.label)));
-      for (const entry of structuredFindingEntries(structuredMatchedBlocks)) {
-        const norm = normalizeForMatch(entry.label);
-        if (existingLabels.has(norm)) continue;
-        existingLabels.add(norm);
-        diagEntries.push(entry);
-      }
-    }
+    // When authoritative structured blocks matched, parse them directly via
+    // `structuredFindingEntries` so EVERY row preserves its exact `block.title`
+    // category (e.g. "Broncho-Alveolar Lavage (BAL)") instead of letting legacy
+    // free-text heading heuristics strip categories from hyphenated/bespoke titles.
+    const diagEntries: FindingsEntry[] =
+      diagAllowed && hasStructuredFindings
+        ? structuredMatchedBlocks.length > 0
+          ? structuredFindingEntries(structuredMatchedBlocks)
+          : []
+        : diagAllowed && diagText
+          ? extractDiagPairs(diagText)
+          : [];
     if (diagAllowed && !hasStructuredFindings && detailsDiagEntries.length > 0) {
       const existingDiagNorms = new Set(
         diagEntries.map((e) => diagEntryIdentityKey(e.label, e.category)).filter(Boolean),
@@ -3133,19 +3140,37 @@ export async function POST(request: Request) {
     //     unrequested tests can never leak in while directives authored in
     //     details, instructions, OR the card itself always apply cleanly.
     const matchedStructuredPanelKeys = new Set<string>();
+    const matchedBloodBlockTexts: string[] = [];
     if (hasStructuredFindings) {
       for (const b of structuredMatchedBlocks) {
         const tag = `${b.id} ${b.title}`;
-        if (/\b(?:ha?ematolog|cbc|complete\s+blood\s+count|hemogram)\b/i.test(tag)) {
+        let isBloodBlock = false;
+        if (/\b(?:ha?ematolog\w*|cbc|complete\s+blood\s+count|hemogram)\b/i.test(tag)) {
           matchedStructuredPanelKeys.add("cbc");
+          isBloodBlock = true;
         }
-        if (/\b(?:biochem|serum\s+chem|chemistry|metabolic\s+panel)\b/i.test(tag)) {
+        if (/\b(?:biochem\w*|serum\s+chem\w*|chemistry|metabolic\s+panel)\b/i.test(tag)) {
           matchedStructuredPanelKeys.add("chem");
+          isBloodBlock = true;
         }
-        if (/\b(?:electroly)\b/i.test(tag)) matchedStructuredPanelKeys.add("electrolytes");
-        if (/\b(?:coag)\b/i.test(tag)) matchedStructuredPanelKeys.add("coagulation");
-        if (/\b(?:blood\s+gas|abg|vbg)\b/i.test(tag)) matchedStructuredPanelKeys.add("blood_gas");
-        if (/\b(?:urinalysis|urine)\b/i.test(tag)) matchedStructuredPanelKeys.add("urinalysis");
+        if (/\b(?:electroly\w*)\b/i.test(tag)) {
+          matchedStructuredPanelKeys.add("electrolytes");
+          isBloodBlock = true;
+        }
+        if (/\b(?:coag\w*)\b/i.test(tag)) {
+          matchedStructuredPanelKeys.add("coagulation");
+          isBloodBlock = true;
+        }
+        if (/\b(?:blood\s+gas|abg|vbg)\b/i.test(tag)) {
+          matchedStructuredPanelKeys.add("blood_gas");
+          isBloodBlock = true;
+        }
+        if (/\b(?:urinalys\w*|urine)\b/i.test(tag)) {
+          matchedStructuredPanelKeys.add("urinalysis");
+        }
+        if (isBloodBlock && b.content.trim()) {
+          matchedBloodBlockTexts.push(`${b.title}\n${b.content}`);
+        }
       }
     }
     const effectiveBloodPanelKeys = new Set<string>([
@@ -3158,7 +3183,7 @@ export async function POST(request: Request) {
       const overrideSources: Array<{ text: string; highPriority: boolean }> = hasStructuredFindings
         ? [
             { text: clinicalDetailsText, highPriority: false },
-            { text: diagText, highPriority: false },
+            ...matchedBloodBlockTexts.map((text) => ({ text, highPriority: true })),
             { text: personaInstr.veterinarian ?? "", highPriority: true },
             { text: stagePromptText, highPriority: true },
             { text: nurseProfile?.behaviorPrompt ?? "", highPriority: true },
@@ -3183,6 +3208,15 @@ export async function POST(request: Request) {
           labReferenceRanges: nurseProfile?.labReferenceRanges,
         });
         for (const ov of parsed) {
+          const prev = mergedOverrides.get(ov.aliasKey);
+          // Preserve an explicit abnormal/numeric override against being clobbered by a
+          // later generic "within normal range" mention.
+          if (prev && !prev.isNormalDirective && ov.isNormalDirective && !src.highPriority) {
+            continue;
+          }
+          if (prev && !prev.isNormalDirective && ov.isNormalDirective && prev.highPriority) {
+            continue;
+          }
           mergedOverrides.set(ov.aliasKey, { ...ov, highPriority: src.highPriority });
         }
       }
@@ -3217,7 +3251,16 @@ export async function POST(request: Request) {
         const formattedVal = normalizeSpokenNumbersToDigits(ov.value);
         if (existingIdx !== -1) {
           const existingHasNoNumber = !/\d/.test(items[existingIdx].value);
-          if (ov.highPriority || items[existingIdx].simulated === true || existingHasNoNumber) {
+          const existingIsInstructionBlob = isLabGenerationInstructionRow(
+            items[existingIdx].label,
+            items[existingIdx].value,
+          );
+          if (
+            ov.highPriority ||
+            items[existingIdx].simulated === true ||
+            existingHasNoNumber ||
+            existingIsInstructionBlob
+          ) {
             items[existingIdx] = {
               ...items[existingIdx],
               value: formattedVal,
@@ -3292,6 +3335,11 @@ export async function POST(request: Request) {
       if (isResourceOrUrlEntry(item.label, noUrlVal)) continue;
       const normalizedRow = normalizeResultRowLabelAndValue(item.label, noUrlVal, item.source);
       if (!normalizedRow) continue;
+      // Never render educator lab-generation prose (e.g. "lymphocytes within the
+      // selected interval; monocytes just above it; ... Any other marker that is
+      // missing, make it up within normal limits") as a patient result row — those
+      // directives were already parsed into real numeric rows in Step 2b above.
+      if (isLabGenerationInstructionRow(normalizedRow.label, normalizedRow.value)) continue;
       // Never show authoring / teaching commentary (e.g. a model-written
       // "Constructed chemistry values for teaching" label, or "Other unlisted
       // results to be assumed normal.") as if it were patient data.
@@ -3332,6 +3380,7 @@ export async function POST(request: Request) {
         panelTitle: panel.title,
         ...(refRange ? { referenceRange: refRange } : {}),
         abnormalFlag,
+        ...(item.simulated ? { simulated: true } : {}),
       };
       // Deduplicate consolidated respiratory auscultation rows (preferring authored over simulated)
       if (

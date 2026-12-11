@@ -336,9 +336,11 @@ describe("2. Result Panel Reset Size button and clean tab labels without abnorma
     expect(panel.getByTestId("result-panel-tab-haematology").textContent?.trim()).toBe("Haematology");
     expect(panel.getByTestId("result-panel-tab-biochemistry").textContent?.trim()).toBe("Biochemistry");
 
-    // Expand panel large, then click Reset button -> restores default 576px width & auto height
+    // Resize panel larger via handle, then click bottom-right circular-arrow Reset button -> restores default 576px width & auto height
+    const handle = panel.getByTestId("result-panel-resize-handle");
     act(() => {
-      panel.getByTestId("result-panel-expand-toggle").click();
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     });
     expect(Number.parseInt(popover.style.width, 10)).toBeGreaterThan(576);
 

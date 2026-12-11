@@ -137,6 +137,37 @@ const INSTRUCTION_DIRECTIVE_VALUE_RE =
 const CLINICAL_MEASUREMENT_OR_FINDING_SIGNAL_RE =
   /(?:\d+(?:\.\d+)?\s*(?:%|epg|g\/l|mg\/l|mg\/dl|mmol\/l|umol\/l|µmol\/l|u\/l|iu\/l|bpm|\/min|°?[cf]|ml|mm|cm|kg|×\s*10|x\s*10|\^)|(?:^|\b)(?:negative|positive|normal|unremarkable|wnl|abnormal|elevated|increased|decreased|low|high|mild\w*|moderate\w*|marked\w*|severe\w*|crackle\w*|wheeze\w*|murmur\w*|effusion|thickened|infiltrate\w*|exudate|mucopurulent|mucoid|cytolog\w*|neutrophil\w*|eosinophil\w*|lymphocyte\w*|monocyte\w*|macrophage\w*|mast\s+cell\w*|larva\w*|eggs?|ova|strongyle\w*|dictyocaulus|parascaris|cyathostomin\w*|anoplocephala|bacteria|cocci|rods|growth|no\s+growth|none\s+seen|not\s+detected)(?:\b|$))/i;
 
+const LAB_GENERATION_INSTRUCTION_RE =
+  /\b(?:make\s+it\s+up|make\s+up\s+(?:the\s+)?(?:missing|other|remaining)|any\s+other\s+(?:marker|parameter|value|analyte|result)s?\s+(?:that\s+(?:is|are)\s+)?missing|as\s+long\s+as\s+they\s+add\s+up|summ?\s+of\s+(?:these|neutrophil\w*|lymphocyte\w*|monocyte\w*|eosinophil\w*|differential)[^.\n]{0,120}\b(?:give|equal|match)\s+(?:the\s+)?wbc|should\s+give\s+(?:the\s+)?wbc\s+value|within\s+the\s+selected\s+(?:interval|range)|just\s+(?:above|below)\s+it\b|fill\s+in\s+(?:any\s+)?(?:missing|other|remaining)\s+(?:values?|markers?|parameters?)|generate\s+(?:any\s+)?(?:missing|other|remaining)\s+(?:values?|markers?|parameters?))\b/i;
+
+const BLOOD_PANEL_CONTAINER_LABEL_RE =
+  /^(?:ha?ematolog\w*|cbc|complete\s+blood\s+count|hemogram|biochem\w*|serum\s+biochem\w*|serum\s+chem\w*|chemistry|blood\s*work|blood\s+results?|electrolytes?|coagulat\w*|blood\s+gas)$/i;
+
+/**
+ * Returns true when a Result Panel row is actually educator lab-generation
+ * instructions (e.g. "lymphocytes within the selected interval; monocytes just
+ * above it; ... Any other marker that is missing, make it up within normal
+ * limits as long as they add up"). Those directives are still parsed by
+ * `parseAuthorLabDirectives` to generate the real numeric rows, and must never
+ * be rendered verbatim as a row in the Result Panel.
+ */
+export function isLabGenerationInstructionRow(label: string, value: string): boolean {
+  const lbl = String(label || "").replace(/\*\*/g, "").replace(/:\s*$/, "").trim();
+  const val = String(value || "").trim();
+  if (!val) return false;
+  if (LAB_GENERATION_INSTRUCTION_RE.test(val)) return true;
+  if (
+    BLOOD_PANEL_CONTAINER_LABEL_RE.test(lbl) &&
+    !/\d/.test(val) &&
+    /\b(?:within\s+(?:the\s+)?(?:selected\s+|reference\s+|normal\s+)?(?:interval|range|limits?)|(?:slightly|just|mildly|moderately|markedly)\s+(?:above|below|over|under)\s+(?:it|(?:the\s+)?(?:selected\s+|reference\s+|normal\s+)?(?:interval|range|limits?)))\b/i.test(
+      val,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Returns true when an extracted label/value chunk is case/stage/persona
  * instructions, workflow directives, or unstructured narrative prose rather
@@ -764,7 +795,7 @@ function classifyBaseFindingPanel(item: {
   if (/\b(?:tracheal\s+(?:wash|aspirate)|trach\s+wash|tta|transtracheal)\b/.test(both)) {
     return { id: "tracheal_wash", title: "Tracheal Wash", order: 8 };
   }
-  if (/\b(?:bronchoalveolar\s+lavage|bal|balf)\b/.test(both)) {
+  if (/\b(?:broncho\s*alveolar(?:\s+lavage)?|bal|balf)\b/.test(both)) {
     return { id: "bal", title: "Bronchoalveolar Lavage (BAL)", order: 9 };
   }
   if (/\b(?:peritoneal\s+fluid|abdominocentesis|peritoneal)\b/.test(both)) {
@@ -1066,6 +1097,7 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
   const map = new Map<string, GroupedResultPanel<T>>();
 
   findings.forEach((raw, originalIndex) => {
+    if (isLabGenerationInstructionRow(raw.label, raw.value)) return;
     const normalizedRow = normalizeResultRowLabelAndValue(raw.label, raw.value, raw.source);
     if (!normalizedRow) return;
 

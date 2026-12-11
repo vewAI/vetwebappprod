@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ClipboardList, Maximize2, Minimize2, RotateCcw, X } from "lucide-react";
+import { ClipboardList, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -138,7 +138,6 @@ export function TestResultsPanel({
     height: null,
   });
   const [viewportBounds, setViewportBounds] = useState<ViewportBounds | null>(null);
-  const [isExpanded, setIsExpanded] = useState(false);
   const [textScaleIdx, setTextScaleIdx] = useState(0);
   const [isDraggingResize, setIsDraggingResize] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
@@ -219,30 +218,7 @@ export function TestResultsPanel({
       panelRef.current,
     );
     setPanelDims(defaultDims);
-    setIsExpanded(false);
     announceStatus("Result Panel restored to original size");
-  }, [announceStatus]);
-
-  const handleToggleExpand = useCallback(() => {
-    setIsExpanded((prev) => {
-      const nextExpanded = !prev;
-      const bounds = measureViewportBounds(panelRef.current);
-      setViewportBounds(bounds);
-      const nextDims = nextExpanded
-        ? clampPanelDimensions(
-            {
-              width: Math.round(bounds.maxW * 0.96),
-              height: Math.round(bounds.maxH * 0.96),
-            },
-            panelRef.current,
-          )
-        : clampPanelDimensions({ width: DEFAULT_PANEL_WIDTH, height: null }, panelRef.current);
-      setPanelDims(nextDims);
-      announceStatus(
-        nextExpanded ? "Result Panel expanded" : "Result Panel restored to original size",
-      );
-      return nextExpanded;
-    });
   }, [announceStatus]);
 
   const handleResizePointerDown = useCallback(
@@ -287,7 +263,6 @@ export function TestResultsPanel({
       panelRef.current,
     );
     setPanelDims(clamped);
-    setIsExpanded(false);
   }, []);
 
   const finishResizeDrag = useCallback((event?: React.PointerEvent<HTMLElement>) => {
@@ -331,7 +306,6 @@ export function TestResultsPanel({
         nextAnnounced = clamped;
         return clamped;
       });
-      setIsExpanded(false);
       if (nextAnnounced) {
         const dims = nextAnnounced as PanelDimensions;
         announceStatus(`Result Panel resized to ${dims.width} by ${dims.height} pixels`);
@@ -478,7 +452,6 @@ export function TestResultsPanel({
   );
 
   const isCustomSize =
-    isExpanded ||
     panelDims.height !== null ||
     panelDims.width !== DEFAULT_PANEL_WIDTH;
 
@@ -594,73 +567,15 @@ export function TestResultsPanel({
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               Result Panel
             </p>
-            <div className="flex items-center gap-1">
-              {/* Text size controls (rem-based proportional scaling) */}
-              <div
-                className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
-                role="group"
-                aria-label="Result Panel text size"
-              >
-                <button
-                  type="button"
-                  data-testid="result-panel-text-decrease"
-                  onClick={() => updateTextScale(textScaleIdx - 1)}
-                  disabled={textScaleIdx === 0}
-                  aria-label="Decrease Result Panel text size"
-                  title="Smaller text"
-                  className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-foreground hover:bg-background disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  A−
-                </button>
-                <button
-                  type="button"
-                  data-testid="result-panel-text-reset"
-                  onClick={() => updateTextScale(0)}
-                  aria-label={`Current text size ${activeTextScale.label}. Click to reset.`}
-                  title="Reset text size to 100%"
-                  className="px-1 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground hover:text-foreground"
-                >
-                  {activeTextScale.label}
-                </button>
-                <button
-                  type="button"
-                  data-testid="result-panel-text-increase"
-                  onClick={() => updateTextScale(textScaleIdx + 1)}
-                  disabled={textScaleIdx === TEXT_SCALE_STEPS.length - 1}
-                  aria-label="Increase Result Panel text size"
-                  title="Larger text"
-                  className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-foreground hover:bg-background disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  A+
-                </button>
-              </div>
-
-              <Button
-                variant="ghost"
-                size="icon"
-                data-testid="result-panel-expand-toggle"
-                className="h-6 w-6 p-0"
-                onClick={handleToggleExpand}
-                aria-label={isExpanded ? "Restore original Result Panel size" : "Expand Result Panel"}
-                title={isExpanded ? "Restore original size" : "Expand panel"}
-              >
-                {isExpanded ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-              </Button>
-
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 p-0"
-                onClick={() => setIsOpen(false)}
-                aria-label="Close Result Panel"
-              >
-                <X className="h-3 w-3" />
-              </Button>
-            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 p-0"
+              onClick={() => setIsOpen(false)}
+              aria-label="Close Result Panel"
+            >
+              <X className="h-3 w-3" />
+            </Button>
           </div>
 
           {sorted.length === 0 && totalNotices === 0 ? (
@@ -915,24 +830,65 @@ export function TestResultsPanel({
               </span>
             )}
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="result-panel-reset-size"
-              className={cn(
-                "ml-auto h-6 shrink-0 self-end gap-1 rounded px-2 text-[11px] font-medium shadow-2xs transition-colors",
-                isCustomSize
-                  ? "border-emerald-700/50 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-400/50 dark:bg-emerald-950/60 dark:text-emerald-100 dark:hover:bg-emerald-900/60"
-                  : "border-border/80 bg-background/80 text-muted-foreground hover:text-foreground",
-              )}
-              onClick={handleResetSize}
-              aria-label="Reset Result Panel to original size"
-              title="Return Result Panel to original size"
-            >
-              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              <span>Original size</span>
-            </Button>
+            <div className="ml-auto flex shrink-0 items-center gap-1.5 self-end">
+              {/* Text size controls (rem-based proportional scaling) */}
+              <div
+                className="inline-flex items-center rounded-md border border-border bg-background/80 p-0.5 shadow-2xs"
+                role="group"
+                aria-label="Result Panel text size"
+              >
+                <button
+                  type="button"
+                  data-testid="result-panel-text-decrease"
+                  onClick={() => updateTextScale(textScaleIdx - 1)}
+                  disabled={textScaleIdx === 0}
+                  aria-label="Decrease Result Panel text size"
+                  title="Smaller text"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-foreground hover:bg-muted disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  A−
+                </button>
+                <button
+                  type="button"
+                  data-testid="result-panel-text-reset"
+                  onClick={() => updateTextScale(0)}
+                  aria-label={`Current text size ${activeTextScale.label}. Click to reset.`}
+                  title="Reset text size to 100%"
+                  className="px-1 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground hover:text-foreground"
+                >
+                  {activeTextScale.label}
+                </button>
+                <button
+                  type="button"
+                  data-testid="result-panel-text-increase"
+                  onClick={() => updateTextScale(textScaleIdx + 1)}
+                  disabled={textScaleIdx === TEXT_SCALE_STEPS.length - 1}
+                  aria-label="Increase Result Panel text size"
+                  title="Larger text"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-semibold text-foreground hover:bg-muted disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  A+
+                </button>
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                data-testid="result-panel-reset-size"
+                className={cn(
+                  "h-6 w-6 shrink-0 rounded p-0 shadow-2xs transition-colors",
+                  isCustomSize
+                    ? "border-emerald-700/50 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-400/50 dark:bg-emerald-950/60 dark:text-emerald-100 dark:hover:bg-emerald-900/60"
+                    : "border-border/80 bg-background/80 text-muted-foreground hover:text-foreground",
+                )}
+                onClick={handleResetSize}
+                aria-label="Reset Result Panel to original size"
+                title="Reset to original size"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </div>
       )}

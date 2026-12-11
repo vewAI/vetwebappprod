@@ -88,7 +88,7 @@ export function buildNurseFindingsToolDeclarations(params: {
   const descParts: string[] = [
     "Release explicitly requested clinical examination parameters or diagnostic/laboratory test reports to the student's Result Panel.",
     "Call this tool BEFORE confirming aloud whenever the student asks for any exam measurement, vital sign, or lab/diagnostic test, or asks you to check/update the Result Panel.",
-    "Pass ONLY the exact items the student requested — never bundle unrequested tests.",
+    "Pass ONLY the exact items the student explicitly requested in this turn — NEVER bundle unrequested tests and NEVER include deferred, optional, or not-yet-indicated tests (such as radiography when only biochemistry was requested).",
   ];
 
   if (hasStructured) {
