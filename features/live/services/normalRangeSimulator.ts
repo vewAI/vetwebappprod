@@ -505,6 +505,7 @@ const LAB_ALIAS_GROUPS: string[][] = [
   ["glucose", "blood glucose"],
   ["albumin", "alb"],
   ["globulin", "glob"],
+  ["a g ratio", "albumin globulin ratio", "albumin to globulin ratio", "ag ratio"],
   ["fibrinogen", "fib"],
   ["sodium", "na"],
   ["potassium", "k"],
@@ -1452,11 +1453,11 @@ export function parseAuthorLabDirectives(params: {
   const { text, caseId, labReferenceRanges } = params;
   if (!text || typeof text !== "string") return [];
 
-  // Split on newlines, semicolons, pipe separators (not markdown range cols), and sentence-ending periods
-  // (never splitting decimal numbers like "9.63").
+  // Split on newlines, semicolons, sentence-ending periods (never splitting decimals
+  // like "9.63"), and commas/conjunctions that introduce a new analyte clause.
   const rawClauses = text
     .replace(/\*\*/g, "")
-    .split(/\r?\n|;|(?<!\d)\.(?:\s+|$)/)
+    .split(/\r?\n|;|(?<!\d)\.(?:\s+|$)|,\s+(?=(?:and\s+)?(?:the\s+)?(?:wbc|rbc|pcv|hct|ha?emoglobin|hb|hgb|mcv|mch|mchc|rdw|platelet|plt|neutrophil|band\s+neutrophil|lymphocyte|monocyte|eosinophil|basophil|fibrinogen|total\s+protein|albumin|globulin|a\s*[:/]\s*g\s*ratio|glucose|urea|bun|creatinine|sdma|ast|ggt|gldh|alp|alt|sdh|ldh|ck|bilirubin|bile\s+acids?|calcium|phosphorus|phosphate|magnesium|sodium|potassium|chloride|cholesterol|triglyceride|lactate|saa|serum\s+amyloid|bicarbonate)\b)/i)
     .map((c) => c.trim())
     .filter(Boolean);
 
@@ -1516,12 +1517,16 @@ export function parseAuthorLabDirectives(params: {
       continue;
     }
 
-    // Strip leading bullets / panel labels like "- Haematology: neutrophils 9.63..."
+    // Strip leading bullets, panel labels, and conversational educator lead-ins
+    // (e.g. "make sure monocytes are slightly above the reference range",
+    // "also keep the monocytes slightly above range", "with monocytes just above it").
     const clause = rawClause
       .replace(/^[-*•\d.)]+\s*/, "")
       .replace(/^(?:ha?ematology|cbc|complete\s+blood\s+count|biochemistry|serum\s+biochemistry|blood\s*work|differential(?:\s+count)?)\s*(?:[:–—-]\s*|\s+(?=(?:wbc|rbc|pcv|hb|hgb|neutrophil|lymphocyte|monocyte|eosinophil|basophil|platelet|fibrinogen|ast|ggt|alb|globulin|total\s+protein|glucose|urea|bun|creatinine|saa)\b))/i, "")
+      .replace(/^(?:(?:and|also|but|while|with|however|note\s+that|please|make\s+sure(?:\s+that)?|ensure(?:\s+that)?|keep|set|have|i\s+(?:want|would\s+like))\s+)+/i, "")
+      .replace(/^(?:the|their|patient'?s|horse'?s|its)\s+/i, "")
       .trim();
-    if (!clause || clause.length > 160) continue;
+    if (!clause || clause.length > 200) continue;
 
     // Skip reference-range definitions & instructional sum lines
     if (/^(?:ref(?:erence)?\s*(?:range|interval)|normal\s*(?:range|interval)|summ?\s+of|total\s+of)\b/i.test(clause)) {
@@ -1536,20 +1541,19 @@ export function parseAuthorLabDirectives(params: {
     let matchedSpec: { alias: string; canonical: string; display: string } | null = null;
     let remainder = "";
 
+    const VERB_CONNECTOR =
+      "(?:\\s*[:=]\\s*|\\s+(?:is|are|was|were|at|of|should\\s+be|to\\s+be|must\\s+be|needs?\\s+to\\s+be|can\\s+be|may\\s+be|set\\s+to|kept(?:\\s+at)?)\\s+|\\s+)";
     for (const spec of SORTED_DIRECTIVE_ALIASES) {
       const aliasPattern = spec.alias
         .split(" ")
         .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
         .join("[\\s:/-]+");
-      const re = new RegExp(
-        `^${aliasPattern}(?:\\s*[:=]\\s*|\\s+(?:is|are|was|were|at|of|should\\s+be|set\\s+to)\\s+|\\s+)(.+)$`,
-        "i",
-      );
+      const re = new RegExp(`^${aliasPattern}${VERB_CONNECTOR}(.+)$`, "i");
       const m = normClause.match(re);
       if (m) {
         // Slice remainder from original `clause` preserving superscripts / unit casing (e.g. × 10⁹/L, U/L, g/L)
         const origRe = new RegExp(
-          `^${aliasPattern.replace(/e/g, "(?:ae|oe|e)")}(?:\\s*[:=]\\s*|\\s+(?:is|are|was|were|at|of|should\\s+be|set\\s+to)\\s+|\\s+)(.+)$`,
+          `^${aliasPattern.replace(/e/g, "(?:ae|oe|e)")}${VERB_CONNECTOR}(.+)$`,
           "i",
         );
         const om = clause.match(origRe);
@@ -1616,34 +1620,41 @@ export function parseAuthorLabDirectives(params: {
     const seed = `${caseId}::directive::${matchedSpec.canonical}`;
     let direction: "normal" | "slightly_above" | "above" | "slightly_below" | "below" | null = null;
 
+    const REF_TARGET =
+      "(?:it|(?:the\\s+)?(?:selected\\s+|species\\s+|normal\\s+|reference\\s+|upper\\s+|lower\\s+|top\\s+of\\s+the\\s+|bottom\\s+of\\s+the\\s+){0,3}(?:interval|range|limits?|ri|reference\\s+range|reference\\s+interval|normal\\s+range)|normal|reference|ri)";
     if (
-      /^(?:just|slightly|mildly|marginally|barely|borderline)\s+(?:(?:above|over|higher\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|upper\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|high|elevated|increased|raised)\b/i.test(
-        remainder,
-      )
+      new RegExp(
+        `^(?:just|slightly|mildly|marginally|barely|borderline)\\s+(?:(?:above|over|higher\\s+than|exceeding)(?:\\s+${REF_TARGET})?|high|elevated|increased|raised)\\b`,
+        "i",
+      ).test(remainder)
     ) {
       direction = "slightly_above";
     } else if (
-      /^(?:(?:moderately|markedly|clearly|significantly|well)\s+)?(?:(?:above|over|higher\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|upper\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|(?:moderately|markedly|clearly|significantly)\s+(?:high|elevated|increased|raised))\b/i.test(
-        remainder,
-      )
+      new RegExp(
+        `^(?:(?:moderately|markedly|clearly|significantly|well|substantially)\\s+)?(?:(?:above|over|higher\\s+than|exceeding)\\s+${REF_TARGET}|(?:moderately|markedly|clearly|significantly|substantially)\\s+(?:high|elevated|increased|raised)|(?:high|elevated|increased|raised)(?:\\s*(?:$|\\(|[,;])))`,
+        "i",
+      ).test(remainder)
     ) {
       direction = "above";
     } else if (
-      /^(?:just|slightly|mildly|marginally|barely|borderline)\s+(?:(?:below|under|lower\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|lower\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|low|decreased|reduced)\b/i.test(
-        remainder,
-      )
+      new RegExp(
+        `^(?:just|slightly|mildly|marginally|barely|borderline)\\s+(?:(?:below|under|lower\\s+than)(?:\\s+${REF_TARGET})?|low|decreased|reduced)\\b`,
+        "i",
+      ).test(remainder)
     ) {
       direction = "slightly_below";
     } else if (
-      /^(?:(?:moderately|markedly|clearly|significantly|well)\s+)?(?:(?:below|under|lower\s+than)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+|lower\s+)?(?:interval|range|limit|ri)|range|normal|reference|ri)|(?:moderately|markedly|clearly|significantly)\s+(?:low|decreased|reduced))\b/i.test(
-        remainder,
-      )
+      new RegExp(
+        `^(?:(?:moderately|markedly|clearly|significantly|well|substantially)\\s+)?(?:(?:below|under|lower\\s+than)\\s+${REF_TARGET}|(?:moderately|markedly|clearly|significantly|substantially)\\s+(?:low|decreased|reduced)|(?:low|decreased|reduced)(?:\\s*(?:$|\\(|[,;])))`,
+        "i",
+      ).test(remainder)
     ) {
       direction = "below";
     } else if (
-      /^(?:within|in|inside)\s+(?:it|the\s+(?:selected\s+|reference\s+|normal\s+)?(?:interval|range|limits?|ri)|range|normal(?:\s+limits?)?)\b|^(?:normal|wnl|unremarkable)(?:\s+range)?$/i.test(
-        remainder,
-      )
+      new RegExp(
+        `^(?:within|in|inside)\\s+${REF_TARGET}\\b|^(?:normal|wnl|unremarkable)(?:\\s+(?:range|limits?))?$`,
+        "i",
+      ).test(remainder)
     ) {
       direction = "normal";
     }

@@ -324,6 +324,7 @@ import {
   isGenericSingleFindingBlock,
   matchStructuredFindings,
   matchStructuredFindingsByIds,
+  parseMarkdownPipeTableLines,
   readStructuredFindings,
   serializeStructuredFindingsToText,
   structuredFindingEntries,
@@ -1558,105 +1559,37 @@ export function extractDiagPairs(diagText: string): FindingsEntry[] {
   if (entries.length > 0) return entries;
 
   // 3. Markdown / Pipe tables & Bullet lists
-  const lines = sanitized.split(/\r?\n/);
+  // Walk line-by-line so headings directly above a pipe table (e.g. "Tracheal Wash" or
+  // "Haematology (Day 2)") stay attached as `currentCategory` while contiguous pipe rows
+  // are parsed cleanly via `parseMarkdownPipeTableLines` (preserving empty Units cells
+  // and dropping educator `Note` columns).
+  const rawLines = sanitized.split(/\r?\n/);
   let currentCategory = "";
-  let tableLayout: {
-    hasCategoryCol: boolean;
-    categoryCol: number;
-    labelCol: number;
-    valueCol: number;
-    unitsCol: number;
-    refCol: number;
-  } | null = null;
-  for (const line of lines) {
+  let lineIdx = 0;
+  while (lineIdx < rawLines.length) {
+    const line = rawLines[lineIdx];
     if (line.includes("|")) {
-      const parts = line.split("|").map((p) => p.trim()).filter(Boolean);
-      if (parts.length >= 2) {
-        if (/^[-:\s|]+$/.test(line)) continue; // table divider
-        const isHeaderRow =
-          parts.some((p) => /^(?:test(?:\/parameter)?|analyte|parameter|panel|category|investigation|finding)$/i.test(p)) &&
-          parts.some((p) => /\b(?:value|result|analyte|parameter|ref(?:erence)?|range|units?)\b/i.test(p));
-        if (isHeaderRow || (/(?:^|\|)\s*(?:test|analyte|parameter)\s*(?:\||$)/i.test(line) && !/\d/.test(line))) {
-          const lowParts = parts.map((p) => p.toLowerCase());
-          const analyteIdx = lowParts.findIndex((p) => /^(?:analyte|parameter|test\/parameter|item|component)$/.test(p));
-          const testCatIdx = lowParts.findIndex((p) => /^(?:test|panel|category|group|profile|modality)$/.test(p));
-          const valIdx = lowParts.findIndex((p) => /\b(?:value|result|patient|measured|finding)\b/.test(p));
-          const unitsIdx = lowParts.findIndex((p) => /^units?$/.test(p));
-          const refIdx = lowParts.findIndex((p) => /\b(?:ref(?:erence)?|range|normal|interval|ri)\b/.test(p));
-
-          if (testCatIdx !== -1 && analyteIdx !== -1 && testCatIdx !== analyteIdx) {
-            tableLayout = {
-              hasCategoryCol: true,
-              categoryCol: testCatIdx,
-              labelCol: analyteIdx,
-              valueCol: valIdx !== -1 ? valIdx : analyteIdx + 1,
-              unitsCol: unitsIdx,
-              refCol: refIdx,
-            };
-          } else {
-            const lbl = analyteIdx !== -1 ? analyteIdx : testCatIdx !== -1 ? testCatIdx : 0;
-            tableLayout = {
-              hasCategoryCol: false,
-              categoryCol: -1,
-              labelCol: lbl,
-              valueCol: valIdx !== -1 ? valIdx : lbl + 1,
-              unitsCol: unitsIdx,
-              refCol: refIdx !== -1 ? refIdx : unitsIdx === -1 && parts.length >= 3 ? lbl + 2 : -1,
-            };
-          }
-          continue;
-        }
-        if (tableLayout) {
-          const label = parts[tableLayout.labelCol] ?? "";
-          const rawVal = parts[tableLayout.valueCol] ?? "";
-          const unitPart =
-            tableLayout.unitsCol !== -1 && parts[tableLayout.unitsCol]
-              ? parts[tableLayout.unitsCol]
-              : "";
-          const refPart =
-            tableLayout.refCol !== -1 && parts[tableLayout.refCol]
-              ? parts[tableLayout.refCol]
-              : "";
-          const catPart =
-            tableLayout.hasCategoryCol && tableLayout.categoryCol !== -1
-              ? parts[tableLayout.categoryCol] ?? currentCategory
-              : currentCategory;
-          if (label && rawVal) {
-            entries.push({
-              label,
-              value: `${rawVal} ${unitPart}`.trim(),
-              category: catPart,
-              ...(refPart ? { referenceRange: refPart } : {}),
-            });
-          }
-          continue;
-        }
-        // Headerless pipe-table fallback: distinguish 3-col "| WBC | 14.2 | 5.5-12.5 |"
-        // from legacy "| Category | Analyte | Value | Units |"
-        if (parts.length === 3 && /\d/.test(parts[1]) && /(?:[–—-]|^[<>≤≥])/.test(parts[2])) {
-          entries.push({
-            label: parts[0],
-            value: parts[1],
-            category: currentCategory,
-            referenceRange: parts[2],
-          });
-        } else if (parts.length >= 3) {
-          entries.push({
-            label: parts[1],
-            value: `${parts[2]} ${parts[3] || ""}`.trim(),
-            category: parts[0],
-            ...(parts.length >= 5 && parts[4] ? { referenceRange: parts[4] } : {}),
-          });
-        } else if (parts.length === 2) {
-          entries.push({
-            label: parts[0],
-            value: parts[1],
-            category: currentCategory,
-          });
-        }
+      const pipeBlock: string[] = [];
+      while (lineIdx < rawLines.length && rawLines[lineIdx].includes("|")) {
+        pipeBlock.push(rawLines[lineIdx]);
+        lineIdx += 1;
       }
-    } else {
-      tableLayout = null;
+      const { entries: pipeEntries } = parseMarkdownPipeTableLines(
+        pipeBlock.join("\n"),
+        currentCategory,
+      );
+      for (const pe of pipeEntries) {
+        entries.push({
+          label: pe.label,
+          value: pe.value,
+          category: pe.category || currentCategory,
+          ...(pe.referenceRange ? { referenceRange: pe.referenceRange } : {}),
+        });
+      }
+      continue;
+    }
+    lineIdx += 1;
+    {
       const trimmedPlain = line.trim().replace(/\*\*/g, "");
       if (!trimmedPlain) continue;
       const headerMatch = trimmedPlain.match(
@@ -1891,6 +1824,8 @@ export function isGarbageEntry(label: string, value: string): boolean {
   const rawLabel = String(label || "").trim();
   const rawValue = String(value || "").trim();
   if (`${rawLabel} ${rawValue}`.includes("?")) return true;
+  // Never dump raw unparsed Markdown pipe tables into the Result Panel
+  if (rawLabel.includes("|") || (rawValue.match(/\|/g) ?? []).length >= 3) return true;
   if (isResourceOrUrlEntry(rawLabel, "")) return true;
   if (rawValue) {
     const strippedVal = stripUrlsAndCitations(rawValue);
@@ -3190,22 +3125,42 @@ export async function POST(request: Request) {
         }
       }
     }
-    //     semicolon prose such as "neutrophils 9.63 × 10⁹/L; monocytes just above it;
-    //     lymphocytes within the selected interval"). On structured cases, restrict
-    //     sources to the matched structured block(s) and nurse instructions so
-    //     unrequested tests from `details` can never leak in.
-    const structuredMatchedBlood =
-      hasStructuredFindings &&
-      structuredMatchedBlocks.some((b) =>
-        /\b(?:ha?ematolog|cbc|biochem|chemistry|electroly|coag|blood\s+gas|urinalysis)\b/i.test(
-          `${b.id} ${b.title}`,
-        ),
-      );
+    // 2b) Apply explicit educator lab overrides & relative directives (no-colon /
+    //     semicolon / conversational prose such as "neutrophils 9.63 × 10⁹/L;
+    //     monocytes should be slightly above the reference range; lymphocytes
+    //     within the selected interval"). On structured cases, restrict panel
+    //     application strictly to the requested/matched blood panel(s) so
+    //     unrequested tests can never leak in while directives authored in
+    //     details, instructions, OR the card itself always apply cleanly.
+    const matchedStructuredPanelKeys = new Set<string>();
+    if (hasStructuredFindings) {
+      for (const b of structuredMatchedBlocks) {
+        const tag = `${b.id} ${b.title}`;
+        if (/\b(?:ha?ematolog|cbc|complete\s+blood\s+count|hemogram)\b/i.test(tag)) {
+          matchedStructuredPanelKeys.add("cbc");
+        }
+        if (/\b(?:biochem|serum\s+chem|chemistry|metabolic\s+panel)\b/i.test(tag)) {
+          matchedStructuredPanelKeys.add("chem");
+        }
+        if (/\b(?:electroly)\b/i.test(tag)) matchedStructuredPanelKeys.add("electrolytes");
+        if (/\b(?:coag)\b/i.test(tag)) matchedStructuredPanelKeys.add("coagulation");
+        if (/\b(?:blood\s+gas|abg|vbg)\b/i.test(tag)) matchedStructuredPanelKeys.add("blood_gas");
+        if (/\b(?:urinalysis|urine)\b/i.test(tag)) matchedStructuredPanelKeys.add("urinalysis");
+      }
+    }
+    const effectiveBloodPanelKeys = new Set<string>([
+      ...userDiagKeys,
+      ...matchedStructuredPanelKeys,
+    ]);
+    const structuredMatchedBlood = matchedStructuredPanelKeys.size > 0;
     if (diagAllowed && (positiveQuery || structuredMatchedBlood)) {
       const personaInstr = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
       const overrideSources: Array<{ text: string; highPriority: boolean }> = hasStructuredFindings
         ? [
+            { text: clinicalDetailsText, highPriority: false },
             { text: diagText, highPriority: false },
+            { text: personaInstr.veterinarian ?? "", highPriority: true },
+            { text: stagePromptText, highPriority: true },
             { text: nurseProfile?.behaviorPrompt ?? "", highPriority: true },
             { text: personaInstr["lab-technician"] ?? "", highPriority: true },
             { text: personaInstr["veterinary-nurse"] ?? "", highPriority: true },
@@ -3234,15 +3189,20 @@ export async function POST(request: Request) {
 
       for (const ov of mergedOverrides.values()) {
         const panel = classifyFindingPanel({ label: ov.label, source: "diagnostic" });
+        const basePanelId = panel.id.split("::")[0];
         const matchesRequestedPanel =
-          (panel.id === "haematology" && (isBloodwork || userDiagKeys.has("cbc"))) ||
-          (panel.id === "biochemistry" && (isBloodwork || userDiagKeys.has("chem"))) ||
-          (panel.id === "electrolytes" &&
-            (isBloodwork || userDiagKeys.has("chem") || userDiagKeys.has("electrolytes"))) ||
-          (panel.id === "urinalysis" && userDiagKeys.has("urinalysis")) ||
-          (panel.id === "blood_gas" && userDiagKeys.has("blood_gas")) ||
-          (panel.id === "coagulation" && userDiagKeys.has("coagulation")) ||
-          diagnosticEntryMatchesUserText(ov.label, positiveQuery);
+          (basePanelId === "haematology" &&
+            (isBloodwork || effectiveBloodPanelKeys.has("cbc"))) ||
+          (basePanelId === "biochemistry" &&
+            (isBloodwork || effectiveBloodPanelKeys.has("chem"))) ||
+          (basePanelId === "electrolytes" &&
+            (isBloodwork ||
+              effectiveBloodPanelKeys.has("chem") ||
+              effectiveBloodPanelKeys.has("electrolytes"))) ||
+          (basePanelId === "urinalysis" && effectiveBloodPanelKeys.has("urinalysis")) ||
+          (basePanelId === "blood_gas" && effectiveBloodPanelKeys.has("blood_gas")) ||
+          (basePanelId === "coagulation" && effectiveBloodPanelKeys.has("coagulation")) ||
+          (!hasStructuredFindings && diagnosticEntryMatchesUserText(ov.label, positiveQuery));
         if (!matchesRequestedPanel) continue;
 
         // Match ONLY blood-compartment rows — NEVER overwrite Tracheal Wash / BALF /
@@ -3256,7 +3216,8 @@ export async function POST(request: Request) {
         );
         const formattedVal = normalizeSpokenNumbersToDigits(ov.value);
         if (existingIdx !== -1) {
-          if (ov.highPriority || items[existingIdx].simulated === true) {
+          const existingHasNoNumber = !/\d/.test(items[existingIdx].value);
+          if (ov.highPriority || items[existingIdx].simulated === true || existingHasNoNumber) {
             items[existingIdx] = {
               ...items[existingIdx],
               value: formattedVal,
@@ -3280,7 +3241,9 @@ export async function POST(request: Request) {
     }
 
     // 3) Simulate deterministic normal-range values from the species nurse's reference
-    //    ranges ONLY for explicitly requested parameters absent from the case record.
+    //    ranges ONLY for explicitly requested parameters absent from the case record
+    //    (including auto-completing missing Haematology/Biochemistry analytes when a
+    //    partial structured card only specifies abnormal or notable parameters).
     const { simulatedItems, remainingNotRecorded } = resolveUnrecordedWithNormalSimulation({
       caseId,
       speciesKey: caseSpeciesKey,
@@ -3289,7 +3252,7 @@ export async function POST(request: Request) {
       existingItems: items,
       unrecordedLabels: notRecorded,
       requestedPhysKeys: Array.from(requestedCanonical),
-      requestedDiagKeys: Array.from(userDiagKeys),
+      requestedDiagKeys: Array.from(effectiveBloodPanelKeys),
       isGeneralBloodwork: isBloodwork,
       physAllowed,
       diagAllowed,

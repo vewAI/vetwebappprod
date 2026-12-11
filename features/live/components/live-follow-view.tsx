@@ -131,7 +131,14 @@ export function LiveFollowView({ caseItem, stages, attemptId, initialStageIndex 
         Your host is running the live session. The transcript updates automatically.
       </p>
 
-      <Notepad isOpen={showNotepad} onClose={() => setShowNotepad(false)} caseId={caseItem.id} attemptId={attemptId} />
+      <Notepad
+        isOpen={showNotepad}
+        onClose={() => setShowNotepad(false)}
+        caseId={caseItem.id}
+        attemptId={attemptId}
+        patientName={caseItem.patientName}
+        caseTitle={caseItem.title}
+      />
     </div>
   );
 }

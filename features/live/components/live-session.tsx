@@ -2996,6 +2996,9 @@ export function LiveSession({
         onClose={() => setShowNotepad(false)}
         caseId={caseItem.id}
         attemptId={attemptId}
+        patientName={caseItem.patientName}
+        ownerName={personaDirectory["owner"]?.displayName}
+        caseTitle={caseItem.title}
       />
     </div>
   );

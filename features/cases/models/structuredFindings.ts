@@ -429,7 +429,231 @@ export interface StructuredFindingEntry {
   label: string;
   value: string;
   category: string;
+  referenceRange?: string;
   blockId?: string;
+}
+
+type PipeTableLayout = {
+  hasCategoryCol: boolean;
+  categoryCol: number;
+  labelCol: number;
+  valueCol: number;
+  unitsCol: number;
+  refCol: number;
+};
+
+function splitPipeRowPreservingEmpty(rawRow: string): string[] {
+  const trimmed = rawRow.trim();
+  const stripped = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+  return stripped.split("|").map((cell) => cell.trim());
+}
+
+/**
+ * Splits a raw markdown pipe-table text (including single-line flattened tables
+ * where rows were joined by `| |` or `||`) into individual logical pipe-table rows.
+ */
+function expandFlattenedPipeRows(rawText: string): string[] {
+  const result: string[] = [];
+  for (const rawLine of rawText.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (!line.includes("|")) {
+      result.push(line);
+      continue;
+    }
+    // Split flattened markdown table rows joined with `| |` on a single line, e.g.:
+    // "| Test | Analyte | Value | | --- | --- | --- | | Serum Biochemistry | Total Protein | 74 |"
+    // Only split on `| |` when followed by a divider (`---`) or a repeated header/test cell
+    // (NOT when `| |` is an empty Units cell inside a 6-column row like "| 0.54 | | 0.6 - 1.2 |").
+    const segments = line.split(/\|\s+\|(?=\s*(?:---+|Test\b|Serum\s+Biochem|Biochem|Ha?ematolog|CBC\b|Urinalysis|Coagulation|Blood\s+Gas|Tracheal|BAL|Peritoneal|Pleural|CSF\b|Synovial|FWEC|Baermann))/i);
+    for (const seg of segments) {
+      const cleaned = seg.trim();
+      if (!cleaned) continue;
+      result.push(cleaned.startsWith("|") ? cleaned : `| ${cleaned}`);
+    }
+  }
+  return result;
+}
+
+function isDividerPipeRow(cells: string[]): boolean {
+  return cells.length > 0 && cells.every((c) => c === "" || /^[:\-–—\s]+$/.test(c));
+}
+
+function detectPipeTableHeaderLayout(cells: string[]): PipeTableLayout | null {
+  const nonEmpty = cells.filter(Boolean);
+  if (nonEmpty.length < 2) return null;
+  if (nonEmpty.some((c) => /\d/.test(c))) return null;
+
+  const low = cells.map((c) => c.toLowerCase());
+  const hasLabelHeader = low.some((p) =>
+    /^(?:test(?:\/parameter)?|analyte|parameter|panel|category|investigation|finding|item|component)$/.test(p),
+  );
+  const hasValueOrRefHeader = low.some((p) =>
+    /\b(?:value|result|analyte|parameter|ref(?:erence)?|range|units?|measured)\b/.test(p),
+  );
+  if (!hasLabelHeader || !hasValueOrRefHeader) return null;
+
+  const analyteIdx = low.findIndex((p) =>
+    /^(?:analyte|parameter|test\/parameter|item|component|measure)$/.test(p),
+  );
+  const testCatIdx = low.findIndex((p) =>
+    /^(?:test|panel|category|group|profile|modality)$/.test(p),
+  );
+  const valIdx = low.findIndex((p) => /\b(?:value|result|patient|measured|finding)\b/.test(p));
+  const unitsIdx = low.findIndex((p) => /^units?$/.test(p));
+  const refIdx = low.findIndex((p) => /\b(?:ref(?:erence)?|range|normal|interval|ri)\b/.test(p));
+
+  if (testCatIdx !== -1 && analyteIdx !== -1 && testCatIdx !== analyteIdx) {
+    return {
+      hasCategoryCol: true,
+      categoryCol: testCatIdx,
+      labelCol: analyteIdx,
+      valueCol: valIdx !== -1 ? valIdx : analyteIdx + 1,
+      unitsCol: unitsIdx,
+      refCol: refIdx,
+    };
+  }
+
+  const lbl = analyteIdx !== -1 ? analyteIdx : testCatIdx !== -1 ? testCatIdx : 0;
+  return {
+    hasCategoryCol: false,
+    categoryCol: -1,
+    labelCol: lbl,
+    valueCol: valIdx !== -1 ? valIdx : lbl + 1,
+    unitsCol: unitsIdx,
+    refCol: refIdx !== -1 ? refIdx : unitsIdx === -1 && cells.length >= 3 ? lbl + 2 : -1,
+  };
+}
+
+/**
+ * Parses Markdown pipe-table rows cleanly while preserving empty cells (e.g.
+ * empty Units on ratio analytes like `Albumin:Globulin Ratio`), combining
+ * `Value` + `Units`, attaching `Reference Range`, and dropping educator `Note`
+ * / `Interpretation` columns so commentary never leaks into the Result Panel.
+ */
+export function parseMarkdownPipeTableLines(
+  rawText: string,
+  defaultCategory = "",
+  blockId?: string,
+): { entries: StructuredFindingEntry[]; remainingLines: string[] } {
+  const entries: StructuredFindingEntry[] = [];
+  const remainingLines: string[] = [];
+  const lines = expandFlattenedPipeRows(rawText);
+  let layout: PipeTableLayout | null = null;
+
+  for (const line of lines) {
+    if (!line.includes("|")) {
+      layout = null;
+      remainingLines.push(line);
+      continue;
+    }
+
+    const cells = splitPipeRowPreservingEmpty(line);
+    if (cells.length < 2) continue;
+    if (isDividerPipeRow(cells)) continue;
+
+    const detectedHeader = detectPipeTableHeaderLayout(cells);
+    if (detectedHeader) {
+      layout = detectedHeader;
+      continue;
+    }
+
+    if (layout) {
+      const label = (cells[layout.labelCol] ?? "").trim();
+      const rawVal = (cells[layout.valueCol] ?? "").trim();
+      const unitPart =
+        layout.unitsCol !== -1 ? (cells[layout.unitsCol] ?? "").trim() : "";
+      const refPart =
+        layout.refCol !== -1 ? (cells[layout.refCol] ?? "").trim() : "";
+      const catPart =
+        layout.hasCategoryCol && layout.categoryCol !== -1
+          ? (cells[layout.categoryCol] ?? "").trim() || defaultCategory
+          : defaultCategory;
+
+      if (label && rawVal && !/^[-–—]+$/.test(label)) {
+        const cleanUnit = unitPart === "-" || unitPart === "—" ? "" : unitPart;
+        const cleanRef = refPart === "-" || refPart === "—" ? "" : refPart;
+        const needsSpace =
+          cleanUnit.length > 0 && !cleanUnit.startsWith("%") && !cleanUnit.startsWith("°");
+        const formattedVal = cleanUnit
+          ? `${rawVal}${needsSpace ? " " : ""}${cleanUnit}`
+          : rawVal;
+        entries.push({
+          label,
+          value: formattedVal,
+          category: catPart,
+          ...(cleanRef ? { referenceRange: cleanRef } : {}),
+          ...(blockId ? { blockId } : {}),
+        });
+      }
+      continue;
+    }
+
+    // Headerless pipe-table fallback preserving empty cells
+    const nonEmptyCount = cells.filter(Boolean).length;
+    if (nonEmptyCount < 2) continue;
+    if (cells.length >= 5) {
+      // "| Test | Analyte | Value | Units | Reference Range | [Note] |"
+      const cat = cells[0] || defaultCategory;
+      const label = cells[1] ?? "";
+      const rawVal = cells[2] ?? "";
+      const unit = cells[3] && cells[3] !== "-" && cells[3] !== "—" ? cells[3] : "";
+      const ref = cells[4] && cells[4] !== "-" && cells[4] !== "—" ? cells[4] : "";
+      if (label && rawVal) {
+        const needsSpace = unit.length > 0 && !unit.startsWith("%") && !unit.startsWith("°");
+        entries.push({
+          label,
+          value: unit ? `${rawVal}${needsSpace ? " " : ""}${unit}` : rawVal,
+          category: cat,
+          ...(ref ? { referenceRange: ref } : {}),
+          ...(blockId ? { blockId } : {}),
+        });
+      }
+    } else if (
+      cells.length === 3 &&
+      /\d/.test(cells[1]) &&
+      /(?:[–—-]|^[<>≤≥])/.test(cells[2])
+    ) {
+      // "| Analyte | Value | Reference Range |"
+      entries.push({
+        label: cells[0],
+        value: cells[1],
+        category: defaultCategory,
+        referenceRange: cells[2],
+        ...(blockId ? { blockId } : {}),
+      });
+    } else if (cells.length === 4 && /\d/.test(cells[1])) {
+      // "| Analyte | Value | Units | Reference Range |"
+      const unit = cells[2] && cells[2] !== "-" && cells[2] !== "—" ? cells[2] : "";
+      const ref = cells[3] && cells[3] !== "-" && cells[3] !== "—" ? cells[3] : "";
+      const needsSpace = unit.length > 0 && !unit.startsWith("%") && !unit.startsWith("°");
+      entries.push({
+        label: cells[0],
+        value: unit ? `${cells[1]}${needsSpace ? " " : ""}${unit}` : cells[1],
+        category: defaultCategory,
+        ...(ref ? { referenceRange: ref } : {}),
+        ...(blockId ? { blockId } : {}),
+      });
+    } else if (cells.length >= 3) {
+      // "| Category | Analyte | Value | [Units] |"
+      const unit = cells[3] && cells[3] !== "-" && cells[3] !== "—" ? cells[3] : "";
+      entries.push({
+        label: cells[1],
+        value: `${cells[2]} ${unit}`.trim(),
+        category: cells[0] || defaultCategory,
+        ...(blockId ? { blockId } : {}),
+      });
+    } else {
+      entries.push({
+        label: cells[0],
+        value: cells[1],
+        category: defaultCategory,
+        ...(blockId ? { blockId } : {}),
+      });
+    }
+  }
+
+  return { entries, remainingLines };
 }
 
 /**
@@ -444,11 +668,17 @@ export function structuredFindingEntries(
 
   for (const block of normalizeStructuredFindings(blocks)) {
     const title = block.title.trim() || GENERIC_BLOCK_TITLE;
-    const narrative: string[] = [];
+    const { entries: tableEntries, remainingLines } = parseMarkdownPipeTableLines(
+      block.content,
+      title,
+      block.id,
+    );
+    entries.push(...tableEntries);
 
-    for (const rawLine of block.content.replace(/\r\n?/g, "\n").split("\n")) {
+    const narrative: string[] = [];
+    for (const rawLine of remainingLines) {
       const line = rawLine.trim().replace(/^[-*•]\s*/, "");
-      if (!line) continue;
+      if (!line || line.includes("|")) continue;
 
       const colon = line.match(/^([^:]{1,50}):\s*(.+)$/);
       if (colon) {

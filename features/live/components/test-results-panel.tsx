@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ClipboardList, Maximize2, Minimize2, X } from "lucide-react";
+import { ClipboardList, Maximize2, Minimize2, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -64,7 +64,7 @@ function clampPanelDimensions(dims: PanelDimensions): PanelDimensions {
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const maxW = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, vw - 24));
-  const maxH = Math.max(MIN_PANEL_HEIGHT, Math.min(MAX_PANEL_HEIGHT, vh - 110));
+  const maxH = Math.max(MIN_PANEL_HEIGHT, Math.min(MAX_PANEL_HEIGHT, vh - 120));
   return {
     width: Math.round(Math.max(MIN_PANEL_WIDTH, Math.min(dims.width, maxW))),
     height:
@@ -151,14 +151,16 @@ export function TestResultsPanel({
     }
   }, []);
 
-  // Re-clamp panel dimensions whenever the viewport resizes.
+  // Re-clamp panel dimensions whenever opened or when the viewport resizes so the
+  // panel header and resize handle can never drift outside the visible viewport.
   useEffect(() => {
     if (!isOpen) return;
-    const onWindowResize = () => {
+    const clampNow = () => {
       setPanelDims((prev) => clampPanelDimensions(prev));
     };
-    window.addEventListener("resize", onWindowResize);
-    return () => window.removeEventListener("resize", onWindowResize);
+    clampNow();
+    window.addEventListener("resize", clampNow);
+    return () => window.removeEventListener("resize", clampNow);
   }, [isOpen]);
 
   const persistPanelDims = useCallback((next: PanelDimensions) => {
@@ -182,6 +184,14 @@ export function TestResultsPanel({
     },
     [announceStatus],
   );
+
+  const handleResetSize = useCallback(() => {
+    const defaultDims = clampPanelDimensions({ width: DEFAULT_PANEL_WIDTH, height: null });
+    setPanelDims(defaultDims);
+    setIsExpanded(false);
+    persistPanelDims(defaultDims);
+    announceStatus("Result Panel restored to original size");
+  }, [announceStatus, persistPanelDims]);
 
   const handleToggleExpand = useCallback(() => {
     setIsExpanded((prev) => {
@@ -569,6 +579,19 @@ export function TestResultsPanel({
 
               <Button
                 variant="ghost"
+                size="sm"
+                data-testid="result-panel-reset-size"
+                className="h-6 gap-1 px-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground"
+                onClick={handleResetSize}
+                aria-label="Reset Result Panel to original size"
+                title="Reset to original size"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                <span>Reset</span>
+              </Button>
+
+              <Button
+                variant="ghost"
                 size="icon"
                 data-testid="result-panel-expand-toggle"
                 className="h-6 w-6 p-0"
@@ -831,14 +854,6 @@ export function TestResultsPanel({
                         )}
                       >
                         <span className="truncate">{tab.label}</span>
-                        {tab.abnormalCount > 0 && (
-                          <span
-                            aria-label={`${tab.abnormalCount} abnormal`}
-                            className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-bold text-white tabular-nums"
-                          >
-                            {tab.abnormalCount}
-                          </span>
-                        )}
                       </button>
                     );
                   })}
