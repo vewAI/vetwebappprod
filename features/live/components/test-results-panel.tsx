@@ -36,15 +36,15 @@ type TestResultsPanelProps = {
   defaultOpen?: boolean;
 };
 
-const PANEL_SIZE_STORAGE_KEY = "vewai:result-panel-size";
+const LEGACY_PANEL_SIZE_STORAGE_KEY = "vewai:result-panel-size";
 const PANEL_TEXT_SCALE_STORAGE_KEY = "vewai:result-panel-text-scale";
 
 const DEFAULT_PANEL_WIDTH = 576;
 const MIN_PANEL_WIDTH = 340;
-const MAX_PANEL_WIDTH = 1120;
 const MIN_PANEL_HEIGHT = 240;
-const MAX_PANEL_HEIGHT = 820;
 const KEYBOARD_RESIZE_STEP = 32;
+const VIEWPORT_HORIZONTAL_MARGIN = 12;
+const POPOVER_BOTTOM_OFFSET = 40; // Tailwind bottom-10 (2.5rem)
 
 const TEXT_SCALE_STEPS = [
   { id: "sm", label: "100%", bodyRem: 0.75 },
@@ -58,13 +58,54 @@ type PanelDimensions = {
   height: number | null;
 };
 
+type ViewportBounds = {
+  maxW: number;
+  maxH: number;
+  availLeft: number;
+  availRight: number;
+  hasMeasuredAnchor: boolean;
+};
+
 type ResizeAxis = "both" | "width" | "height";
 
-function clampPanelDimensions(dims: PanelDimensions): PanelDimensions {
+function getAppHeaderHeightPx(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") return 0;
+  const raw =
+    document.documentElement.style.getPropertyValue("--app-header-height").trim() ||
+    window.getComputedStyle(document.documentElement).getPropertyValue("--app-header-height").trim();
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function measureViewportBounds(anchorEl?: HTMLElement | null): ViewportBounds {
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const maxW = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, vw - 24));
-  const maxH = Math.max(MIN_PANEL_HEIGHT, Math.min(MAX_PANEL_HEIGHT, vh - 120));
+  const maxW = Math.max(MIN_PANEL_WIDTH, vw - VIEWPORT_HORIZONTAL_MARGIN * 2);
+
+  const rect = anchorEl?.getBoundingClientRect();
+  if (rect && (rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.right > 0)) {
+    const topSafe = Math.max(12, getAppHeaderHeightPx() + 8);
+    const popoverBottom = rect.bottom - POPOVER_BOTTOM_OFFSET;
+    const maxH = Math.max(MIN_PANEL_HEIGHT, Math.floor(popoverBottom - topSafe));
+    const availLeft = Math.max(MIN_PANEL_WIDTH, Math.floor(rect.right - VIEWPORT_HORIZONTAL_MARGIN));
+    const availRight = Math.max(0, Math.floor(vw - rect.right - VIEWPORT_HORIZONTAL_MARGIN));
+    return { maxW, maxH, availLeft, availRight, hasMeasuredAnchor: true };
+  }
+
+  return {
+    maxW,
+    maxH: Math.max(MIN_PANEL_HEIGHT, vh - 96),
+    availLeft: maxW,
+    availRight: 0,
+    hasMeasuredAnchor: false,
+  };
+}
+
+function clampPanelDimensions(
+  dims: PanelDimensions,
+  anchorEl?: HTMLElement | null,
+): PanelDimensions {
+  const { maxW, maxH } = measureViewportBounds(anchorEl);
   return {
     width: Math.round(Math.max(MIN_PANEL_WIDTH, Math.min(dims.width, maxW))),
     height:
@@ -96,6 +137,7 @@ export function TestResultsPanel({
     width: DEFAULT_PANEL_WIDTH,
     height: null,
   });
+  const [viewportBounds, setViewportBounds] = useState<ViewportBounds | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [textScaleIdx, setTextScaleIdx] = useState(0);
   const [isDraggingResize, setIsDraggingResize] = useState(false);
@@ -125,21 +167,14 @@ export function TestResultsPanel({
     announceTimerRef.current = setTimeout(() => setLiveAnnouncement(""), 1200);
   }, []);
 
-  // Hydrate persisted panel size and text-scale preferences safely on mount.
+  // Always start every case at the compact original default panel size (clear any
+  // previously saved oversized dimensions), while keeping the user's text-scale preference.
   useEffect(() => {
     try {
-      const savedSize = window.localStorage.getItem(PANEL_SIZE_STORAGE_KEY);
-      if (savedSize) {
-        const parsed = JSON.parse(savedSize) as Partial<PanelDimensions>;
-        if (typeof parsed.width === "number" && Number.isFinite(parsed.width)) {
-          const parsedHeight =
-            typeof parsed.height === "number" && Number.isFinite(parsed.height)
-              ? parsed.height
-              : null;
-          setPanelDims(clampPanelDimensions({ width: parsed.width, height: parsedHeight }));
-        }
+      if (typeof window.localStorage?.removeItem === "function") {
+        window.localStorage.removeItem(LEGACY_PANEL_SIZE_STORAGE_KEY);
       }
-      const savedScale = window.localStorage.getItem(PANEL_TEXT_SCALE_STORAGE_KEY);
+      const savedScale = window.localStorage?.getItem?.(PANEL_TEXT_SCALE_STORAGE_KEY) ?? null;
       if (savedScale !== null) {
         const idx = Number(savedScale);
         if (Number.isInteger(idx) && idx >= 0 && idx < TEXT_SCALE_STEPS.length) {
@@ -151,25 +186,18 @@ export function TestResultsPanel({
     }
   }, []);
 
-  // Re-clamp panel dimensions whenever opened or when the viewport resizes so the
-  // panel header and resize handle can never drift outside the visible viewport.
+  // Re-measure available viewport space and re-clamp dimensions whenever opened or
+  // when the viewport resizes so controls never clip behind the top header or screen edges.
   useEffect(() => {
     if (!isOpen) return;
-    const clampNow = () => {
-      setPanelDims((prev) => clampPanelDimensions(prev));
+    const syncViewportBounds = () => {
+      setViewportBounds(measureViewportBounds(panelRef.current));
+      setPanelDims((prev) => clampPanelDimensions(prev, panelRef.current));
     };
-    clampNow();
-    window.addEventListener("resize", clampNow);
-    return () => window.removeEventListener("resize", clampNow);
+    syncViewportBounds();
+    window.addEventListener("resize", syncViewportBounds);
+    return () => window.removeEventListener("resize", syncViewportBounds);
   }, [isOpen]);
-
-  const persistPanelDims = useCallback((next: PanelDimensions) => {
-    try {
-      window.localStorage.setItem(PANEL_SIZE_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
 
   const updateTextScale = useCallback(
     (nextIdx: number) => {
@@ -177,7 +205,7 @@ export function TestResultsPanel({
       setTextScaleIdx(clamped);
       announceStatus(`Result Panel text size set to ${TEXT_SCALE_STEPS[clamped].label}`);
       try {
-        window.localStorage.setItem(PANEL_TEXT_SCALE_STORAGE_KEY, String(clamped));
+        window.localStorage?.setItem?.(PANEL_TEXT_SCALE_STORAGE_KEY, String(clamped));
       } catch {
         // Ignore storage errors
       }
@@ -186,32 +214,36 @@ export function TestResultsPanel({
   );
 
   const handleResetSize = useCallback(() => {
-    const defaultDims = clampPanelDimensions({ width: DEFAULT_PANEL_WIDTH, height: null });
+    const defaultDims = clampPanelDimensions(
+      { width: DEFAULT_PANEL_WIDTH, height: null },
+      panelRef.current,
+    );
     setPanelDims(defaultDims);
     setIsExpanded(false);
-    persistPanelDims(defaultDims);
     announceStatus("Result Panel restored to original size");
-  }, [announceStatus, persistPanelDims]);
+  }, [announceStatus]);
 
   const handleToggleExpand = useCallback(() => {
     setIsExpanded((prev) => {
       const nextExpanded = !prev;
-      const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-      const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+      const bounds = measureViewportBounds(panelRef.current);
+      setViewportBounds(bounds);
       const nextDims = nextExpanded
-        ? clampPanelDimensions({
-            width: Math.min(960, Math.round(vw * 0.88)),
-            height: Math.min(760, Math.round(vh * 0.78)),
-          })
-        : clampPanelDimensions({ width: DEFAULT_PANEL_WIDTH, height: null });
+        ? clampPanelDimensions(
+            {
+              width: Math.round(bounds.maxW * 0.96),
+              height: Math.round(bounds.maxH * 0.96),
+            },
+            panelRef.current,
+          )
+        : clampPanelDimensions({ width: DEFAULT_PANEL_WIDTH, height: null }, panelRef.current);
       setPanelDims(nextDims);
-      persistPanelDims(nextDims);
       announceStatus(
-        nextExpanded ? "Result Panel expanded" : "Result Panel restored to default size",
+        nextExpanded ? "Result Panel expanded" : "Result Panel restored to original size",
       );
       return nextExpanded;
     });
-  }, [announceStatus, persistPanelDims]);
+  }, [announceStatus]);
 
   const handleResizePointerDown = useCallback(
     (axis: ResizeAxis) => (event: React.PointerEvent<HTMLElement>) => {
@@ -219,8 +251,10 @@ export function TestResultsPanel({
       event.preventDefault();
       event.stopPropagation();
       const rect = popoverRef.current?.getBoundingClientRect();
-      const startWidth = rect?.width ?? panelDims.width;
-      const startHeight = rect?.height ?? panelDims.height ?? 420;
+      const startWidth = rect && rect.width > 0 ? rect.width : panelDims.width;
+      const startHeight =
+        rect && rect.height > 0 ? rect.height : (panelDims.height ?? 360);
+      setViewportBounds(measureViewportBounds(panelRef.current));
       isResizingRef.current = true;
       setIsDraggingResize(true);
       dragStartRef.current = {
@@ -248,30 +282,26 @@ export function TestResultsPanel({
     const deltaY = start.startY - event.clientY;
     const nextWidth = start.axis === "height" ? start.startWidth : start.startWidth + deltaX;
     const nextHeight = start.axis === "width" ? start.startHeight : start.startHeight + deltaY;
-    const clamped = clampPanelDimensions({ width: nextWidth, height: nextHeight });
+    const clamped = clampPanelDimensions(
+      { width: nextWidth, height: nextHeight },
+      panelRef.current,
+    );
     setPanelDims(clamped);
     setIsExpanded(false);
   }, []);
 
-  const finishResizeDrag = useCallback(
-    (event?: React.PointerEvent<HTMLElement>) => {
-      const start = dragStartRef.current;
-      if (!start) return;
-      if (event && start.pointerId !== event.pointerId) return;
-      dragStartRef.current = null;
-      setIsDraggingResize(false);
-      // Keep isResizingRef true briefly so the pointerup/click at the end of a drag
-      // never triggers the outside-click dismiss handler.
-      setTimeout(() => {
-        isResizingRef.current = false;
-      }, 0);
-      setPanelDims((current) => {
-        persistPanelDims(current);
-        return current;
-      });
-    },
-    [persistPanelDims],
-  );
+  const finishResizeDrag = useCallback((event?: React.PointerEvent<HTMLElement>) => {
+    const start = dragStartRef.current;
+    if (!start) return;
+    if (event && start.pointerId !== event.pointerId) return;
+    dragStartRef.current = null;
+    setIsDraggingResize(false);
+    // Keep isResizingRef true briefly so the pointerup/click at the end of a drag
+    // never triggers the outside-click dismiss handler.
+    setTimeout(() => {
+      isResizingRef.current = false;
+    }, 0);
+  }, []);
 
   const handleResizeKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -285,21 +315,29 @@ export function TestResultsPanel({
       }
       event.preventDefault();
       const rect = popoverRef.current?.getBoundingClientRect();
-      const curWidth = panelDims.width;
-      const curHeight = panelDims.height ?? Math.round(rect?.height ?? 420);
-      let nextWidth = curWidth;
-      let nextHeight = curHeight;
-      if (event.key === "ArrowLeft") nextWidth += KEYBOARD_RESIZE_STEP;
-      if (event.key === "ArrowRight") nextWidth -= KEYBOARD_RESIZE_STEP;
-      if (event.key === "ArrowUp") nextHeight += KEYBOARD_RESIZE_STEP;
-      if (event.key === "ArrowDown") nextHeight -= KEYBOARD_RESIZE_STEP;
-      const clamped = clampPanelDimensions({ width: nextWidth, height: nextHeight });
-      setPanelDims(clamped);
+      const fallbackHeight = rect && rect.height > 0 ? Math.round(rect.height) : 420;
+      let nextAnnounced: PanelDimensions | null = null;
+      setPanelDims((prev) => {
+        let nextWidth = prev.width;
+        let nextHeight = prev.height ?? fallbackHeight;
+        if (event.key === "ArrowLeft") nextWidth += KEYBOARD_RESIZE_STEP;
+        if (event.key === "ArrowRight") nextWidth -= KEYBOARD_RESIZE_STEP;
+        if (event.key === "ArrowUp") nextHeight += KEYBOARD_RESIZE_STEP;
+        if (event.key === "ArrowDown") nextHeight -= KEYBOARD_RESIZE_STEP;
+        const clamped = clampPanelDimensions(
+          { width: nextWidth, height: nextHeight },
+          panelRef.current,
+        );
+        nextAnnounced = clamped;
+        return clamped;
+      });
       setIsExpanded(false);
-      persistPanelDims(clamped);
-      announceStatus(`Result Panel resized to ${clamped.width} by ${clamped.height} pixels`);
+      if (nextAnnounced) {
+        const dims = nextAnnounced as PanelDimensions;
+        announceStatus(`Result Panel resized to ${dims.width} by ${dims.height} pixels`);
+      }
     },
-    [announceStatus, panelDims.height, panelDims.width, persistPanelDims],
+    [announceStatus],
   );
 
   const totalNotices = notRecorded.length + heldForWorkup.length + blockedByStage.length;
@@ -439,6 +477,16 @@ export function TestResultsPanel({
     [sheetTabs],
   );
 
+  const isCustomSize =
+    isExpanded ||
+    panelDims.height !== null ||
+    panelDims.width !== DEFAULT_PANEL_WIDTH;
+
+  const rightOffsetPx =
+    viewportBounds?.hasMeasuredAnchor && panelDims.width > viewportBounds.availLeft
+      ? -Math.min(viewportBounds.availRight, panelDims.width - viewportBounds.availLeft)
+      : 0;
+
   return (
     <div className="relative" ref={panelRef}>
       <Button
@@ -477,10 +525,20 @@ export function TestResultsPanel({
           data-text-scale={activeTextScale.id}
           style={{
             width: `${panelDims.width}px`,
-            maxWidth: "94vw",
+            maxWidth: "calc(100vw - 24px)",
+            ...(rightOffsetPx !== 0 ? { right: `${rightOffsetPx}px` } : {}),
             ...(panelDims.height !== null
-              ? { height: `${panelDims.height}px`, maxHeight: "86vh" }
-              : { maxHeight: "74vh" }),
+              ? {
+                  height: `${panelDims.height}px`,
+                  maxHeight: viewportBounds
+                    ? `${viewportBounds.maxH}px`
+                    : "calc(100dvh - 6rem)",
+                }
+              : {
+                  maxHeight: viewportBounds?.hasMeasuredAnchor
+                    ? `min(62vh, ${viewportBounds.maxH}px)`
+                    : "62vh",
+                }),
           }}
           className={cn(
             "absolute right-0 bottom-10 flex flex-col rounded-lg border bg-popover shadow-lg z-20 p-3 animate-in fade-in zoom-in-95 duration-150",
@@ -579,25 +637,12 @@ export function TestResultsPanel({
 
               <Button
                 variant="ghost"
-                size="sm"
-                data-testid="result-panel-reset-size"
-                className="h-6 gap-1 px-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground"
-                onClick={handleResetSize}
-                aria-label="Reset Result Panel to original size"
-                title="Reset to original size"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                <span>Reset</span>
-              </Button>
-
-              <Button
-                variant="ghost"
                 size="icon"
                 data-testid="result-panel-expand-toggle"
                 className="h-6 w-6 p-0"
                 onClick={handleToggleExpand}
-                aria-label={isExpanded ? "Restore default Result Panel size" : "Expand Result Panel"}
-                title={isExpanded ? "Restore default size" : "Expand panel"}
+                aria-label={isExpanded ? "Restore original Result Panel size" : "Expand Result Panel"}
+                title={isExpanded ? "Restore original size" : "Expand panel"}
               >
                 {isExpanded ? (
                   <Minimize2 className="h-3.5 w-3.5" />
@@ -619,20 +664,21 @@ export function TestResultsPanel({
           </div>
 
           {sorted.length === 0 && totalNotices === 0 ? (
-            <p
-              style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.5 }}
-              className="text-muted-foreground py-4 text-center"
-            >
-              Results appear here as written text once you request each test or
-              exam value.
-            </p>
-          ) : (
-            <>
-              <div
-                data-testid="result-panel-content"
-                style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.45 }}
-                className="min-h-0 flex-1 overflow-y-auto space-y-3 pr-0.5"
+            <div className="flex min-h-0 flex-1 items-center justify-center py-4 text-center">
+              <p
+                style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.5 }}
+                className="text-muted-foreground"
               >
+                Results appear here as written text once you request each test or
+                exam value.
+              </p>
+            </div>
+          ) : (
+            <div
+              data-testid="result-panel-content"
+              style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.45 }}
+              className="min-h-0 flex-1 overflow-y-auto space-y-3 pr-0.5"
+            >
                 {/* Separated boxes in clinical order: Physical Examination -> Haematology -> Biochemistry -> each test in its own sheet */}
                 {groupedPanels.map((panel) => {
                   const safeId = panel.id.replace(/[^a-z0-9_-]/gi, "_");
@@ -818,49 +864,76 @@ export function TestResultsPanel({
                   </div>
                 )}
               </div>
-
-              {/* Excel-style bottom workbook sheet tabs (flex-wrap stacks newer tabs neatly underneath older ones) */}
-              {sheetTabs.length > 0 && (
-                <div
-                  role="tablist"
-                  aria-label="Test result sheets"
-                  data-testid="result-panel-tabs"
-                  className="mt-2 -mx-3 -mb-3 flex shrink-0 flex-wrap items-stretch gap-1 rounded-b-lg border-t border-border bg-muted/40 px-2.5 py-1.5"
-                >
-                  {sheetTabs.map((tab, index) => {
-                    const safeTabId = tab.id.replace(/[^a-z0-9_-]/gi, "_");
-                    const isSelected = effectiveActiveTab === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        ref={(el) => {
-                          tabButtonRefs.current[index] = el;
-                        }}
-                        id={`${idPrefix}-tab-${safeTabId}`}
-                        type="button"
-                        role="tab"
-                        aria-selected={isSelected}
-                        tabIndex={isSelected ? 0 : -1}
-                        data-testid={`result-panel-tab-${tab.id}`}
-                        title={tab.fullTitle}
-                        onClick={() => setActiveTab(tab.id)}
-                        onKeyDown={(e) => handleTabKeyDown(index, e)}
-                        className={cn(
-                          "relative inline-flex max-w-full items-center gap-1.5 rounded-b-md rounded-t-[2px] border px-2.5 py-1 text-[11px] leading-tight transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700",
-                          "after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:h-[2.5px] after:rounded-t-[1px] after:content-['']",
-                          isSelected
-                            ? "border-border border-t-transparent bg-card font-semibold text-foreground shadow-2xs after:bg-emerald-700 dark:after:bg-emerald-400"
-                            : "border-border/70 bg-muted/65 font-medium text-muted-foreground hover:bg-card/80 hover:text-foreground after:bg-transparent",
-                        )}
-                      >
-                        <span className="truncate">{tab.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </>
           )}
+
+          {/* Persistent bottom bar: Excel-style wrapping sheet tabs on the left + bottom-right Original size button */}
+          <div
+            data-testid="result-panel-footer"
+            className="mt-2 -mx-3 -mb-3 flex shrink-0 items-end justify-between gap-2 rounded-b-lg border-t border-border bg-muted/40 px-2.5 py-1.5"
+          >
+            {sheetTabs.length > 0 ? (
+              <div
+                role="tablist"
+                aria-label="Test result sheets"
+                data-testid="result-panel-tabs"
+                className="flex min-w-0 flex-1 flex-wrap items-stretch gap-1"
+              >
+                {sheetTabs.map((tab, index) => {
+                  const safeTabId = tab.id.replace(/[^a-z0-9_-]/gi, "_");
+                  const isSelected = effectiveActiveTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        tabButtonRefs.current[index] = el;
+                      }}
+                      id={`${idPrefix}-tab-${safeTabId}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      tabIndex={isSelected ? 0 : -1}
+                      data-testid={`result-panel-tab-${tab.id}`}
+                      title={tab.fullTitle}
+                      onClick={() => setActiveTab(tab.id)}
+                      onKeyDown={(e) => handleTabKeyDown(index, e)}
+                      className={cn(
+                        "relative inline-flex max-w-full items-center gap-1.5 rounded-b-md rounded-t-[2px] border px-2.5 py-1 text-[11px] leading-tight transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700",
+                        "after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:h-[2.5px] after:rounded-t-[1px] after:content-['']",
+                        isSelected
+                          ? "border-border border-t-transparent bg-card font-semibold text-foreground shadow-2xs after:bg-emerald-700 dark:after:bg-emerald-400"
+                          : "border-border/70 bg-muted/65 font-medium text-muted-foreground hover:bg-card/80 hover:text-foreground after:bg-transparent",
+                      )}
+                    >
+                      <span className="truncate">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="self-center text-[10px] text-muted-foreground">
+                Drag top-left corner to resize
+              </span>
+            )}
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="result-panel-reset-size"
+              className={cn(
+                "ml-auto h-6 shrink-0 self-end gap-1 rounded px-2 text-[11px] font-medium shadow-2xs transition-colors",
+                isCustomSize
+                  ? "border-emerald-700/50 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-400/50 dark:bg-emerald-950/60 dark:text-emerald-100 dark:hover:bg-emerald-900/60"
+                  : "border-border/80 bg-background/80 text-muted-foreground hover:text-foreground",
+              )}
+              onClick={handleResetSize}
+              aria-label="Reset Result Panel to original size"
+              title="Return Result Panel to original size"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>Original size</span>
+            </Button>
+          </div>
         </div>
       )}
     </div>

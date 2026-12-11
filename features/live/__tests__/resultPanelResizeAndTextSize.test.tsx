@@ -169,14 +169,102 @@ describe("TestResultsPanel adjustable size and text-size controls", () => {
     });
     expect(parseInt(popover.style.height, 10)).toBe(heightAfterLeft + 32);
 
-    // Persisted dimensions survive remount
+    // Remount starts cleanly at the original smaller default size (does NOT restore oversized dimensions)
     mounted.unmount();
     const remounted = mountPanel();
     const restoredPopover = remounted.container.querySelector(
       '[data-testid="result-panel-popover"]',
     ) as HTMLElement;
-    expect(restoredPopover.style.width).toBe("608px");
+    expect(restoredPopover.style.width).toBe("576px");
+    expect(restoredPopover.style.height).toBe("");
     remounted.unmount();
+  });
+
+  it("ignores and clears any legacy oversized localStorage size on case start and places Original size button in the bottom-right footer", () => {
+    window.localStorage.setItem(
+      "vewai:result-panel-size",
+      JSON.stringify({ width: 1120, height: 820 }),
+    );
+
+    // Even when empty (case just started), starts at original compact size with Original size button in bottom footer
+    const emptyMounted = mountPanel([]);
+    const emptyPopover = emptyMounted.container.querySelector(
+      '[data-testid="result-panel-popover"]',
+    ) as HTMLElement;
+    const emptyFooter = emptyMounted.container.querySelector(
+      '[data-testid="result-panel-footer"]',
+    ) as HTMLElement;
+    const emptyResetBtn = emptyFooter.querySelector(
+      '[data-testid="result-panel-reset-size"]',
+    ) as HTMLButtonElement;
+
+    expect(emptyPopover.style.width).toBe("576px");
+    expect(emptyPopover.style.height).toBe("");
+    expect(window.localStorage.getItem("vewai:result-panel-size")).toBeNull();
+    expect(emptyResetBtn).not.toBeNull();
+    expect(emptyResetBtn.textContent).toContain("Original size");
+    emptyMounted.unmount();
+  });
+
+  it("allows enlarging freely on large screens and restores original size from the bottom-right button", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1800, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 1080, configurable: true });
+
+    const mounted = mountPanel();
+    const popover = mounted.container.querySelector(
+      '[data-testid="result-panel-popover"]',
+    ) as HTMLElement;
+    const handle = mounted.container.querySelector(
+      '[data-testid="result-panel-resize-handle"]',
+    ) as HTMLButtonElement;
+    const footer = mounted.container.querySelector(
+      '[data-testid="result-panel-footer"]',
+    ) as HTMLElement;
+    const resetBtn = footer.querySelector(
+      '[data-testid="result-panel-reset-size"]',
+    ) as HTMLButtonElement;
+
+    popover.getBoundingClientRect = () =>
+      ({
+        width: 576,
+        height: 400,
+        top: 500,
+        left: 1100,
+        right: 1676,
+        bottom: 900,
+        x: 1100,
+        y: 500,
+        toJSON: () => {},
+      }) as DOMRect;
+
+    const PE = typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent;
+    act(() => {
+      handle.dispatchEvent(
+        new PE("pointerdown", { bubbles: true, button: 0, clientX: 1100, clientY: 500 }),
+      );
+    });
+    act(() => {
+      handle.dispatchEvent(
+        new PE("pointermove", { bubbles: true, button: 0, clientX: 100, clientY: 20 }),
+      );
+    });
+    // Can grow well beyond the old 1120x820 caps on large screens
+    expect(parseInt(popover.style.width, 10)).toBeGreaterThan(1400);
+    expect(parseInt(popover.style.height, 10)).toBeGreaterThan(850);
+
+    act(() => {
+      handle.dispatchEvent(
+        new PE("pointerup", { bubbles: true, button: 0, clientX: 100, clientY: 20 }),
+      );
+    });
+
+    // Clicking the bottom-right Original size button immediately snaps back to 576px & auto height
+    act(() => {
+      resetBtn.click();
+    });
+    expect(popover.style.width).toBe("576px");
+    expect(popover.style.height).toBe("");
+    mounted.unmount();
   });
 
   it("supports pointer drag resizing without accidentally closing the panel", () => {
