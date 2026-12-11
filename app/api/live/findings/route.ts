@@ -2797,7 +2797,15 @@ export async function POST(request: Request) {
           if (isGarbageEntry(entry.label, entry.value)) continue;
           const entryKeys = canonicalKeysForLabel(entry.label);
           const canonicalHit = entryKeys.some((k) => effectiveAuthoredPhysKeys.has(k));
-          const vocabHit = positiveQuery ? physicalEntryMatchesUserText(entry.label, positiveQuery, entry.value) : false;
+          // Vocabulary matching is intentionally limited to requests that name at
+          // least one physical parameter. Otherwise a follow-up such as "thanks" or
+          // "let me check temperature" would release every authored labelled row
+          // (heart rate, musculoskeletal, cardiovascular...) even though the student
+          // never asked for them.
+          const vocabHit =
+            positiveQuery && effectiveAuthoredPhysKeys.size > 0
+              ? physicalEntryMatchesUserText(entry.label, positiveQuery, entry.value)
+              : false;
           if (!canonicalHit && !vocabHit) continue;
           const cleanedEntryVal = cleanValue(entry.value);
           if (!cleanedEntryVal && isBareClinicalHeading(entry.label)) continue;

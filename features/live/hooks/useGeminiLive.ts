@@ -273,6 +273,23 @@ export function useGeminiLive(
     [commitMessages]
   );
 
+  // Speak-as-you-type commit: when the persona starts answering, commit the
+  // words the student already dictated instead of waiting for the whole bubble
+  // to finish. Gemini Live often reports the final `finished: true` revision
+  // only AFTER turnComplete, and the late-merge window then expires (students
+  // read a truncated question for many seconds). Results lookups read the
+  // transcript, so a truncated bubble could also hide a requested parameter.
+  const commitSpeechSoFar = useCallback(() => {
+    const pending = pendingInputRef.current;
+    const id = pendingUserIdRef.current;
+    if (!pending || !id) return;
+    pendingInputRef.current = null;
+    setPendingInput(null);
+    pendingUserFinalRef.current = true;
+    lastFlushedUserIdRef.current = id;
+    lastFlushedAtRef.current = Date.now();
+  }, []);
+
   // Repair transcriptions delivered in the wrong language: replace the entry
   // content once the server-side translation resolves. The model heard the
   // original audio, so this only touches what the student reads.
@@ -330,6 +347,9 @@ export function useGeminiLive(
               upsertPendingUserEntry(flushed, false);
               lastFlushedAtRef.current = Date.now();
             }
+            // Do not leave the student's bubble on interim text for the whole
+            // reply: commit what was said so far so the question is readable now.
+            commitSpeechSoFar();
             // UX: the reply text is accumulated DURING the turn but committed
             // to the transcript only at turnComplete — the student focuses on
             // the voice instead of reading along.

@@ -38,6 +38,8 @@ export function buildConversationContext(
     allStageTitles?: readonly string[];
     pacingStatus?: string;
     earlierMentionedTests?: readonly string[];
+    /** Titles of the structured diagnostic chunks available in this case. */
+    structuredFindingTitles?: readonly string[];
   }
 ): string {
   const viewerRoleKey = opts?.viewerRoleKey ?? null;
@@ -81,13 +83,22 @@ export function buildConversationContext(
     );
   }
 
+  const structuredTitles = Array.isArray(opts?.structuredFindingTitles)
+    ? opts!.structuredFindingTitles!.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  if (isNurse && structuredTitles.length > 0) {
+    blocks.push(
+      `[AVAILABLE DIAGNOSTIC TESTS IN THIS CASE — INDEX ONLY: ${structuredTitles.join(", ")}. These are the only structured tests on file. Results appear in the Result Panel one requested test at a time — never list or summarise the values of tests the student has not asked for.]`,
+    );
+  }
+
   if (isNurse && findings !== undefined) {
     const nurseStatusBlock =
       findings.length > 0
         ? [
             "[RESULT PANEL STATUS — ALREADY DISPLAYED in the student's Result Panel right now:]",
             ...findings.slice(-40).map((f) => `- [${f.source === "physical" ? "Exam" : "Lab/Diag"}] ${f.label}`),
-            "IMPORTANT: Every item listed above is ALREADY visible in the student's Result Panel. If the student asks for an item that is already listed above, do NOT say 'wait, I will provide them' — calmly confirm it is already in their Result Panel (e.g. 'Those are already in your Result Panel, Doctor — let me know if you need me to read any of them aloud.'). Only read a value aloud if the student says it is missing from their panel or asks you to read it aloud.",
+            "IMPORTANT: ONLY items named in this list count as displayed — never claim a parameter, test, or value is already in the panel if it is not listed here. Every item listed above is ALREADY visible in the student's Result Panel. If the student asks for an item that is already listed above, do NOT say 'wait, I will provide them' — calmly confirm it is already in their Result Panel (e.g. 'Those are already in your Result Panel, Doctor — let me know if you need me to read any of them aloud.'). Only read a value aloud if the student says it is missing from their panel or asks you to read it aloud.",
           ].join("\n")
         : "[RESULT PANEL STATUS: Nothing has been added to the student's Result Panel yet.]";
     blocks.push(nurseStatusBlock);

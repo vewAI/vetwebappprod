@@ -839,6 +839,16 @@ export function LiveSession({
     inFlightFindingsSignatureRef.current = signature;
     const reqSeq = ++findingsRequestSeqRef.current;
 
+    // An assistant message on its own is not a student request: only use it as a
+    // recovery signal (mangled ASR, "check again") when the student spoke in this
+    // request burst. Prevents panel lookups from Nurse greetings or the student's
+    // own thanks/acknowledgement turns.
+    const hasStudentBurst = latestBurst.length > 0;
+    if (!hasStudentBurst && !(hasWorkupOverrides && savedHandoverQuery)) {
+      findingsSignatureRef.current = signature;
+      return;
+    }
+
     const executeLookup = async (attempt: number) => {
       try {
         // Keep the most recent 1800 chars so late requests in long multi-loop fluid stages
@@ -1226,6 +1236,7 @@ export function LiveSession({
             buildConversationContext(live.messages, {
               viewerRoleKey: persona.roleKey,
               revealedFindings: revealedFindingsRef.current,
+              structuredFindingTitles: (caseItem.structuredFindings ?? []).map((b) => b.title),
               currentStageIndex: progress.currentStageIndex,
               allStageTitles,
               pacingStatus: buildCurrentPacingStatus(),
@@ -1326,6 +1337,7 @@ export function LiveSession({
             buildConversationContext(live.messages, {
               viewerRoleKey: persona.roleKey,
               revealedFindings: revealedFindingsRef.current,
+              structuredFindingTitles: (caseItem.structuredFindings ?? []).map((b) => b.title),
               currentStageIndex: progress.currentStageIndex,
               allStageTitles,
               pacingStatus: buildCurrentPacingStatus(),
@@ -1929,7 +1941,20 @@ export function LiveSession({
       .map((f) => `${f.label} (${f.source === "physical" ? "Exam" : "Lab/Diag"})`)
       .join(", ");
     liveSendPanelStatusUpdate(
-      `The following items are ALREADY displayed in the student's Result Panel right now: ${labelList}. If the student asks for any of these again, calmly confirm they are already visible in the Result Panel instead of saying you still need to provide them. Only read a specific value aloud if the student explicitly says it is missing from their panel or asks you to read it aloud.`,
+      `The following items are ALREADY displayed in the student's Result Panel right now: ${labelList}. ONLY items named in this list count as displayed — never claim a parameter, test, or value is already in the panel if it is not listed here. If the student asks for an item in this list again, calmly confirm it is already visible in the Result Panel instead of saying you still need to provide it. Only read a specific value aloud if the student explicitly says it is missing from their panel or asks you to read it aloud.`,
+    );
+    // Never show the stale "not recorded" chip for an item the student can already see.
+    const syncedLabels = new Set(revealedFindings.map((f) => f.label.trim().toLowerCase()));
+    const syncedPanels = new Set(
+      revealedFindings
+        .map((f) => (f.panelId || f.panelTitle || "").trim().toLowerCase())
+        .filter(Boolean),
+    );
+    setNotRecordedFindings((prev) =>
+      prev.filter((label) => {
+        const lower = label.trim().toLowerCase();
+        return !syncedLabels.has(lower) && !syncedPanels.has(lower);
+      }),
     );
   }, [
     isViewingClinicalStaff,
