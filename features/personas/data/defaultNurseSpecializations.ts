@@ -400,11 +400,18 @@ export function isLegacyEquineSeedLabRanges(
   const lowerKeys = new Set(keys.map((k) => k.trim().toLowerCase()));
   const hasLegacyPeritonealSeed =
     lowerKeys.has("tp (peritoneal)") && lowerKeys.has("wbc (peritoneal)");
+  const hasLegacyBloodSeedSignature =
+    keys.length >= 20 &&
+    lowerKeys.has("bun") &&
+    lowerKeys.has("hemoglobin") &&
+    lowerKeys.has("pcv") &&
+    lowerKeys.has("wbc") &&
+    !lowerKeys.has("eosinophils");
   const hasFullFluidCompartments =
     lowerKeys.has("tracheal wash - neutrophil %") ||
     lowerKeys.has("balf - neutrophil %") ||
     lowerKeys.has("csf - glucose");
-  return hasLegacyPeritonealSeed && !hasFullFluidCompartments;
+  return (hasLegacyPeritonealSeed || hasLegacyBloodSeedSignature) && !hasFullFluidCompartments;
 }
 
 /**

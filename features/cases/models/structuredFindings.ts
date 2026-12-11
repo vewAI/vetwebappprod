@@ -11,6 +11,12 @@
  * back to the existing free-text parser.
  */
 
+import {
+  isInstructionOrNarrativeProseChunk,
+  isNonClinicalCommentaryOrMetadata,
+  stripNonClinicalMetadataSections,
+} from "@/features/live/utils/resultPanelGrouping";
+
 export interface StructuredFindingBlock {
   /** Normalized slug, e.g. "haematology", "biochemistry", "abdominal_ultrasound". */
   id: string;
@@ -188,7 +194,10 @@ function looksLikeHeading(line: string): { title: string; inline: string } | nul
 export function parseDiagnosticFindingsText(text: string): StructuredFindingBlock[] {
   if (!text || typeof text !== "string" || !text.trim()) return [];
 
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const sanitizedText = stripNonClinicalMetadataSections(text);
+  if (!sanitizedText.trim()) return [];
+
+  const lines = sanitizedText.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Array<{ title: string; lines: string[] }> = [];
   let current: { title: string; lines: string[] } | null = null;
 
@@ -209,6 +218,14 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
     }
     const heading = looksLikeHeading(line);
     if (heading) {
+      // If we just opened a heading with no body lines yet and the immediate next
+      // line is an inline "Label: value" entry (e.g. "Faecal Worm Egg Count (FWEC)\nFWEC: 0 epg"
+      // or "Tracheal Wash\nCytology: 42% eosinophils"), keep it as content inside the
+      // open heading instead of creating an empty orphaned block.
+      if (current && current.lines.length === 0 && heading.inline.length > 0 && !/^(?:#{1,6}\s|\*\*)/.test(line)) {
+        current.lines.push(line);
+        continue;
+      }
       close();
       current = { title: heading.title, lines: heading.inline ? [heading.inline] : [] };
       continue;
@@ -234,7 +251,12 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
       seen.add(id);
       return { id, title, content };
     })
-    .filter((block) => block.content.trim().length > 0 || block.title !== GENERIC_BLOCK_TITLE);
+    .filter((block) => {
+      if (block.content.trim().length === 0) return false;
+      if (isInstructionOrNarrativeProseChunk(block.title, block.content)) return false;
+      if (isNonClinicalCommentaryOrMetadata(block.title, block.content)) return false;
+      return true;
+    });
 }
 
 /** Validates and cleans an unknown value read from JSON. */
@@ -379,10 +401,35 @@ export function matchStructuredFindings(
   return clean.filter((block) => hits.includes(block.id));
 }
 
+/**
+ * Exact deterministic lookup of structured blocks by id (used by Gemini Live
+ * tool calls such as `release_findings({ report_ids: ["fwec"] })`).
+ * Preserves the case's stored block order and ignores unknown ids.
+ */
+export function matchStructuredFindingsByIds(
+  blocks: readonly StructuredFindingBlock[],
+  reportIds: readonly string[],
+): StructuredFindingBlock[] {
+  const clean = normalizeStructuredFindings(blocks);
+  if (clean.length === 0 || !Array.isArray(reportIds) || reportIds.length === 0) return [];
+
+  const requested = new Set(
+    reportIds
+      .map((id) => (typeof id === "string" ? slugifyFindingId(id.trim()) : ""))
+      .filter(Boolean),
+  );
+  if (requested.size === 0) return [];
+
+  return clean.filter(
+    (block) => requested.has(block.id) || requested.has(slugifyFindingId(block.title)),
+  );
+}
+
 export interface StructuredFindingEntry {
   label: string;
   value: string;
   category: string;
+  blockId?: string;
 }
 
 /**
@@ -405,14 +452,14 @@ export function structuredFindingEntries(
 
       const colon = line.match(/^([^:]{1,50}):\s*(.+)$/);
       if (colon) {
-        entries.push({ label: colon[1].trim(), value: colon[2].trim(), category: title });
+        entries.push({ label: colon[1].trim(), value: colon[2].trim(), category: title, blockId: block.id });
         continue;
       }
 
       // "Creatinine 210 umol/L (60-180)" -> label "Creatinine", value "210 umol/L (60-180)"
       const spaced = line.match(/^([A-Za-z][A-Za-z0-9 ()/%\-.]{1,48}?)\s+([<>≤≥~≈]?\s*-?\d.*)$/);
       if (spaced) {
-        entries.push({ label: spaced[1].trim(), value: spaced[2].trim(), category: title });
+        entries.push({ label: spaced[1].trim(), value: spaced[2].trim(), category: title, blockId: block.id });
         continue;
       }
 
@@ -427,7 +474,7 @@ export function structuredFindingEntries(
     }
 
     if (narrative.length > 0) {
-      entries.push({ label: title, value: narrative.join(" "), category: title });
+      entries.push({ label: title, value: narrative.join(" "), category: title, blockId: block.id });
     }
   }
 

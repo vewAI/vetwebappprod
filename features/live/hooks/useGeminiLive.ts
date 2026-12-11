@@ -2,6 +2,11 @@
 
 import { useRef, useState, useCallback, useEffect } from "react";
 import { GeminiLiveService, getSilenceDurationForRole } from "../services/geminiLiveService";
+import {
+  getToolsSignature,
+  type LiveToolFunctionCall,
+  type LiveToolFunctionResponse,
+} from "../services/liveFindingsTool";
 import type { Message } from "@/features/chat/models/chat";
 import type {
   LiveSessionStatus,
@@ -34,9 +39,12 @@ export type UseGeminiLiveResult = {
   sendContext: (context: string) => void;
   sendPacingUpdate: (note: string) => void;
   sendPanelStatusUpdate: (note: string) => void;
+  sendToolResponse: (responses: LiveToolFunctionResponse[]) => void;
   interrupt: () => void;
   setOnAudio: (cb: ((chunk: ArrayBuffer) => void) | null) => void;
   setOnInterrupted: (cb: (() => void) | null) => void;
+  setOnToolCall: (cb: ((calls: LiveToolFunctionCall[]) => void) | null) => void;
+  setOnToolCallCancellation: (cb: ((ids: string[]) => void) | null) => void;
   /** True while the persona's generated audio is actually playing locally. */
   setModelAudioActive: (active: boolean) => void;
   setKnownPersonaNames: (names: string[]) => void;
@@ -88,6 +96,8 @@ export function useGeminiLive(
 
   const onAudioRef = useRef<((chunk: ArrayBuffer) => void) | null>(null);
   const onInterruptedRef = useRef<(() => void) | null>(null);
+  const onToolCallRef = useRef<((calls: LiveToolFunctionCall[]) => void) | null>(null);
+  const onToolCallCancellationRef = useRef<((ids: string[]) => void) | null>(null);
   // Echo guard mirror: true while the persona's audio is being generated OR
   // still playing through the local queue.
   const isSpeakingRef = useRef(false);
@@ -557,6 +567,23 @@ export function useGeminiLive(
             }
             resetPendingAssistant();
             break;
+          case "toolCall": {
+            // Commit any interim user speech before executing tool calls so the
+            // student's utterance sits cleanly above the persona's confirmation.
+            commitSpeechSoFar();
+            const payload = event.data as { functionCalls?: LiveToolFunctionCall[] } | null;
+            if (Array.isArray(payload?.functionCalls) && payload.functionCalls.length > 0) {
+              onToolCallRef.current?.(payload.functionCalls);
+            }
+            break;
+          }
+          case "toolCallCancellation": {
+            const payload = event.data as { ids?: string[] } | null;
+            if (Array.isArray(payload?.ids) && payload.ids.length > 0) {
+              onToolCallCancellationRef.current?.(payload.ids);
+            }
+            break;
+          }
           case "disconnected":
             setStatus("disconnected");
             setSpeaking(false);
@@ -609,6 +636,7 @@ export function useGeminiLive(
       try {
         await serviceRef.current.connect(token, persona.systemInstruction, persona.voiceName, {
           silenceDurationMs: getSilenceDurationForRole(persona.roleKey),
+          tools: persona.tools,
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : "Connection failed");
@@ -667,11 +695,13 @@ export function useGeminiLive(
       const prev = personaRef.current;
       personaRef.current = persona;
 
-      // P4.3: Reconnect when voice OR VAD silence window changes (e.g. Tutor uses
-      // a longer thinking-pause window than Nurse/Owner); otherwise update inline.
+      // P4.3 + Phase 2 tools: Reconnect when voice, VAD silence window, OR live tool
+      // declarations change (e.g. Tutor ↔ Nurse, or exam-only stage → diagnostics stage);
+      // otherwise update system instructions inline.
       const silenceChanged =
         getSilenceDurationForRole(prev?.roleKey) !== getSilenceDurationForRole(persona.roleKey);
-      if ((prev?.voiceName !== persona.voiceName || silenceChanged) && tokenRef.current) {
+      const toolsChanged = getToolsSignature(prev?.tools) !== getToolsSignature(persona.tools);
+      if ((prev?.voiceName !== persona.voiceName || silenceChanged || toolsChanged) && tokenRef.current) {
         connect(tokenRef.current, persona)
           .then(() => {
             if (conversationContext) {
@@ -702,6 +732,10 @@ export function useGeminiLive(
 
   const sendPanelStatusUpdate = useCallback((note: string) => {
     serviceRef.current?.sendPanelStatusUpdate?.(note);
+  }, []);
+
+  const sendToolResponse = useCallback((responses: LiveToolFunctionResponse[]) => {
+    serviceRef.current?.sendToolResponse?.(responses);
   }, []);
 
   const interrupt = useCallback(() => {
@@ -740,6 +774,14 @@ export function useGeminiLive(
     onInterruptedRef.current = cb;
   }, []);
 
+  const setOnToolCall = useCallback((cb: ((calls: LiveToolFunctionCall[]) => void) | null) => {
+    onToolCallRef.current = cb;
+  }, []);
+
+  const setOnToolCallCancellation = useCallback((cb: ((ids: string[]) => void) | null) => {
+    onToolCallCancellationRef.current = cb;
+  }, []);
+
   return {
     status,
     isSpeaking,
@@ -757,9 +799,12 @@ export function useGeminiLive(
     sendContext,
     sendPacingUpdate,
     sendPanelStatusUpdate,
+    sendToolResponse,
     interrupt,
     setOnAudio,
     setOnInterrupted,
+    setOnToolCall,
+    setOnToolCallCancellation,
     setModelAudioActive,
     setKnownPersonaNames,
     tokenUsage,

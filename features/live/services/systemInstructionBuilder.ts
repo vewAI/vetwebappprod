@@ -12,6 +12,10 @@ import {
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
 import { resolveStageDurationMinutes } from "@/features/stages/utils/stageTimer";
 import { stripUrlsAndCitations } from "../utils/resultPanelGrouping";
+import {
+  buildNurseFindingsToolDeclarations,
+  RELEASE_FINDINGS_TOOL_NAME,
+} from "./liveFindingsTool";
 
 function stripExternalLinksAndReferences(text: string): string {
   if (!text || typeof text !== "string") return "";
@@ -282,6 +286,21 @@ export function buildPersonaSystemInstruction(params: {
     isNonOwnerTutorCase,
   });
 
+  const liveTools = buildNurseFindingsToolDeclarations({
+    personaRoleKey,
+    structuredFindings: caseItem.structuredFindings,
+    stagePermissions,
+  });
+  const liveToolRuleSection =
+    liveTools && liveTools.length > 0
+      ? [
+          `\nRESULT PANEL TOOL (${RELEASE_FINDINGS_TOOL_NAME} — MANDATORY):`,
+          `- Whenever the student requests ANY physical examination parameter, vital sign, or diagnostic/laboratory test (or asks you to check or update the Result Panel), you MUST call the "${RELEASE_FINDINGS_TOOL_NAME}" tool BEFORE answering aloud.`,
+          "- Pass ONLY the specific report_ids, diagnostic_tests, or physical_parameters the student explicitly requested — NEVER bundle unrequested tests.",
+          "- Wait for the tool response and report strictly what it confirms: confirm 'Added.' / 'Recorded.' ONLY for items in newly_added_to_panel; if items appear only in already_displayed_in_panel, state briefly that they are already in the Result Panel; if items are in held_for_workup, blocked_by_stage, or not_recorded, report that status accurately without claiming they were added.",
+        ].join("\n")
+      : "";
+
   const clinicalData = buildClinicalDataSection(
     caseItem,
     personaRoleKey,
@@ -416,6 +435,7 @@ export function buildPersonaSystemInstruction(params: {
     "- NEVER begin a reply with a speaker label or any name followed by a colon (e.g. 'Martin Lambert: ...', 'Amanda Burns: ...'). Speak directly as yourself — the transcript is voice, not a script.",
     ...(accentSection ? [accentSection, ""] : []),
     personaRules,
+    ...(liveToolRuleSection ? [liveToolRuleSection] : []),
     ...(authorOverrideTailSection ? ["", authorOverrideTailSection] : []),
   ].join("\n");
 
@@ -425,6 +445,7 @@ export function buildPersonaSystemInstruction(params: {
     portraitUrl: persona?.portraitUrl,
     voiceName: persona?.voiceName,
     systemInstruction: instruction,
+    ...(liveTools ? { tools: liveTools } : {}),
   };
 }
 

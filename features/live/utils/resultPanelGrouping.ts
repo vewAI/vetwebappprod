@@ -28,6 +28,8 @@ export type PanelFindingInput = {
 export type GroupedResultPanel<T extends PanelFindingInput = PanelFindingInput> = {
   id: string;
   title: string;
+  /** Compact Excel-style sheet label for the bottom tab bar. */
+  tabLabel: string;
   order: number;
   source: "physical" | "diagnostic";
   items: T[];
@@ -126,10 +128,41 @@ export function stripNonClinicalMetadataSections(raw: string): string {
   return kept.join("\n").trim();
 }
 
+const INSTRUCTION_HEADING_LABEL_RE =
+  /^(?:(?:case|stage|nurse|tutor|vet(?:erinarian)?|lab(?:\s+tech(?:nician)?)?|persona|author|educator|facilitator|teacher|system)\s+)?(?:instructions?|prompt|behaviou?r|guidelines?|guidance|role|workflow|script|scenario|timing|pacing|rubric|feedback|learning\s+objectives?|objectives?|case\s+(?:notes?|overview|background|summary)|teaching\s+(?:notes?|points?)|discussion\s+(?:questions?|points?)|differential\s+diagnos(?:is|es)|treatment\s+plan|management\s+plan)$/i;
+
+const INSTRUCTION_DIRECTIVE_VALUE_RE =
+  /\b(?:do\s+not\s+(?:release|volunteer|disclose|recite|ask|explain|provide|reveal|mention|offer|suggest)|never\s+(?:release|volunteer|disclose|recite|ask|explain|provide|reveal|mention|quiz)|only\s+release\s+when|release\s+only\s+when|only\s+(?:provide|share|give|disclose)\s+(?:when|if)\s+the\s+student|(?:if|when)\s+the\s+student\s+(?:asks?|requests?|mentions?|selects?|clicks?)|(?:tell|direct|ask|prompt|remind|encourage|guide)\s+the\s+student\s+to|click\s+(?:on\s+)?(?:the\s+)?(?:nurse|next\s+stage)|next\s+stage\s+button|you\s+are\s+(?:a|an|the)\s+(?:veterinary|equine|canine|feline|clinical|nurse|tutor|lab)|your\s+role\s+is|stay\s+in\s+character|the\s+student\s+should|students\s+should|recommended\s+time|suggested\s+duration|result\s+panel|in\s+this\s+stage|move\s+(?:on\s+)?to\s+the\s+next\s+stage)\b/i;
+
+const CLINICAL_MEASUREMENT_OR_FINDING_SIGNAL_RE =
+  /(?:\d+(?:\.\d+)?\s*(?:%|epg|g\/l|mg\/l|mg\/dl|mmol\/l|umol\/l|µmol\/l|u\/l|iu\/l|bpm|\/min|°?[cf]|ml|mm|cm|kg|×\s*10|x\s*10|\^)|(?:^|\b)(?:negative|positive|normal|unremarkable|wnl|abnormal|elevated|increased|decreased|low|high|mild\w*|moderate\w*|marked\w*|severe\w*|crackle\w*|wheeze\w*|murmur\w*|effusion|thickened|infiltrate\w*|exudate|mucopurulent|mucoid|cytolog\w*|neutrophil\w*|eosinophil\w*|lymphocyte\w*|monocyte\w*|macrophage\w*|mast\s+cell\w*|larva\w*|eggs?|ova|strongyle\w*|dictyocaulus|parascaris|cyathostomin\w*|anoplocephala|bacteria|cocci|rods|growth|no\s+growth|none\s+seen|not\s+detected)(?:\b|$))/i;
+
+/**
+ * Returns true when an extracted label/value chunk is case/stage/persona
+ * instructions, workflow directives, or unstructured narrative prose rather
+ * than a patient's measured clinical or diagnostic finding.
+ */
+export function isInstructionOrNarrativeProseChunk(label: string, value: string): boolean {
+  const lbl = String(label || "").replace(/\*\*/g, "").replace(/:\s*$/, "").trim();
+  const val = String(value || "").trim();
+  const combined = `${lbl} ${val}`.trim();
+  if (!combined) return false;
+  if (lbl && INSTRUCTION_HEADING_LABEL_RE.test(lbl)) return true;
+  if (INSTRUCTION_DIRECTIVE_VALUE_RE.test(combined)) return true;
+  if (val.length > 260) {
+    const sentenceBreaks = (val.match(/[.!?]\s+[A-Z]/g) ?? []).length;
+    if (sentenceBreaks >= 2 && !CLINICAL_MEASUREMENT_OR_FINDING_SIGNAL_RE.test(val)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Returns true when an extracted label/value pair is actually educator commentary,
  * clinical guidance (e.g. CANTER/Moredun guidance on faecal egg count limitations),
- * or image/specimen provenance metadata rather than a patient's measured result.
+ * instruction/workflow text, or image/specimen provenance metadata rather than a
+ * patient's measured result.
  */
 export function isNonClinicalCommentaryOrMetadata(label: string, value: string): boolean {
   const lbl = String(label || "").trim();
@@ -138,6 +171,7 @@ export function isNonClinicalCommentaryOrMetadata(label: string, value: string):
   if (!combined) return false;
   if (EDITORIAL_GUIDANCE_LABEL_RE.test(lbl)) return true;
   if (NON_CLINICAL_COMMENTARY_VALUE_RE.test(combined)) return true;
+  if (isInstructionOrNarrativeProseChunk(lbl, val)) return true;
   return false;
 }
 
@@ -564,12 +598,152 @@ const BLOOD_GAS_ANALYTE_RE =
 const URINALYSIS_ANALYTE_RE =
   /^(?:usg|urine\s+specific\s+gravity|specific\s+gravity|urine\s+ph|urinalysis|urine\s+\w+|fractional\s+excretion|creatinine\s+clearance|urine\s+sediment|ketonuria|proteinuria|glucosuria|upc)\b/i;
 
-export function classifyFindingPanel(item: {
+export type RepeatQualifier = {
+  slug: string;
+  label: string;
+  sortKey: number;
+  isNumberedHash: boolean;
+};
+
+/**
+ * Extracts a repeat/timepoint qualifier from a test heading/category such as
+ * "Day 1", "Day 2", "Day 1 #1", "Recheck", "Follow-up", "Admission", "#1", "#2",
+ * or "Repeat 2" so multi-day or serial tests render as separate sheet tabs
+ * instead of collapsing into a single table.
+ */
+export function extractRepeatQualifier(text: string): RepeatQualifier | null {
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+
+  const parts: string[] = [];
+  const slugs: string[] = [];
+  let sortKey = 1000;
+  let isNumberedHash = false;
+
+  const dayMatch = raw.match(/\bday\s*#?\s*(\d+)\b/i);
+  if (dayMatch) {
+    const n = Number(dayMatch[1]);
+    parts.push(`Day ${n}`);
+    slugs.push(`day_${n}`);
+    sortKey = 100 + n * 10;
+  } else {
+    const weekMatch = raw.match(/\bweek\s*#?\s*(\d+)\b/i);
+    if (weekMatch) {
+      const n = Number(weekMatch[1]);
+      parts.push(`Week ${n}`);
+      slugs.push(`week_${n}`);
+      sortKey = 300 + n * 10;
+    } else {
+      const hourMatch = raw.match(/\b(?:hour\s*(\d+)|(\d+)\s*h(?:ours?|rs?)?\s*(?:post|recheck|follow[- ]?up))\b/i);
+      if (hourMatch) {
+        const n = Number(hourMatch[1] ?? hourMatch[2]);
+        parts.push(`${n}h`);
+        slugs.push(`h_${n}`);
+        sortKey = 50 + n;
+      } else if (/\badmission\b/i.test(raw)) {
+        parts.push("Admission");
+        slugs.push("admission");
+        sortKey = 10;
+      } else if (/\bpre[- ]?treatment\b/i.test(raw)) {
+        parts.push("Pre-treatment");
+        slugs.push("pre_treatment");
+        sortKey = 20;
+      } else if (/\bpost[- ]?treatment\b/i.test(raw)) {
+        parts.push("Post-treatment");
+        slugs.push("post_treatment");
+        sortKey = 400;
+      } else {
+        const recheckMatch = raw.match(/\b(recheck|follow[- ]?up)(?:\s*#?\s*(\d+))?\b/i);
+        if (recheckMatch) {
+          const base = recheckMatch[1].toLowerCase().startsWith("follow") ? "Follow-up" : "Recheck";
+          const n = recheckMatch[2] ? Number(recheckMatch[2]) : null;
+          parts.push(n !== null ? `${base} ${n}` : base);
+          slugs.push(n !== null ? `${base.toLowerCase().replace(/[^a-z]/g, "_")}_${n}` : base.toLowerCase().replace(/[^a-z]/g, "_"));
+          sortKey = 500 + (n ?? 1) * 10;
+        } else if (/\bdischarge\b/i.test(raw)) {
+          parts.push("Discharge");
+          slugs.push("discharge");
+          sortKey = 900;
+        }
+      }
+    }
+  }
+
+  const hashMatch = raw.match(/(?:#\s*(\d+)\b|\b(?:repeat|sample|no\.?)\s*#?\s*(\d+)\b)/i);
+  if (hashMatch) {
+    const isExplicitHash = hashMatch[1] !== undefined;
+    const n = Number(hashMatch[1] ?? hashMatch[2]);
+    // Keep explicit "#1"/"#2" alongside "Day 1"/"Day 2" (e.g. "Day 1 #1"); only skip
+    // word duplicates like "Recheck 2" + "repeat 2".
+    if (isExplicitHash || !parts.some((p) => p.endsWith(` ${n}`))) {
+      parts.push(`#${n}`);
+      slugs.push(`n${n}`);
+      if (parts.length === 1) {
+        isNumberedHash = true;
+        sortKey = 600 + n;
+      } else {
+        sortKey += n;
+      }
+    }
+  }
+
+  if (parts.length === 0) return null;
+  return {
+    slug: slugs.join("_"),
+    label: parts.join(" "),
+    sortKey,
+    isNumberedHash,
+  };
+}
+
+function stripRepeatQualifierText(text: string): string {
+  return String(text || "")
+    .replace(/\(\s*(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)\s*#?\s*\d+)(?:\s*[,/\-–—]?\s*(?:#\s*\d+|(?:repeat|sample)\s*#?\s*\d+))?\s*\)/gi, "")
+    .replace(/(?:[-–—:,]\s*|\s+)(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)\s*#?\s*\d+)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g, "")
+    .trim();
+}
+
+const COMPACT_TAB_LABELS: Record<string, string> = {
+  physical: "Physical Exam",
+  haematology: "Haematology",
+  biochemistry: "Biochemistry",
+  coagulation: "Coagulation",
+  blood_gas: "Blood Gas",
+  urinalysis: "Urinalysis",
+  fwec: "FWEC",
+  baermann: "Baermann",
+  tracheal_wash: "Tracheal Wash",
+  bal: "BAL",
+  peritoneal_fluid: "Peritoneal",
+  pleural_fluid: "Pleural",
+  synovial_fluid: "Synovial",
+  csf: "CSF",
+  endoscopy: "Endoscopy",
+  radiography: "Radiography",
+  ultrasound: "Ultrasound",
+  ecg: "ECG",
+  microbiology: "Culture",
+  pcr_serology: "PCR / Serology",
+  biopsy: "Biopsy",
+};
+
+export function formatPanelTabLabel(panelId: string, panelTitle: string): string {
+  const [baseId] = panelId.split("::");
+  const qualifier = extractRepeatQualifier(panelTitle);
+  const compactBase = COMPACT_TAB_LABELS[baseId];
+  if (compactBase) {
+    if (!qualifier) return compactBase;
+    return qualifier.isNumberedHash ? `${compactBase} ${qualifier.label}` : `${compactBase} (${qualifier.label})`;
+  }
+  return panelTitle.trim() || "Results";
+}
+
+function classifyBaseFindingPanel(item: {
   label: string;
   source: "physical" | "diagnostic";
   category?: string;
-  panelId?: string;
-  panelTitle?: string;
 }): { id: string; title: string; order: number } {
   if (item.source === "physical") {
     return { id: "physical", title: "Physical Examination", order: 0 };
@@ -683,6 +857,40 @@ export function classifyFindingPanel(item: {
   };
 }
 
+export function classifyFindingPanel(item: {
+  label: string;
+  source: "physical" | "diagnostic";
+  category?: string;
+  panelId?: string;
+  panelTitle?: string;
+}): { id: string; title: string; order: number } {
+  const qualifier =
+    extractRepeatQualifier(item.category ?? "") ??
+    extractRepeatQualifier(item.panelTitle ?? "") ??
+    (item.source === "diagnostic" ? extractRepeatQualifier(item.label) : null);
+
+  const cleanCategory = qualifier && item.category ? stripRepeatQualifierText(item.category) : item.category;
+  const cleanLabel = qualifier ? stripRepeatQualifierText(item.label) || item.label : item.label;
+  const base = classifyBaseFindingPanel({
+    label: cleanLabel,
+    source: item.source,
+    category: cleanCategory,
+  });
+
+  if (!qualifier) {
+    return base;
+  }
+
+  const decoratedTitle = qualifier.isNumberedHash
+    ? `${base.title} ${qualifier.label}`
+    : `${base.title} (${qualifier.label})`;
+  return {
+    id: `${base.id}::${qualifier.slug}`,
+    title: decoratedTitle,
+    order: base.order,
+  };
+}
+
 const HAEMATOLOGY_ROW_ORDER: RegExp[] = [
   /^(?:rbc|red\s+blood\s+cell)/,
   /^(?:pcv|hct|hematocrit|packed\s+cell)/,
@@ -739,10 +947,11 @@ const BIOCHEMISTRY_ROW_ORDER: RegExp[] = [
 
 function rowOrderIndex(panelId: string, label: string): number {
   const norm = normToken(label);
+  const basePanelId = panelId.split("::")[0];
   const patterns =
-    panelId === "haematology"
+    basePanelId === "haematology"
       ? HAEMATOLOGY_ROW_ORDER
-      : panelId === "biochemistry"
+      : basePanelId === "biochemistry"
         ? BIOCHEMISTRY_ROW_ORDER
         : null;
   if (!patterns) return Number.MAX_SAFE_INTEGER;
@@ -889,6 +1098,7 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
       group = {
         id: panel.id,
         title: panel.title,
+        tabLabel: formatPanelTabLabel(panel.id, panel.title),
         order: panel.order,
         source: raw.source,
         items: [],
@@ -926,6 +1136,13 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
 
   const groups = Array.from(map.values()).sort((a, b) => {
     if (a.order !== b.order) return a.order - b.order;
+    const qa = extractRepeatQualifier(a.title);
+    const qb = extractRepeatQualifier(b.title);
+    if (qa || qb) {
+      const sa = qa?.sortKey ?? 0;
+      const sb = qb?.sortKey ?? 0;
+      if (sa !== sb) return sa - sb;
+    }
     const aTime = Math.min(...a.items.map((i) => i.revealedAt ?? 0));
     const bTime = Math.min(...b.items.map((i) => i.revealedAt ?? 0));
     return aTime - bTime;

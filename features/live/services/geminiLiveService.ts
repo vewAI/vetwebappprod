@@ -8,6 +8,8 @@ export type LiveServiceCallbacks = {
 export type LiveConnectOptions = {
   /** Required silence (ms) before server VAD ends the student's turn. */
   silenceDurationMs?: number;
+  /** Optional Gemini Live function-calling tool declarations. */
+  tools?: unknown[];
 };
 
 /**
@@ -93,6 +95,9 @@ export class GeminiLiveService {
           // The hook treats the `finished` flag defensively and repairs ASR glitches
           // downstream (both in `/api/live/translate` and pre-feedback cleanup).
           inputAudioTranscription: {},
+          ...(Array.isArray(options?.tools) && options.tools.length > 0
+            ? { tools: options.tools as any }
+            : {}),
         },
         callbacks: {
           onopen: () => {
@@ -202,6 +207,36 @@ export class GeminiLiveService {
     // Interruption
     if (content?.interrupted) {
       this.callbacks.onEvent({ type: "interrupted" });
+    }
+
+    // Tool call request from Gemini Live (e.g. Nurse calling `release_findings`)
+    if (Array.isArray(message?.toolCall?.functionCalls) && message.toolCall.functionCalls.length > 0) {
+      const calls = message.toolCall.functionCalls
+        .filter((fc: any) => fc && typeof fc.name === "string" && fc.name.trim().length > 0)
+        .map((fc: any, idx: number) => ({
+          id: typeof fc.id === "string" && fc.id.trim() ? fc.id : `tool_call_${Date.now()}_${idx}`,
+          name: String(fc.name),
+          args: fc.args && typeof fc.args === "object" ? (fc.args as Record<string, unknown>) : undefined,
+        }));
+      if (calls.length > 0) {
+        this.callbacks.onEvent({
+          type: "toolCall",
+          data: { functionCalls: calls },
+        });
+      }
+    }
+
+    // Tool call cancellation (client barge-in interrupted pending tool call)
+    if (Array.isArray(message?.toolCallCancellation?.ids) && message.toolCallCancellation.ids.length > 0) {
+      const ids = message.toolCallCancellation.ids.filter(
+        (id: unknown): id is string => typeof id === "string" && id.trim().length > 0,
+      );
+      if (ids.length > 0) {
+        this.callbacks.onEvent({
+          type: "toolCallCancellation",
+          data: { ids },
+        });
+      }
     }
 
     // Token usage metadata from Gemini Live session
@@ -324,6 +359,28 @@ export class GeminiLiveService {
       ],
       turnComplete: false,
     });
+  }
+
+  sendToolResponse(
+    functionResponses: Array<{
+      id: string;
+      name: string;
+      response: Record<string, unknown>;
+    }>,
+  ): void {
+    if (!this.session || !Array.isArray(functionResponses) || functionResponses.length === 0) return;
+
+    try {
+      this.session.sendToolResponse({
+        functionResponses: functionResponses.map((fr) => ({
+          id: fr.id,
+          name: fr.name,
+          response: fr.response,
+        })),
+      });
+    } catch (err) {
+      console.error("[Live] sendToolResponse failed:", err);
+    }
   }
 
   interrupt(): void {

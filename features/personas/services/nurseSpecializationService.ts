@@ -2,6 +2,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { NurseSpecialization } from "@/features/personas/models/nurseSpecialization";
 import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
 import { findDistinctAlternativeVoice, normalizeVoiceId } from "@/features/personas/utils/personaVoiceValidation";
+import {
+  isLegacyEquineSeedLabRanges,
+  mergeRestoredEquineLabRanges,
+} from "@/features/personas/data/defaultNurseSpecializations";
 
 export async function getNurseForSpecies(supabase: SupabaseClient, species?: string | null): Promise<NurseSpecialization | null> {
   if (!species) return null;
@@ -33,6 +37,42 @@ export async function getNurseForSpecies(supabase: SupabaseClient, species?: str
 
   if (!data) return null;
 
+  const resolvedSpeciesKey = String(data.species_key ?? key).trim().toLowerCase();
+  let effectiveLabRanges: Record<string, string> | null = data.lab_reference_ranges ?? null;
+
+  // Non-destructively upgrade legacy 37/58-range Equine Nurse DB rows to the full
+  // 203-parameter equine reference range library whenever the Equine Nurse is fetched
+  // (Live sessions, Case Viewer, Case Entry, or Admin Personas), preserving custom
+  // behavior prompts and any user-added parameters.
+  if (
+    resolvedSpeciesKey === "equine" &&
+    data.lab_reference_ranges &&
+    isLegacyEquineSeedLabRanges(data.lab_reference_ranges as Record<string, string>)
+  ) {
+    effectiveLabRanges = mergeRestoredEquineLabRanges(
+      data.lab_reference_ranges as Record<string, string>,
+    );
+    if (data.id) {
+      try {
+        const table = supabase.from("nurse_specializations") as unknown as {
+          update?: (payload: Record<string, unknown>) => {
+            eq: (col: string, val: string) => Promise<{ error?: unknown }>;
+          };
+        };
+        if (typeof table?.update === "function") {
+          await table
+            .update({
+              lab_reference_ranges: effectiveLabRanges,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", data.id);
+        }
+      } catch {
+        // Non-blocking best-effort DB sync (e.g. read-only/student RLS or mock clients)
+      }
+    }
+  }
+
   // Map database fields to the TypeScript model shape
   const mapped: NurseSpecialization = {
     id: data.id,
@@ -43,7 +83,7 @@ export async function getNurseForSpecies(supabase: SupabaseClient, species?: str
     voiceId: data.voice_id ?? null,
     behaviorPrompt: data.behavior_prompt ?? "",
     skills: (data.skills as NurseSpecialization["skills"]) ?? [],
-    labReferenceRanges: data.lab_reference_ranges ?? null,
+    labReferenceRanges: effectiveLabRanges,
     vitalReferenceRanges: data.vital_reference_ranges ?? null,
     commonPathologies: data.common_pathologies ?? null,
     bundledTests: (data.metadata?.bundled_tests as Record<string, string[]> | undefined) ?? data.bundled_tests ?? null,

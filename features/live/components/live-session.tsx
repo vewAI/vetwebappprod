@@ -46,6 +46,13 @@ import {
   shouldSkipFindingsLookup,
   type ClinicalMsgSnapshot,
 } from "../utils/findingsLookupState";
+import {
+  buildFindingsQueryFromToolArgs,
+  formatFindingsToolResponseForNurse,
+  parseReleaseFindingsToolArgs,
+  RELEASE_FINDINGS_TOOL_NAME,
+  type LiveToolFunctionCall,
+} from "../services/liveFindingsTool";
 import { normalizeStageType, inferStageTypeFromText, resolveLiveStageType } from "../utils/normalizeStageType";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
@@ -538,8 +545,11 @@ export function LiveSession({
   const [heldForWorkup, setHeldForWorkup] = useState<HeldWorkupItem[]>([]);
   const [blockedByStage, setBlockedByStage] = useState<string[]>([]);
   const [overriddenWorkupKeys, setOverriddenWorkupKeys] = useState<string[]>([]);
+  const overriddenWorkupKeysRef = useRef<string[]>([]);
+  overriddenWorkupKeysRef.current = overriddenWorkupKeys;
   const revealedFindingsRef = useRef<RevealedFinding[]>([]);
   revealedFindingsRef.current = revealedFindings;
+  const cancelledToolCallIdsRef = useRef<Set<string>>(new Set());
 
   const hasStageResultsFromNurse = useMemo(
     () =>
@@ -596,6 +606,12 @@ export function LiveSession({
   activeCaseIdRef.current = caseItem.id;
   const activeStageIndexRef = useRef(progress.currentStageIndex);
   activeStageIndexRef.current = progress.currentStageIndex;
+  const currentStageRef = useRef(currentStage);
+  currentStageRef.current = currentStage;
+  const allStageTitlesRef = useRef(allStageTitles);
+  allStageTitlesRef.current = allStageTitles;
+  const structuredFindingsRef = useRef(caseItem.structuredFindings);
+  structuredFindingsRef.current = caseItem.structuredFindings;
   const currentStageClinicalMsgsRef = useRef<ClinicalMsgSnapshot[]>([]);
   const latestMessagesRef = useRef(live.messages);
   latestMessagesRef.current = live.messages;
@@ -1140,6 +1156,191 @@ export function LiveSession({
     });
   }, [live, player]);
 
+  // Phase 2: Gemini Live tool-calling (`release_findings`) for Nurse / Lab Tech.
+  // Executes the exact structured/physical lookup BEFORE sending the tool response
+  // so the Result Panel is already updated before the Nurse speaks her confirmation.
+  useEffect(() => {
+    live.setOnToolCallCancellation((ids) => {
+      for (const id of ids) {
+        cancelledToolCallIdsRef.current.add(id);
+      }
+    });
+
+    const handleToolCalls = async (calls: LiveToolFunctionCall[]) => {
+      const responses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
+      for (const call of calls) {
+        if (cancelledToolCallIdsRef.current.has(call.id)) {
+          cancelledToolCallIdsRef.current.delete(call.id);
+          continue;
+        }
+        if (call.name !== RELEASE_FINDINGS_TOOL_NAME) {
+          responses.push({
+            id: call.id,
+            name: call.name,
+            response: { status: "error", error: `Unsupported tool "${call.name}"` },
+          });
+          continue;
+        }
+
+        const requestCaseId = activeCaseIdRef.current;
+        const requestStageIndex = activeStageIndexRef.current;
+        const stageSnapshot = currentStageRef.current;
+        const parsed = parseReleaseFindingsToolArgs(call.args);
+        const query = buildFindingsQueryFromToolArgs(parsed, structuredFindingsRef.current);
+
+        if (!query.hasAnyRequest) {
+          responses.push({
+            id: call.id,
+            name: call.name,
+            response: {
+              status: "no_request",
+              newly_added_to_panel: [],
+              already_displayed_in_panel: [],
+              instruction:
+                "No specific test or exam parameter was specified. Ask briefly which specific parameter or test the student wants.",
+            },
+          });
+          continue;
+        }
+
+        try {
+          const previousKeys = new Set(revealedFindingsRef.current.map((f) => f.key));
+          const accessToken = await getAccessToken().catch(() => null);
+          const res = await fetch("/api/live/findings", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            },
+            body: JSON.stringify({
+              caseId: requestCaseId,
+              isToolCall: true,
+              requestedReportIds: query.requestedReportIds,
+              userText: query.userText,
+              latestUserText: query.latestUserText,
+              stageType: resolveLiveStageType(stageSnapshot),
+              stageId: stageSnapshot?.id ?? "",
+              stageIndex: requestStageIndex,
+              stageTitle: stageSnapshot?.title ?? "",
+              allStageTitles: allStageTitlesRef.current,
+              personaRoleKey: activePersonaKeyRef.current,
+              enforceWorkupOrder: true,
+              overriddenWorkupKeys: overriddenWorkupKeysRef.current,
+              revealedFindings: revealedFindingsRef.current.map((f) => ({
+                key: f.key,
+                label: f.label,
+                source: f.source,
+              })),
+            }),
+          });
+
+          // Drop stale result if user barged in / cancelled or changed stage/case while in flight
+          if (
+            cancelledToolCallIdsRef.current.has(call.id) ||
+            requestCaseId !== activeCaseIdRef.current ||
+            requestStageIndex !== activeStageIndexRef.current
+          ) {
+            cancelledToolCallIdsRef.current.delete(call.id);
+            continue;
+          }
+
+          if (!res.ok) {
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: {
+                status: "error",
+                error: `Lookup failed (HTTP ${res.status})`,
+                instruction:
+                  "Apologise briefly that the Result Panel could not be updated right now and ask the student to try again.",
+              },
+            });
+            continue;
+          }
+
+          const data = await res.json();
+          const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
+          const rawHeld: HeldWorkupItem[] = Array.isArray(data.heldForWorkup)
+            ? data.heldForWorkup.filter(
+                (h: unknown): h is HeldWorkupItem =>
+                  Boolean(h) &&
+                  typeof h === "object" &&
+                  typeof (h as HeldWorkupItem).key === "string" &&
+                  typeof (h as HeldWorkupItem).label === "string",
+              )
+            : [];
+          const rawBlocked: string[] = Array.isArray(data.blockedByStage)
+            ? data.blockedByStage.filter(
+                (s: unknown): s is string => typeof s === "string" && s.trim().length > 0,
+              )
+            : [];
+          const rawNotRecorded: string[] = Array.isArray(data.notRecorded)
+            ? data.notRecorded.filter(
+                (s: unknown): s is string => typeof s === "string" && s.trim().length > 0,
+              )
+            : [];
+
+          // Update the Result Panel IMMEDIATELY before returning the tool response
+          if (items.length > 0) {
+            mergeRevealedFindings(items, requestStageIndex);
+          }
+          if (rawHeld.length > 0) {
+            setHeldForWorkup(rawHeld);
+          }
+          if (rawBlocked.length > 0) {
+            setBlockedByStage(Array.from(new Set(rawBlocked)));
+          }
+          if (rawNotRecorded.length > 0 && items.length === 0) {
+            setNotRecordedFindings(Array.from(new Set(rawNotRecorded)));
+          } else if (items.length > 0) {
+            setNotRecordedFindings([]);
+          }
+
+          responses.push({
+            id: call.id,
+            name: call.name,
+            response: formatFindingsToolResponseForNurse({
+              items,
+              previousKeys,
+              heldForWorkup: rawHeld,
+              blockedByStage: rawBlocked,
+              notRecorded: rawNotRecorded,
+            }),
+          });
+        } catch (err) {
+          if (cancelledToolCallIdsRef.current.has(call.id)) {
+            cancelledToolCallIdsRef.current.delete(call.id);
+            continue;
+          }
+          console.error("[findings-tool] release_findings execution failed:", err);
+          responses.push({
+            id: call.id,
+            name: call.name,
+            response: {
+              status: "error",
+              error: err instanceof Error ? err.message : "Lookup error",
+              instruction:
+                "State briefly that there was a temporary issue updating the Result Panel and ask the student to repeat the request.",
+            },
+          });
+        }
+      }
+
+      if (responses.length > 0) {
+        live.sendToolResponse(responses);
+      }
+    };
+
+    live.setOnToolCall((calls) => {
+      void handleToolCalls(calls);
+    });
+
+    return () => {
+      live.setOnToolCall(null);
+      live.setOnToolCallCancellation(null);
+    };
+  }, [live, mergeRevealedFindings]);
+
   // Echo guard: track when the persona's audio is actually playing locally so
   // mic pickups of the model's own voice are never transcribed as user input.
   useEffect(() => {
@@ -1464,6 +1665,7 @@ export function LiveSession({
         buildConversationContext(live.messages, {
           viewerRoleKey: persona.roleKey,
           revealedFindings: revealedFindingsRef.current,
+          structuredFindingTitles: (caseItem.structuredFindings ?? []).map((b) => b.title),
           currentStageIndex: progress.currentStageIndex,
           allStageTitles,
           pacingStatus: buildCurrentPacingStatus({ justEnteredNewStage: stageChanged }),

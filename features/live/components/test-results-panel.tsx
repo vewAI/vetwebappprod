@@ -91,6 +91,7 @@ export function TestResultsPanel({
 }: TestResultsPanelProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [glow, setGlow] = useState(false);
+  const [activeTab, setActiveTab] = useState<string>("all");
   const [panelDims, setPanelDims] = useState<PanelDimensions>({
     width: DEFAULT_PANEL_WIDTH,
     height: null,
@@ -101,6 +102,8 @@ export function TestResultsPanel({
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const tabPanelNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const prevCountRef = useRef(0);
   const prevNoticeCountRef = useRef(0);
   const glowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -331,6 +334,101 @@ export function TestResultsPanel({
   );
   const groupedPanels = useMemo(() => groupFindingsIntoPanels(sorted), [sorted]);
 
+  // Seed seen panel IDs from initial render so static/resumed multi-panel views
+  // start on "All", while newly arriving test sheets during a live consultation
+  // automatically switch to that newly revealed Excel-style sheet tab.
+  const prevPanelIdsRef = useRef<string[]>(groupedPanels.map((p) => p.id));
+  useEffect(() => {
+    const currentIds = groupedPanels.map((p) => p.id);
+    if (currentIds.length === 0) {
+      prevPanelIdsRef.current = [];
+      setActiveTab("all");
+      return;
+    }
+    const prevSet = new Set(prevPanelIdsRef.current);
+    const newlyAdded = currentIds.filter((id) => !prevSet.has(id));
+    prevPanelIdsRef.current = currentIds;
+
+    if (newlyAdded.length > 0) {
+      // Focus the first newly arrived test sheet immediately (e.g. FWEC, Haematology)
+      setActiveTab(newlyAdded[0]);
+      return;
+    }
+
+    setActiveTab((prev) => {
+      if (prev === "all") return prev;
+      return currentIds.includes(prev) ? prev : currentIds[0] ?? "all";
+    });
+  }, [groupedPanels]);
+
+  const sheetTabs = useMemo(() => {
+    if (groupedPanels.length === 0) return [];
+    const perSheet = groupedPanels.map((panel) => ({
+      id: panel.id,
+      label: panel.tabLabel,
+      fullTitle: panel.title,
+      count: panel.items.length,
+      abnormalCount: panel.abnormalCount,
+    }));
+    if (groupedPanels.length >= 2) {
+      const totalAbnormal = groupedPanels.reduce((sum, p) => sum + p.abnormalCount, 0);
+      return [
+        {
+          id: "all",
+          label: "All",
+          fullTitle: `All results (${groupedPanels.length} sheets)`,
+          count: sorted.length,
+          abnormalCount: totalAbnormal,
+        },
+        ...perSheet,
+      ];
+    }
+    return perSheet;
+  }, [groupedPanels, sorted.length]);
+
+  const effectiveActiveTab = useMemo(() => {
+    if (groupedPanels.length === 0) return "all";
+    if (groupedPanels.length === 1) return groupedPanels[0].id;
+    if (activeTab === "all") return "all";
+    return groupedPanels.some((p) => p.id === activeTab) ? activeTab : "all";
+  }, [activeTab, groupedPanels]);
+
+  // Browser find-in-page support: when Cmd/Ctrl+F matches text inside a hidden="until-found"
+  // sheet panel, switch automatically to that sheet tab.
+  useEffect(() => {
+    if (!isOpen) return;
+    const cleanups: Array<() => void> = [];
+    for (const panel of groupedPanels) {
+      const node = tabPanelNodeMapRef.current.get(panel.id);
+      if (!node) continue;
+      const onBeforeMatch = () => setActiveTab(panel.id);
+      node.addEventListener("beforematch", onBeforeMatch);
+      cleanups.push(() => node.removeEventListener("beforematch", onBeforeMatch));
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [isOpen, groupedPanels]);
+
+  const handleTabKeyDown = useCallback(
+    (index: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
+      const total = sheetTabs.length;
+      if (total <= 1) return;
+      let nextIndex: number | null = null;
+      if (event.key === "ArrowRight") nextIndex = (index + 1) % total;
+      else if (event.key === "ArrowLeft") nextIndex = (index - 1 + total) % total;
+      else if (event.key === "Home") nextIndex = 0;
+      else if (event.key === "End") nextIndex = total - 1;
+      if (nextIndex === null) return;
+      event.preventDefault();
+      const targetTab = sheetTabs[nextIndex];
+      if (!targetTab) return;
+      setActiveTab(targetTab.id);
+      tabButtonRefs.current[nextIndex]?.focus();
+    },
+    [sheetTabs],
+  );
+
   return (
     <div className="relative" ref={panelRef}>
       <Button
@@ -506,181 +604,247 @@ export function TestResultsPanel({
               exam value.
             </p>
           ) : (
-            <div
-              data-testid="result-panel-content"
-              style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.45 }}
-              className="min-h-0 flex-1 overflow-y-auto space-y-3 pr-0.5"
-            >
-              {/* Separated boxes in clinical order: Physical Examination -> Haematology -> Biochemistry -> each test in its own box */}
-              {groupedPanels.map((panel) => {
-                const headingId = `${idPrefix}-panel-${panel.id.replace(/[^a-z0-9_-]/gi, "_")}`;
-                return (
-                  <section
-                    key={panel.id}
-                    data-testid={`result-panel-box-${panel.id}`}
-                    aria-labelledby={headingId}
-                    className="overflow-hidden rounded-md border border-border bg-card shadow-2xs"
-                  >
-                    <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-2.5 py-1.5">
-                      <h3
-                        id={headingId}
-                        className="text-[1em] font-semibold tracking-tight text-foreground"
+            <>
+              <div
+                data-testid="result-panel-content"
+                style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.45 }}
+                className="min-h-0 flex-1 overflow-y-auto space-y-3 pr-0.5"
+              >
+                {/* Separated boxes in clinical order: Physical Examination -> Haematology -> Biochemistry -> each test in its own sheet */}
+                {groupedPanels.map((panel) => {
+                  const safeId = panel.id.replace(/[^a-z0-9_-]/gi, "_");
+                  const headingId = `${idPrefix}-panel-${safeId}`;
+                  const tabDomId = `${idPrefix}-tab-${effectiveActiveTab === "all" && groupedPanels.length >= 2 ? "all" : safeId}`;
+                  const isPanelVisible =
+                    effectiveActiveTab === "all" || effectiveActiveTab === panel.id;
+                  return (
+                    <div
+                      key={panel.id}
+                      role="tabpanel"
+                      aria-labelledby={tabDomId}
+                      data-panel-id={panel.id}
+                      hidden={!isPanelVisible ? ("until-found" as unknown as boolean) : undefined}
+                      ref={(node) => {
+                        if (node) tabPanelNodeMapRef.current.set(panel.id, node);
+                        else tabPanelNodeMapRef.current.delete(panel.id);
+                      }}
+                    >
+                      <section
+                        data-testid={`result-panel-box-${panel.id}`}
+                        aria-labelledby={headingId}
+                        className="overflow-hidden rounded-md border border-border bg-card shadow-2xs"
                       >
-                        {panel.title}
-                      </h3>
-                      <div className="flex items-center gap-1.5">
-                        {panel.abnormalCount > 0 && (
-                          <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[0.83em] font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">
-                            {panel.abnormalCount} abnormal
+                        <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-2.5 py-1.5">
+                          <h3
+                            id={headingId}
+                            className="text-[1em] font-semibold tracking-tight text-foreground"
+                          >
+                            {panel.title}
+                          </h3>
+                          <div className="flex items-center gap-1.5">
+                            {panel.abnormalCount > 0 && (
+                              <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[0.83em] font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                                {panel.abnormalCount} abnormal
+                              </span>
+                            )}
+                            <span className="text-[0.83em] uppercase tracking-wide text-muted-foreground">
+                              {panel.source === "physical" ? "exam" : `${panel.items.length} ${panel.items.length === 1 ? "item" : "items"}`}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div
+                          tabIndex={0}
+                          role="region"
+                          aria-labelledby={headingId}
+                          className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <table className="w-full border-collapse text-[1em]">
+                            <thead>
+                              <tr className="border-b border-border/80 bg-muted/25 text-left text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 w-[36%]">
+                                  Test/Parameter
+                                </th>
+                                <th scope="col" className="sticky top-0 bg-muted/40 px-2 py-1.5 w-[34%]">
+                                  Value
+                                </th>
+                                <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 text-right w-[30%]">
+                                  Reference Range
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {panel.items.map((f) => {
+                                const isAbnormal =
+                                  f.abnormalFlag === "high" ||
+                                  f.abnormalFlag === "low" ||
+                                  f.abnormalFlag === "abnormal";
+                                const badge = abnormalBadgeText(f.abnormalFlag);
+                                return (
+                                  <tr
+                                    key={f.key}
+                                    data-abnormal={isAbnormal ? "true" : "false"}
+                                    className={cn(
+                                      "border-b border-border/50 last:border-b-0",
+                                      isAbnormal && "bg-red-50/75 dark:bg-red-950/30",
+                                    )}
+                                  >
+                                    <th
+                                      scope="row"
+                                      className={cn(
+                                        "px-2.5 py-1.5 text-left align-top font-medium",
+                                        isAbnormal
+                                          ? "font-semibold text-red-700 dark:text-red-400"
+                                          : "text-foreground",
+                                      )}
+                                    >
+                                      {f.label}
+                                    </th>
+                                    <td
+                                      className={cn(
+                                        "px-2 py-1.5 align-top whitespace-pre-wrap tabular-nums",
+                                        isAbnormal
+                                          ? "font-semibold text-red-600 dark:text-red-400"
+                                          : "text-foreground/90",
+                                      )}
+                                    >
+                                      <span>{f.value}</span>
+                                      {badge && (
+                                        <span
+                                          aria-label={
+                                            f.abnormalFlag === "high"
+                                              ? "High"
+                                              : f.abnormalFlag === "low"
+                                                ? "Low"
+                                                : "Abnormal"
+                                          }
+                                          className="ml-1 inline-flex items-center rounded bg-red-600/15 px-1 py-0 text-[0.83em] font-bold text-red-700 dark:bg-red-500/25 dark:text-red-300"
+                                        >
+                                          {badge}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-right align-top text-muted-foreground tabular-nums">
+                                      {f.referenceRange ? f.referenceRange : "—"}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </section>
+                    </div>
+                  );
+                })}
+
+                {/* Invasive/advanced procedures held pending first-opinion baseline steps */}
+                {heldForWorkup.length > 0 && (
+                  <div className="space-y-1.5">
+                    {heldForWorkup.map((item) => (
+                      <div
+                        key={item.key}
+                        className="rounded-md border border-emerald-700/40 bg-emerald-50/90 dark:border-emerald-500/40 dark:bg-emerald-950/40 px-2.5 py-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[0.83em] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200">
+                            Held — check first-opinion steps first
+                          </p>
+                          {onReleaseHeldItem && (
+                            <button
+                              type="button"
+                              onClick={() => onReleaseHeldItem(item.key)}
+                              className="text-[0.83em] font-semibold underline text-emerald-900 dark:text-emerald-100 hover:opacity-80 shrink-0"
+                            >
+                              Release anyway
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-[1em] font-medium text-emerald-950 dark:text-emerald-50 mt-0.5">
+                          {item.label}
+                        </p>
+                        <p className="text-[1em] text-emerald-900/90 dark:text-emerald-100/90 mt-0.5">
+                          {item.message}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Diagnostic requests blocked because the current stage only unlocks physical exam */}
+                {blockedByStage.length > 0 && (
+                  <div className="rounded-md border border-slate-300/70 dark:border-slate-700 bg-muted/40 px-2.5 py-2">
+                    <p className="text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Available in a later diagnostic stage
+                    </p>
+                    <p className="text-[1em] text-muted-foreground mt-0.5">
+                      {blockedByStage.join(" · ")} — advance stage or enable Labs &amp; diagnostics in Stage Manager.
+                    </p>
+                  </div>
+                )}
+
+                {/* Explicitly requested parameters that have no entry in the case record */}
+                {notRecorded.length > 0 && (
+                  <div className="rounded-md border border-dashed border-muted-foreground/40 bg-muted/30 px-2.5 py-2">
+                    <p className="text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Not recorded in case file
+                    </p>
+                    <p className="text-[1em] text-muted-foreground mt-0.5">
+                      {notRecorded.join(" · ")}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Excel-style bottom workbook sheet tabs (flex-wrap stacks newer tabs neatly underneath older ones) */}
+              {sheetTabs.length > 0 && (
+                <div
+                  role="tablist"
+                  aria-label="Test result sheets"
+                  data-testid="result-panel-tabs"
+                  className="mt-2 -mx-3 -mb-3 flex shrink-0 flex-wrap items-stretch gap-1 rounded-b-lg border-t border-border bg-muted/40 px-2.5 py-1.5"
+                >
+                  {sheetTabs.map((tab, index) => {
+                    const safeTabId = tab.id.replace(/[^a-z0-9_-]/gi, "_");
+                    const isSelected = effectiveActiveTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        ref={(el) => {
+                          tabButtonRefs.current[index] = el;
+                        }}
+                        id={`${idPrefix}-tab-${safeTabId}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        tabIndex={isSelected ? 0 : -1}
+                        data-testid={`result-panel-tab-${tab.id}`}
+                        title={tab.fullTitle}
+                        onClick={() => setActiveTab(tab.id)}
+                        onKeyDown={(e) => handleTabKeyDown(index, e)}
+                        className={cn(
+                          "relative inline-flex max-w-full items-center gap-1.5 rounded-b-md rounded-t-[2px] border px-2.5 py-1 text-[11px] leading-tight transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700",
+                          "after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:h-[2.5px] after:rounded-t-[1px] after:content-['']",
+                          isSelected
+                            ? "border-border border-t-transparent bg-card font-semibold text-foreground shadow-2xs after:bg-emerald-700 dark:after:bg-emerald-400"
+                            : "border-border/70 bg-muted/65 font-medium text-muted-foreground hover:bg-card/80 hover:text-foreground after:bg-transparent",
+                        )}
+                      >
+                        <span className="truncate">{tab.label}</span>
+                        {tab.abnormalCount > 0 && (
+                          <span
+                            aria-label={`${tab.abnormalCount} abnormal`}
+                            className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-bold text-white tabular-nums"
+                          >
+                            {tab.abnormalCount}
                           </span>
                         )}
-                        <span className="text-[0.83em] uppercase tracking-wide text-muted-foreground">
-                          {panel.source === "physical" ? "exam" : `${panel.items.length} ${panel.items.length === 1 ? "item" : "items"}`}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div
-                      tabIndex={0}
-                      role="region"
-                      aria-labelledby={headingId}
-                      className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <table className="w-full border-collapse text-[1em]">
-                        <thead>
-                          <tr className="border-b border-border/80 bg-muted/25 text-left text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
-                            <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 w-[36%]">
-                              Test/Parameter
-                            </th>
-                            <th scope="col" className="sticky top-0 bg-muted/40 px-2 py-1.5 w-[34%]">
-                              Value
-                            </th>
-                            <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 text-right w-[30%]">
-                              Reference Range
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {panel.items.map((f) => {
-                            const isAbnormal =
-                              f.abnormalFlag === "high" ||
-                              f.abnormalFlag === "low" ||
-                              f.abnormalFlag === "abnormal";
-                            const badge = abnormalBadgeText(f.abnormalFlag);
-                            return (
-                              <tr
-                                key={f.key}
-                                data-abnormal={isAbnormal ? "true" : "false"}
-                                className={cn(
-                                  "border-b border-border/50 last:border-b-0",
-                                  isAbnormal && "bg-red-50/75 dark:bg-red-950/30",
-                                )}
-                              >
-                                <th
-                                  scope="row"
-                                  className={cn(
-                                    "px-2.5 py-1.5 text-left align-top font-medium",
-                                    isAbnormal
-                                      ? "font-semibold text-red-700 dark:text-red-400"
-                                      : "text-foreground",
-                                  )}
-                                >
-                                  {f.label}
-                                </th>
-                                <td
-                                  className={cn(
-                                    "px-2 py-1.5 align-top whitespace-pre-wrap tabular-nums",
-                                    isAbnormal
-                                      ? "font-semibold text-red-600 dark:text-red-400"
-                                      : "text-foreground/90",
-                                  )}
-                                >
-                                  <span>{f.value}</span>
-                                  {badge && (
-                                    <span
-                                      aria-label={
-                                        f.abnormalFlag === "high"
-                                          ? "High"
-                                          : f.abnormalFlag === "low"
-                                            ? "Low"
-                                            : "Abnormal"
-                                      }
-                                      className="ml-1 inline-flex items-center rounded bg-red-600/15 px-1 py-0 text-[0.83em] font-bold text-red-700 dark:bg-red-500/25 dark:text-red-300"
-                                    >
-                                      {badge}
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="px-2.5 py-1.5 text-right align-top text-muted-foreground tabular-nums">
-                                  {f.referenceRange ? f.referenceRange : "—"}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                );
-              })}
-
-              {/* Invasive/advanced procedures held pending first-opinion baseline steps */}
-              {heldForWorkup.length > 0 && (
-                <div className="space-y-1.5">
-                  {heldForWorkup.map((item) => (
-                    <div
-                      key={item.key}
-                      className="rounded-md border border-emerald-700/40 bg-emerald-50/90 dark:border-emerald-500/40 dark:bg-emerald-950/40 px-2.5 py-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-[0.83em] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200">
-                          Held — check first-opinion steps first
-                        </p>
-                        {onReleaseHeldItem && (
-                          <button
-                            type="button"
-                            onClick={() => onReleaseHeldItem(item.key)}
-                            className="text-[0.83em] font-semibold underline text-emerald-900 dark:text-emerald-100 hover:opacity-80 shrink-0"
-                          >
-                            Release anyway
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-[1em] font-medium text-emerald-950 dark:text-emerald-50 mt-0.5">
-                        {item.label}
-                      </p>
-                      <p className="text-[1em] text-emerald-900/90 dark:text-emerald-100/90 mt-0.5">
-                        {item.message}
-                      </p>
-                    </div>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
-
-              {/* Diagnostic requests blocked because the current stage only unlocks physical exam */}
-              {blockedByStage.length > 0 && (
-                <div className="rounded-md border border-slate-300/70 dark:border-slate-700 bg-muted/40 px-2.5 py-2">
-                  <p className="text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
-                    Available in a later diagnostic stage
-                  </p>
-                  <p className="text-[1em] text-muted-foreground mt-0.5">
-                    {blockedByStage.join(" · ")} — advance stage or enable Labs &amp; diagnostics in Stage Manager.
-                  </p>
-                </div>
-              )}
-
-              {/* Explicitly requested parameters that have no entry in the case record */}
-              {notRecorded.length > 0 && (
-                <div className="rounded-md border border-dashed border-muted-foreground/40 bg-muted/30 px-2.5 py-2">
-                  <p className="text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
-                    Not recorded in case file
-                  </p>
-                  <p className="text-[1em] text-muted-foreground mt-0.5">
-                    {notRecorded.join(" · ")}
-                  </p>
-                </div>
-              )}
-            </div>
+            </>
           )}
         </div>
       )}

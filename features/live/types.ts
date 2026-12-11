@@ -14,7 +14,9 @@ export type LiveEventType =
   | "disconnected"
   | "error"
   | "turnComplete"
-  | "usageMetadata";
+  | "usageMetadata"
+  | "toolCall"
+  | "toolCallCancellation";
 
 export interface LiveTokenUsage {
   promptTokens: number;
@@ -40,6 +42,8 @@ export interface PersonaInstruction {
   portraitUrl?: string;
   systemInstruction: string;
   voiceName?: string;
+  /** Optional Gemini Live function-calling tools (attached ONLY for clinical staff). */
+  tools?: unknown[];
 }
 
 export interface LiveSessionState {

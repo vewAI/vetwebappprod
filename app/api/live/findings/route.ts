@@ -323,6 +323,7 @@ import { sanitizeTeachingMetaRow } from "@/features/live/utils/lessonMetaText";
 import {
   isGenericSingleFindingBlock,
   matchStructuredFindings,
+  matchStructuredFindingsByIds,
   readStructuredFindings,
   serializeStructuredFindingsToText,
   structuredFindingEntries,
@@ -349,6 +350,7 @@ import {
   CANONICAL_AUSCULTATION_REBREATHING,
   classifyFindingPanel,
   evaluateAbnormalFlag,
+  extractRepeatQualifier,
   isBareClinicalHeading,
   isNonClinicalCommentaryOrMetadata,
   isResourceOrUrlEntry,
@@ -363,7 +365,11 @@ import {
   getNurseForSpecies,
   resolveCaseSpeciesKey,
 } from "@/features/personas/services/nurseSpecializationService";
-import { getDefaultNurseSpecialization } from "@/features/personas/data/defaultNurseSpecializations";
+import {
+  getDefaultNurseSpecialization,
+  isLegacyEquineSeedLabRanges,
+  mergeRestoredEquineLabRanges,
+} from "@/features/personas/data/defaultNurseSpecializations";
 import { extractSpecializationFromMetadata } from "@/features/personas/services/speciesKnowledgeFormatter";
 import { normalizeSpokenNumbersToDigits } from "@/features/live/utils/normalizeSpokenNumbers";
 import {
@@ -2095,7 +2101,12 @@ async function loadNurseReferenceProfile(
           foundAny = true;
         }
         if (spec.labReferenceRanges && Object.keys(spec.labReferenceRanges).length > 0) {
-          labRanges = { ...labRanges, ...spec.labReferenceRanges };
+          const isLegacyEquineSnapshot =
+            (speciesKey === "equine" || spec.speciesKey?.trim().toLowerCase() === "equine") &&
+            isLegacyEquineSeedLabRanges(spec.labReferenceRanges);
+          labRanges = isLegacyEquineSnapshot
+            ? mergeRestoredEquineLabRanges(spec.labReferenceRanges, labRanges)
+            : { ...labRanges, ...spec.labReferenceRanges };
           foundAny = true;
         }
         if (spec.bundledTests && Object.keys(spec.bundledTests).length > 0) {
@@ -2177,15 +2188,17 @@ const GENERIC_RESULT_SUBLABEL_RE =
 function diagEntryIdentityKey(label: string, category?: string): string {
   const labelNorm = normalizeForMatch(label);
   if (!labelNorm) return "";
+  const repeatQ = extractRepeatQualifier(category ?? "") ?? extractRepeatQualifier(label);
+  const repeatSuffix = repeatQ ? `@${repeatQ.slug}` : "";
   const comp = detectLabCompartment(label, category);
   if (comp !== "blood") {
-    return `${comp}:${labelNorm}`;
+    return `${comp}:${labelNorm}${repeatSuffix}`;
   }
   const catNorm = normalizeForMatch(category ?? "");
   if (catNorm && GENERIC_RESULT_SUBLABEL_RE.test(labelNorm)) {
-    return `${catNorm}:${labelNorm}`;
+    return `${catNorm}:${labelNorm}${repeatSuffix}`;
   }
-  return labelNorm;
+  return `${labelNorm}${repeatSuffix}`;
 }
 
 const PROSE_FALLBACK_DIAG_PATTERNS: Record<string, RegExp> = {
@@ -2428,6 +2441,13 @@ export async function POST(request: Request) {
     const personaRoleKey = typeof body?.personaRoleKey === "string" ? body.personaRoleKey.slice(0, 60) : "";
     const enforceWorkupOrder = body?.enforceWorkupOrder === true;
     const isTutorHandover = body?.isTutorHandover === true;
+    const isToolCall = body?.isToolCall === true;
+    const requestedReportIds: string[] = Array.isArray(body?.requestedReportIds)
+      ? body.requestedReportIds
+          .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
+          .slice(0, 20)
+          .map((s: string) => s.trim().slice(0, 80))
+      : [];
     const stageIndex =
       typeof body?.stageIndex === "number" && Number.isFinite(body.stageIndex)
         ? Math.max(0, Math.floor(body.stageIndex))
@@ -2461,8 +2481,8 @@ export async function POST(request: Request) {
           .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
           .slice(0, 30)
       : [];
-    if (!caseId || (!userText.trim() && !latestUserText.trim() && !assistantText.trim())) {
-      return NextResponse.json({ error: "caseId and userText or assistantText are required" }, { status: 400 });
+    if (!caseId || (!userText.trim() && !latestUserText.trim() && !assistantText.trim() && requestedReportIds.length === 0)) {
+      return NextResponse.json({ error: "caseId and userText, assistantText, or requestedReportIds are required" }, { status: 400 });
     }
 
     const { supabase } = auth;
@@ -2564,26 +2584,6 @@ export async function POST(request: Request) {
     let physText = isPlaceholderPhys ? "" : rawPhysText;
     let diagText = isPlaceholderDiag ? "" : rawDiagText;
 
-    // Structured per-test chunks (`cases.settings.structured_findings`): release
-    // ONLY the test(s) the student asked for. A case that stores chunks keeps no
-    // other diagnostic values in play here, so an unrelated request can never
-    // dump every test. Legacy cases (no chunks, or one unnamed catch-all block)
-    // keep the existing free-text parser untouched.
-    const structuredFindings = readStructuredFindings((caseRow as Record<string, unknown>).settings);
-    const hasStructuredFindings =
-      diagAllowed && structuredFindings.length > 0 && !isGenericSingleFindingBlock(structuredFindings);
-    let structuredMatchedBlocks: StructuredFindingBlock[] = [];
-    if (hasStructuredFindings) {
-      const structuredQuery = [userText, latestUserText, assistantText]
-        .filter((part) => typeof part === "string" && part.trim().length > 0)
-        .join("\n");
-      structuredMatchedBlocks = matchStructuredFindings(structuredFindings, structuredQuery);
-      diagText = serializeStructuredFindingsToText(structuredMatchedBlocks);
-    }
-
-    const caseSpeciesKey = resolveCaseSpeciesKey(caseRow as Record<string, unknown>);
-    const nurseProfile = await loadNurseReferenceProfile(adminReadDb, caseId, caseSpeciesKey);
-
     const clinicalDetailsText = stripNonClinicalMetadataSections(detailsText);
     const activeQuery = (userText || latestUserText).trim();
     const semanticQuery = (latestUserText || userText).trim();
@@ -2595,9 +2595,62 @@ export async function POST(request: Request) {
     const semanticPhysKeys = parseRequestedKeys(positiveSemanticQuery).canonical;
     const isPureAvailability =
       Boolean(semanticQuery) &&
+      requestedReportIds.length === 0 &&
       isAvailabilityInquiry(semanticQuery) &&
       semanticDiagKeys.size === 0 &&
       semanticPhysKeys.length === 0;
+
+    const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
+    const latestTurnText = (latestUserText || activeQuery).trim();
+    const positiveLatestTurn = stripNegatedClauses(latestTurnText);
+    const isLatestTurnBloodwork = positiveLatestTurn ? isGeneralBloodworkRequest(positiveLatestTurn) : false;
+    const isUnresolvedExplicitFirstRequest = Boolean(
+      !isRetryFollowUp &&
+        !isPureAvailability &&
+        semanticDiagKeys.size === 0 &&
+        semanticPhysKeys.length === 0 &&
+        !isLatestTurnBloodwork &&
+        hasExplicitFindingsRequestIntent(latestTurnText),
+    );
+    const isClinicalStaffReq =
+      personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician" || !personaRoleKey;
+    const declarativeRelay =
+      !isTutorHandover &&
+      isClinicalStaffReq &&
+      (isRetryFollowUp || isUnresolvedExplicitFirstRequest) &&
+      Boolean(activeQuery) &&
+      assistantText.trim().length > 0
+        ? extractDeclarativeNurseRelayText({
+            assistantText,
+            refusalOrGreetingRe: ASSISTANT_REFUSAL_OR_GREETING_RE,
+            requireReleaseSignal: !isRetryFollowUp,
+          })
+        : "";
+
+    // Structured per-test chunks (`cases.settings.structured_findings`): authoritative
+    // diagnostic source when present — release ONLY the explicitly requested test(s).
+    // Never fall back to scraping `cases.details`, `stage_prompt`, or raw Nurse questions
+    // for diagnostic tests when structured blocks exist.
+    const structuredFindings = readStructuredFindings((caseRow as Record<string, unknown>).settings);
+    const hasStructuredFindings =
+      diagAllowed && structuredFindings.length > 0 && !isGenericSingleFindingBlock(structuredFindings);
+    let structuredMatchedBlocks: StructuredFindingBlock[] = [];
+    if (hasStructuredFindings) {
+      if (requestedReportIds.length > 0) {
+        structuredMatchedBlocks = matchStructuredFindingsByIds(structuredFindings, requestedReportIds);
+      } else if (!isPureAvailability) {
+        if (positiveQuery) {
+          structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveQuery);
+        }
+        if (structuredMatchedBlocks.length === 0 && declarativeRelay) {
+          structuredMatchedBlocks = matchStructuredFindings(structuredFindings, declarativeRelay);
+        }
+      }
+      diagText = serializeStructuredFindingsToText(structuredMatchedBlocks);
+    }
+
+    const caseSpeciesKey = resolveCaseSpeciesKey(caseRow as Record<string, unknown>);
+    const nurseProfile = await loadNurseReferenceProfile(adminReadDb, caseId, caseSpeciesKey);
 
     const isPureReferenceRangeValue = (val: string): boolean => {
       const cleaned = cleanValue(val);
@@ -2621,7 +2674,7 @@ export async function POST(request: Request) {
           detailsPhysEntries = extractFindingsEntries(extracted.physical);
         }
       }
-      if (extracted.diagnostic) {
+      if (!hasStructuredFindings && extracted.diagnostic) {
         if (!diagText.trim()) {
           diagText = extracted.diagnostic;
         } else {
@@ -2693,7 +2746,7 @@ export async function POST(request: Request) {
         diagEntries.push(entry);
       }
     }
-    if (diagAllowed && detailsDiagEntries.length > 0) {
+    if (diagAllowed && !hasStructuredFindings && detailsDiagEntries.length > 0) {
       const existingDiagNorms = new Set(
         diagEntries.map((e) => diagEntryIdentityKey(e.label, e.category)).filter(Boolean),
       );
@@ -2707,8 +2760,8 @@ export async function POST(request: Request) {
     }
     // Also merge specialised diagnostic entries (e.g. FWEC, Baermann, Tracheal wash, BAL)
     // authored inside stage_prompt / persona_instructions / case_personas.behavior_prompt
-    // (case-specific nurse instructions override earlier lower-priority entries).
-    if (diagAllowed) {
+    // ONLY on legacy cases without authoritative structured_findings cards.
+    if (diagAllowed && !hasStructuredFindings) {
       const instrDiagTexts = [
         personaInstrForCase.veterinarian ?? "",
         stagePromptText,
@@ -2735,18 +2788,6 @@ export async function POST(request: Request) {
 
     const userDiagKeys = positiveQuery ? findMatchingSynonymKeys(positiveQuery, DIAG_SYNONYMS) : new Set<string>();
     const isBloodwork = positiveQuery ? isGeneralBloodworkRequest(positiveQuery) : false;
-    const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
-    const latestTurnText = (latestUserText || activeQuery).trim();
-    const positiveLatestTurn = stripNegatedClauses(latestTurnText);
-    const isLatestTurnBloodwork = positiveLatestTurn ? isGeneralBloodworkRequest(positiveLatestTurn) : false;
-    const isUnresolvedExplicitFirstRequest = Boolean(
-      !isRetryFollowUp &&
-        !isPureAvailability &&
-        semanticDiagKeys.size === 0 &&
-        semanticPhysKeys.length === 0 &&
-        !isLatestTurnBloodwork &&
-        hasExplicitFindingsRequestIntent(latestTurnText),
-    );
 
     // Recover authored DB records from the Nurse's declarative reply ONLY when:
     //  (a) the student explicitly asked to retry / check again / update the panel, OR
@@ -2758,30 +2799,15 @@ export async function POST(request: Request) {
     // sentence-by-sentence, and unauthored values are NEVER simulated from assistant text.
     const assistantRelayDiagKeys = new Set<string>();
     const assistantRelayPhysKeys = new Set<string>();
-    const isClinicalStaffReq =
-      personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician" || !personaRoleKey;
-    if (
-      !isTutorHandover &&
-      isClinicalStaffReq &&
-      (isRetryFollowUp || isUnresolvedExplicitFirstRequest) &&
-      Boolean(activeQuery) &&
-      assistantText.trim().length > 0
-    ) {
-      const declarativeRelay = extractDeclarativeNurseRelayText({
-        assistantText,
-        refusalOrGreetingRe: ASSISTANT_REFUSAL_OR_GREETING_RE,
-        requireReleaseSignal: !isRetryFollowUp,
-      });
-      if (declarativeRelay) {
-        if (diagAllowed) {
-          for (const k of findMatchingSynonymKeys(declarativeRelay, DIAG_SYNONYMS)) {
-            assistantRelayDiagKeys.add(k);
-          }
+    if (declarativeRelay) {
+      if (diagAllowed) {
+        for (const k of findMatchingSynonymKeys(declarativeRelay, DIAG_SYNONYMS)) {
+          assistantRelayDiagKeys.add(k);
         }
-        if (physAllowed && isRetryFollowUp) {
-          for (const k of parseRequestedKeys(declarativeRelay).canonical) {
-            if (allowedPhysKeys.has(k)) assistantRelayPhysKeys.add(k);
-          }
+      }
+      if (physAllowed && isRetryFollowUp) {
+        for (const k of parseRequestedKeys(declarativeRelay).canonical) {
+          if (allowedPhysKeys.has(k)) assistantRelayPhysKeys.add(k);
         }
       }
     }
@@ -2877,17 +2903,30 @@ export async function POST(request: Request) {
         }
       }
 
-      if (diagAllowed && diagEntries.length > 0 && (positiveQuery || effectiveAuthoredDiagKeys.size > 0)) {
+      if (
+        diagAllowed &&
+        diagEntries.length > 0 &&
+        (positiveQuery || effectiveAuthoredDiagKeys.size > 0 || (hasStructuredFindings && structuredMatchedBlocks.length > 0))
+      ) {
         const isAll = isAllLabsRequest(positiveQuery);
         const isAvail = isAvailabilityInquiry(activeQuery);
-        const shouldEvaluateUserRequest = isTutorHandover
-          ? isBloodwork || userDiagKeys.size > 0
-          : isAll || isBloodwork || effectiveAuthoredDiagKeys.size > 0 || (!isAvail && positiveQuery.length > 0);
+        const shouldEvaluateUserRequest =
+          hasStructuredFindings && structuredMatchedBlocks.length > 0
+            ? true
+            : isTutorHandover
+              ? isBloodwork || userDiagKeys.size > 0
+              : isAll || isBloodwork || effectiveAuthoredDiagKeys.size > 0 || (!isAvail && positiveQuery.length > 0);
 
         if (shouldEvaluateUserRequest) {
           for (const entry of diagEntries) {
             if (isGarbageEntry(entry.label, entry.value)) continue;
-            const hit = matchDiagnosticFinding(entry, effectiveAuthoredDiagKeys, positiveQuery, isAll, isBloodwork);
+            // When `hasStructuredFindings` is active, `diagEntries` is already strictly
+            // scoped to ONLY the explicitly matched structured block(s), so release all
+            // clean rows inside those matched blocks without dropping bespoke headings.
+            const hit =
+              hasStructuredFindings && structuredMatchedBlocks.length > 0
+                ? true
+                : matchDiagnosticFinding(entry, effectiveAuthoredDiagKeys, positiveQuery, isAll, isBloodwork);
             if (!hit) continue;
             const entryIdentity = diagEntryIdentityKey(entry.label, entry.category);
             if (!entryIdentity) continue;
@@ -2916,8 +2955,9 @@ export async function POST(request: Request) {
 
     // Deterministic prose fallback for explicitly requested specialised tests (e.g. FWEC,
     // Baermann) authored as narrative sentences or irregular headings inside case/nurse
-    // instructions, details, or diagnostic_findings so the Result Panel displays them in ~1 ms.
-    if (diagAllowed && effectiveAuthoredDiagKeys.size > 0) {
+    // instructions, details, or diagnostic_findings — legacy cases only (never when
+    // authoritative structured_findings cards exist).
+    if (diagAllowed && !hasStructuredFindings && effectiveAuthoredDiagKeys.size > 0) {
       const proseCorpus = [
         personaInstrForCase["veterinary-nurse"] ?? "",
         personaInstrForCase["lab-technician"] ?? "",
@@ -2960,10 +3000,16 @@ export async function POST(request: Request) {
     // (e.g. Stage 1 "History and examination" configured with allow_diagnostics: false) so the
     // UI displays a clear stage notice instead of a silently empty Result Panel.
     const blockedByStage: string[] = [];
-    if (!isTutorHandover && !diagAllowed && (userDiagKeys.size > 0 || isBloodwork)) {
+    if (!isTutorHandover && !diagAllowed && (userDiagKeys.size > 0 || isBloodwork || requestedReportIds.length > 0)) {
       if (isBloodwork) blockedByStage.push("Bloodwork (haematology / biochemistry)");
       for (const dk of userDiagKeys) {
         blockedByStage.push(DIAG_DISPLAY_LABELS[dk] ?? capitalizeLabel(dk.replace(/_/g, " ")));
+      }
+      if (userDiagKeys.size === 0 && !isBloodwork && requestedReportIds.length > 0) {
+        for (const rid of requestedReportIds) {
+          const matchedMeta = structuredFindings.find((b) => b.id === rid);
+          blockedByStage.push(matchedMeta?.title || capitalizeLabel(rid.replace(/_/g, " ")));
+        }
       }
     }
 
@@ -3012,20 +3058,23 @@ export async function POST(request: Request) {
           .filter(Boolean)
           .join(" ")
       : positiveSemanticQuery;
-    // Skip semantic LLM on automatic Vet->Nurse handover so conceptual tutor chat
-    // resolves in ~1 ms deterministically without latency or accidental prose hits.
+    // Skip semantic LLM on automatic Vet->Nurse handover and for diagnostic tests
+    // when authoritative `structured_findings` cards are configured (preventing any
+    // LLM scraping of `cases.details` or `stage_prompt` instruction prose).
+    const semanticDiagAllowed = diagAllowed && !hasStructuredFindings;
     const needsSemantic =
       !isTutorHandover &&
+      !(isToolCall && requestedReportIds.length > 0 && requestedCanonical.size === 0) &&
       Boolean(effectiveSemanticQuery) &&
       !isPureAvailability &&
       shouldRunSemanticFindingsFallback({
         queryText: effectiveSemanticQuery,
         detItemCount: detItems.length,
         requestedPhysCount: effectiveAuthoredPhysKeys.size,
-        requestedDiagCount: effectiveAuthoredDiagKeys.size,
-        isBloodwork,
-        unmatchedLabels: [...detNotRecorded, ...unmatchedDiagForCheck],
-        detailsText: fullStemCorpus,
+        requestedDiagCount: semanticDiagAllowed ? effectiveAuthoredDiagKeys.size : 0,
+        isBloodwork: semanticDiagAllowed ? isBloodwork : false,
+        unmatchedLabels: semanticDiagAllowed ? [...detNotRecorded, ...unmatchedDiagForCheck] : detNotRecorded,
+        detailsText: semanticDiagAllowed ? fullStemCorpus : [clinicalDetailsText, isPlaceholderPhys ? "" : rawPhysText].filter(Boolean).join("\n"),
       });
 
     let usedMatcher: "semantic" | "deterministic" = "deterministic";
@@ -3034,9 +3083,9 @@ export async function POST(request: Request) {
     const notRecorded: string[] = [];
 
     if (needsSemantic) {
-      const semanticDiagText = [isPlaceholderDiag ? "" : rawDiagText, extraInstrCorpus]
-        .filter(Boolean)
-        .join("\n\n");
+      const semanticDiagText = semanticDiagAllowed
+        ? [isPlaceholderDiag ? "" : rawDiagText, extraInstrCorpus].filter(Boolean).join("\n\n")
+        : "";
       const semantic = await matchFindingsSemantically({
         studentRequestText:
           isRetryFollowUp || assistantRelayDiagKeys.size > 0
@@ -3055,7 +3104,7 @@ export async function POST(request: Request) {
         descriptionText: descText,
         conditionText: condText,
         physAllowed,
-        diagAllowed,
+        diagAllowed: semanticDiagAllowed,
         sanitizeValue: (val, source) =>
           source === "diagnostic" ? cleanValue(sanitizeDiagnosticText(val)) : cleanValue(val),
       });
@@ -3130,22 +3179,46 @@ export async function POST(request: Request) {
       }
     }
 
-    // 2b) Apply explicit educator lab overrides & relative directives (no-colon /
+    if (diagAllowed && hasStructuredFindings && requestedReportIds.length > 0) {
+      const matchedIdSet = new Set(structuredMatchedBlocks.map((b) => b.id));
+      for (const rid of requestedReportIds) {
+        if (!matchedIdSet.has(rid)) {
+          const prettyId = capitalizeLabel(rid.replace(/_/g, " "));
+          if (!notRecorded.some((n) => n.toLowerCase() === prettyId.toLowerCase())) {
+            notRecorded.push(prettyId);
+          }
+        }
+      }
+    }
     //     semicolon prose such as "neutrophils 9.63 × 10⁹/L; monocytes just above it;
-    //     lymphocytes within the selected interval") authored across details,
-    //     diagnostic_findings, stage_prompt, and persona_instructions (with
-    //     case-specific nurse instructions holding the highest precedence).
-    if (diagAllowed && positiveQuery) {
+    //     lymphocytes within the selected interval"). On structured cases, restrict
+    //     sources to the matched structured block(s) and nurse instructions so
+    //     unrequested tests from `details` can never leak in.
+    const structuredMatchedBlood =
+      hasStructuredFindings &&
+      structuredMatchedBlocks.some((b) =>
+        /\b(?:ha?ematolog|cbc|biochem|chemistry|electroly|coag|blood\s+gas|urinalysis)\b/i.test(
+          `${b.id} ${b.title}`,
+        ),
+      );
+    if (diagAllowed && (positiveQuery || structuredMatchedBlood)) {
       const personaInstr = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
-      const overrideSources: Array<{ text: string; highPriority: boolean }> = [
-        { text: clinicalDetailsText, highPriority: false },
-        { text: isPlaceholderDiag ? "" : rawDiagText, highPriority: false },
-        { text: personaInstr.veterinarian ?? "", highPriority: true },
-        { text: stagePromptText, highPriority: true },
-        { text: nurseProfile?.behaviorPrompt ?? "", highPriority: true },
-        { text: personaInstr["lab-technician"] ?? "", highPriority: true },
-        { text: personaInstr["veterinary-nurse"] ?? "", highPriority: true },
-      ];
+      const overrideSources: Array<{ text: string; highPriority: boolean }> = hasStructuredFindings
+        ? [
+            { text: diagText, highPriority: false },
+            { text: nurseProfile?.behaviorPrompt ?? "", highPriority: true },
+            { text: personaInstr["lab-technician"] ?? "", highPriority: true },
+            { text: personaInstr["veterinary-nurse"] ?? "", highPriority: true },
+          ]
+        : [
+            { text: clinicalDetailsText, highPriority: false },
+            { text: isPlaceholderDiag ? "" : rawDiagText, highPriority: false },
+            { text: personaInstr.veterinarian ?? "", highPriority: true },
+            { text: stagePromptText, highPriority: true },
+            { text: nurseProfile?.behaviorPrompt ?? "", highPriority: true },
+            { text: personaInstr["lab-technician"] ?? "", highPriority: true },
+            { text: personaInstr["veterinary-nurse"] ?? "", highPriority: true },
+          ];
       const mergedOverrides = new Map<string, AuthorLabOverride & { highPriority: boolean }>();
       for (const src of overrideSources) {
         if (!src.text || !src.text.trim()) continue;

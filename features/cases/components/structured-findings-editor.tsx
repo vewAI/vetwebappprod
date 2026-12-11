@@ -23,6 +23,12 @@ type StructuredFindingsEditorProps = {
   help?: string;
   helpId?: string;
   badge?: React.ReactNode;
+  /** Optional action to extract clean per-test cards directly from the case record. */
+  onAutoImport?: () => void;
+  autoImportLoading?: boolean;
+  autoImportDisabled?: boolean;
+  autoImportMessage?: string | null;
+  autoImportError?: string | null;
 };
 
 /**
@@ -39,6 +45,11 @@ export function StructuredFindingsEditor({
   help,
   helpId,
   badge,
+  onAutoImport,
+  autoImportLoading = false,
+  autoImportDisabled = false,
+  autoImportMessage = null,
+  autoImportError = null,
 }: StructuredFindingsEditorProps) {
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitText, setSplitText] = useState("");
@@ -78,6 +89,17 @@ export function StructuredFindingsEditor({
         </label>
         {!readOnly && (
           <div className="flex flex-wrap gap-2">
+            {onAutoImport && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={onAutoImport}
+                disabled={autoImportDisabled || autoImportLoading}
+              >
+                {autoImportLoading ? "Importing..." : "Import from Case Record"}
+              </Button>
+            )}
             <Button type="button" size="sm" variant="outline" onClick={() => setSplitOpen((prev) => !prev)}>
               {splitOpen ? "Close splitter" : "Split from pasted text"}
             </Button>
@@ -87,6 +109,8 @@ export function StructuredFindingsEditor({
           </div>
         )}
       </div>
+      {autoImportError ? <p className="text-sm text-red-600">{autoImportError}</p> : null}
+      {autoImportMessage ? <p className="text-sm text-emerald-700 dark:text-emerald-400">{autoImportMessage}</p> : null}
 
       {!readOnly && splitOpen && (
         <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">

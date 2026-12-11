@@ -780,6 +780,90 @@ export default function CaseViewerClient() {
     clearAutomationMessageLater(field);
   };
 
+  const handleImportStructuredFindingsFromCase = async () => {
+    if (!formState) return;
+    const field: CaseFieldKey = "diagnostic_findings";
+
+    if (!authHeaders) {
+      updateAutomationStatus(field, () => ({
+        loading: false,
+        message: null,
+        error: "Sign in required to import results from the case record.",
+      }));
+      clearAutomationMessageLater(field);
+      return;
+    }
+
+    const caseId = formatValue(formState["id"]).trim();
+    if (!caseId) {
+      updateAutomationStatus(field, () => ({
+        loading: false,
+        message: null,
+        error: "Case id missing. Save the case before importing test cards.",
+      }));
+      clearAutomationMessageLater(field);
+      return;
+    }
+
+    updateAutomationStatus(field, () => ({
+      loading: true,
+      message: null,
+      error: null,
+    }));
+
+    try {
+      const currentDetails = formatValue(formState["details"]).trim();
+      const response = await axios.post(
+        "/api/cases/auto-field",
+        {
+          caseId,
+          field,
+          ...(currentDetails ? { sourceText: currentDetails } : {}),
+          selectedRoles: selectedPersonaRoles,
+        },
+        { headers: authHeaders },
+      );
+      const data = response.data as { content?: string; sourceOrigin?: string };
+      const content = typeof data.content === "string" ? data.content : "";
+      const parsedBlocks = parseDiagnosticFindingsText(content);
+
+      if (parsedBlocks.length === 0) {
+        updateAutomationStatus(field, () => ({
+          loading: false,
+          message: null,
+          error: "No diagnostic test results were detected in the case record.",
+        }));
+        clearAutomationMessageLater(field);
+        return;
+      }
+
+      updateStructuredFindings(parsedBlocks);
+      updateAutomationStatus(field, () => ({
+        loading: false,
+        message: `Imported ${parsedBlocks.length} test card${parsedBlocks.length === 1 ? "" : "s"}${
+          data.sourceOrigin ? ` from ${data.sourceOrigin}` : ""
+        } — review cards and click Save to keep`,
+        error: null,
+      }));
+      clearAutomationMessageLater(field);
+    } catch (err: unknown) {
+      let message: string;
+      if (isAxiosError(err)) {
+        const data = err.response?.data as { error?: string } | undefined;
+        message = data?.error ?? err.message;
+      } else if (err instanceof Error) {
+        message = err.message;
+      } else {
+        message = String(err ?? "Unknown error");
+      }
+      updateAutomationStatus(field, () => ({
+        loading: false,
+        message: null,
+        error: message,
+      }));
+    }
+  };
+
   const handleAutoGenerateField = async (field: CaseFieldKey) => {
     if (!formState) {
       return;
@@ -1467,6 +1551,11 @@ export default function CaseViewerClient() {
                     help={meta.help}
                     helpId={helpId}
                     badge={badgeNode}
+                    onAutoImport={() => void handleImportStructuredFindingsFromCase()}
+                    autoImportLoading={Boolean(automation?.loading)}
+                    autoImportDisabled={!canAutoGenerate}
+                    autoImportMessage={automation?.message ?? null}
+                    autoImportError={automation?.error ?? null}
                   />
                 </div>
               );
