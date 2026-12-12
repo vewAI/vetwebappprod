@@ -355,9 +355,94 @@ export function structuredFindingText(
   return typeof block.content === "string" ? block.content.trim() : "";
 }
 
-function looksLikeHeading(line: string): { title: string; inline: string } | null {
+/** Sub-sections of a fluid / cytology / biopsy report, never a new test. */
+const NESTED_SECTION_TITLES_RE =
+  /^(?:gross\s+appearance|total\s+protein|protein|cell\s+count|nucleated\s+cell\s+count|cytology|microscopic\s+description|histology\s+report|histological\s+diagnosis|comment|comments|interpretation|additional\s+findings)$/i;
+
+/** Block titles that hold such sub-sections ("PERITONEAL FLUID ANALYSIS"). */
+const FLUID_REPORT_BLOCK_RE = /\b(?:fluid|analysis|cytology|biopsy|histolog\w*|aspirat\w*|wash|lavage)\b/i;
+
+/** Lab compartment named by an unambiguous test title. */
+function compartmentForTitle(title: string): string | undefined {
+  if (/\b(?:cbc|ha?ematolog\w*|biochem\w*|blood\s*gas|coagulation)\b/i.test(title)) return "blood";
+  if (/\bperitoneal\s+fluid\b/i.test(title)) return "peritoneal_fluid";
+  if (/\b(?:tracheal\s+wash|tracheal\s+aspirate)\b/i.test(title)) return "tracheal_wash";
+  if (/\b(?:bronchoalveolar|balf|bal)\b/i.test(title)) return "bal";
+  if (/\b(?:csf|cerebrospinal)\b/i.test(title)) return "csf";
+  if (/\burinalys\w*|\burine\b/i.test(title)) return "urinalysis";
+  return undefined;
+}
+
+function leadingNumber(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const match = raw.trim().match(/^[<>≤≥]?\s*(-?\d+(?:\.\d+)?)/);
+  return match ? Number(match[1]) : null;
+}
+
+/** Compares a value with its authored range; returns nothing when it cannot. */
+function statusAgainstRange(value: string, range: string): StructuredFindingStatus | undefined {
+  const v = leadingNumber(value);
+  if (v === null) return undefined;
+  const nums = (range.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+  if (nums.length === 0) return undefined;
+  if (nums.length === 1) {
+    if (/^\s*[<≤]/.test(range)) return v <= nums[0] ? "normal" : "abnormal";
+    if (/^\s*[>≥]/.test(range)) return v >= nums[0] ? "normal" : "abnormal";
+    return undefined;
+  }
+  const low = Math.min(nums[0], nums[1]);
+  const high = Math.max(nums[0], nums[1]);
+  return v >= low && v <= high ? "normal" : "abnormal";
+}
+
+/**
+ * Turns a tab-separated table pasted from a spreadsheet ("Parameter\tResult\t
+ * Reference range") into structured rows. Returns [] for any other content.
+ */
+export function rowsFromTabTable(content: string): StructuredFindingRow[] {
+  const lines = content.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length < 2) return [];
+  const header = lines[0].split("\t").map((cell) => cell.trim());
+  const isTimeColumn = /^(?:time|duration)\b/i.test(header[0]);
+  if (header.length < 2) return [];
+  if (!isTimeColumn && !/^(?:parameter|analyte|test|item|measurement)s?$/i.test(header[0])) return [];
+  const headerUnit = header[1]?.match(/\(([^)]+)\)/)?.[1]?.trim() ?? "";
+  const rows: StructuredFindingRow[] = [];
+
+  for (const line of lines.slice(1)) {
+    const cells = line.split("\t").map((cell) => cell.trim());
+    if (cells.length < 2 || !cells[0] || !cells[1]) continue;
+    if (/^(?:parameter|analyte|test|item|measurement)s?$/i.test(cells[0])) continue;
+
+    if (isTimeColumn && /^\d+(?:\.\d+)?$/.test(cells[0])) {
+      rows.push({
+        label: `${cells[0]} min`,
+        value: headerUnit ? `${cells[1]} ${headerUnit}` : cells[1],
+      });
+      continue;
+    }
+
+    const referenceRange = cells[2] && !/^[-–—]+$/.test(cells[2]) ? cells[2] : undefined;
+    const status = referenceRange ? statusAgainstRange(cells[1], referenceRange) : undefined;
+    rows.push({
+      label: cells[0],
+      value: cells[1],
+      ...(referenceRange ? { referenceRange } : {}),
+      ...(status ? { status } : {}),
+    });
+  }
+
+  return rows;
+}
+
+function looksLikeHeading(
+  line: string,
+  insideNestedReport = false,
+): { title: string; inline: string } | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
+  // "Total protein", "Cell count" and "Cytology" belong to the fluid report above them.
+  if (insideNestedReport && NESTED_SECTION_TITLES_RE.test(trimmed.replace(/:$/, ""))) return null;
   // A value row of a pasted table ("Parameter\tResult\tReference range",
   // "PCV\t38%\t32–52%") is data, never a heading.
   if (isTableRow(trimmed)) return null;
@@ -460,7 +545,10 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
       }
       continue;
     }
-    const heading = looksLikeHeading(line);
+    const heading = looksLikeHeading(
+      line,
+      Boolean(current && FLUID_REPORT_BLOCK_RE.test(current.title)),
+    );
     if (heading) {
       // If we just opened a heading with no body lines yet and the immediate next
       // line is an inline "Label: value" entry (e.g. "Faecal Worm Egg Count (FWEC)\nFWEC: 0 epg"
@@ -493,7 +581,23 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
         suffix += 1;
       }
       seen.add(id);
-      return { id, title, content };
+      const rows = rowsFromTabTable(content);
+      const statuses = rows.map((row) => row.status).filter(Boolean);
+      const status: StructuredFindingStatus | undefined =
+        rows.length > 0 && statuses.length === rows.length
+          ? statuses.includes("abnormal")
+            ? "abnormal"
+            : "normal"
+          : undefined;
+      const compartment = compartmentForTitle(title);
+      return {
+        id,
+        title,
+        content,
+        ...(rows.length > 0 ? { rows } : {}),
+        ...(compartment ? { compartment } : {}),
+        ...(status ? { status } : {}),
+      };
     })
     .filter((block) => {
       if (block.content.trim().length === 0) return false;

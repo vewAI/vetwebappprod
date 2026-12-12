@@ -184,6 +184,66 @@ describe("structured diagnostic findings", () => {
     expect(analyte.map((block) => block.id)).toEqual(["biochemistry"]);
   });
 
+  it("keeps fluid report sub-sections in one block and turns a tab table into rows", () => {
+    const blocks = parseDiagnosticFindingsText(
+      [
+        "CBC",
+        "Parameter\tResult\tReference range",
+        "PCV\t38%\t32–52%",
+        "WBC\t13.3 × 10⁹/L\t5.5–12.5 × 10⁹/L",
+        "",
+        "PERITONEAL FLUID ANALYSIS",
+        "Gross appearance",
+        "\t•\tColour: pale yellow",
+        "Total protein",
+        "\t•\tTotal protein: 5.7 g/L",
+        "Cell count",
+        "\t•\tTNCC: 0.48 × 10⁹/L",
+        "Cytology",
+        "\t•\tNeutrophils: 44%",
+      ].join("\n"),
+    );
+
+    // Total protein / Cell count / Cytology stay inside the fluid report.
+    expect(blocks.map((block) => block.title)).toEqual(["CBC", "PERITONEAL FLUID ANALYSIS"]);
+
+    const cbc = blocks[0];
+    expect(cbc.compartment).toBe("blood");
+    expect(cbc.status).toBe("abnormal");
+    expect(cbc.rows).toEqual([
+      { label: "PCV", value: "38%", referenceRange: "32–52%", status: "normal" },
+      {
+        label: "WBC",
+        value: "13.3 × 10⁹/L",
+        referenceRange: "5.5–12.5 × 10⁹/L",
+        status: "abnormal",
+      },
+    ]);
+    // The authored text stays readable for legacy readers.
+    expect(cbc.content).toContain("PCV\t38%\t32–52%");
+
+    const fluid = blocks[1];
+    expect(fluid.compartment).toBe("peritoneal_fluid");
+    expect(fluid.rows).toBeUndefined();
+    expect(fluid.content).toContain("Total protein: 5.7 g/L");
+    expect(fluid.content).toContain("Neutrophils: 44%");
+  });
+
+  it("labels time-course table rows with their unit", () => {
+    const [block] = parseDiagnosticFindingsText(
+      ["ORAL GLUCOSE ABSORPTION TEST", "Time (minutes)\tGlucose (mmol/L)", "0\t6.6", "30\t7.1"].join(
+        "\n",
+      ),
+    );
+
+    expect(block.rows).toEqual([
+      { label: "0 min", value: "6.6 mmol/L" },
+      { label: "30 min", value: "7.1 mmol/L" },
+    ]);
+    // No reference range, so no status is guessed.
+    expect(block.status).toBeUndefined();
+  });
+
   it("keeps rows, compartment and status, and reads rows before content", () => {
     const stored = withStructuredFindings(
       {},
