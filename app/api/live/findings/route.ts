@@ -328,6 +328,7 @@ import {
   readStructuredFindings,
   serializeStructuredFindingsToText,
   structuredFindingEntries,
+  structuredFindingText,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
 import {
@@ -3168,8 +3169,9 @@ export async function POST(request: Request) {
         if (/\b(?:urinalys\w*|urine)\b/i.test(tag)) {
           matchedStructuredPanelKeys.add("urinalysis");
         }
-        if (isBloodBlock && b.content.trim()) {
-          matchedBloodBlockTexts.push(`${b.title}\n${b.content}`);
+        const blockText = structuredFindingText(b);
+        if (isBloodBlock && blockText) {
+          matchedBloodBlockTexts.push(`${b.title}\n${blockText}`);
         }
       }
     }

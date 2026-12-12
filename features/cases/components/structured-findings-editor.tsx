@@ -6,10 +6,12 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   createEmptyFindingBlock,
+  formatFindingRow,
   matchStructuredFindings,
   normalizeStructuredFindings,
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
+  structuredFindingText,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
 
@@ -178,11 +180,36 @@ export function StructuredFindingsEditor({
               readOnly={readOnly}
               rows={5}
               placeholder="WBC 9.8 x10^9/L (5.5-12.5)&#10;Creatinine 210 umol/L (60-180)"
-              onChange={(e) => update(index, { content: e.target.value })}
+              onChange={(e) =>
+                // Edited text replaces the stored rows so the two never disagree.
+                update(index, { content: e.target.value, rows: undefined })
+              }
               className="w-full"
             />
           </div>
-          {block.content.trim() ? (
+          {block.rows && block.rows.length > 0 ? (
+            <div className="rounded-md border border-border bg-muted/30 p-2">
+              <p className="mb-1 text-[11px] font-medium text-muted-foreground">
+                Structured rows ({block.rows.length})
+                {block.compartment ? ` — compartment: ${block.compartment}` : ""}
+                {block.status ? ` — status: ${block.status}` : ""}
+              </p>
+              <ul className="space-y-0.5 text-xs">
+                {block.rows.map((row, rowIndex) => (
+                  <li key={`${block.id}-row-${rowIndex}`} className="flex flex-wrap gap-2">
+                    <span>{formatFindingRow(row)}</span>
+                    {row.status ? (
+                      <span className="text-muted-foreground">[{row.status}]</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                The live panel reads these rows first. Editing the text clears them.
+              </p>
+            </div>
+          ) : null}
+          {structuredFindingText(block) ? (
             <p className="text-[11px] text-muted-foreground">
               Stored as <code>{block.id || "(id set on save)"}</code> — only this card is released when the student asks
               for “{block.title || "this test"}”.

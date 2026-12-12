@@ -7,6 +7,8 @@ import {
   readStructuredFindings,
   serializeStructuredFindingsToText,
   slugifyFindingId,
+  structuredFindingEntries,
+  structuredFindingText,
   withStructuredFindings,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
@@ -180,6 +182,58 @@ describe("structured diagnostic findings", () => {
     // Analyte-only request finds the block that owns it.
     const analyte = matchStructuredFindings(blocks, "was creatinine high?");
     expect(analyte.map((block) => block.id)).toEqual(["biochemistry"]);
+  });
+
+  it("keeps rows, compartment and status, and reads rows before content", () => {
+    const stored = withStructuredFindings(
+      {},
+      [
+        {
+          id: "biochemistry",
+          title: "Biochemistry",
+          content: "stale text",
+          compartment: "Blood",
+          status: "abnormal",
+          rows: [
+            { label: "Creatinine", value: "210 umol/L", referenceRange: "60-180", status: "abnormal" },
+            { label: "Urea", value: "8.4 mmol/L", referenceRange: "2.5-6.5", abnormalFlag: true },
+          ],
+        },
+      ],
+    );
+    const [block] = readStructuredFindings(stored);
+
+    expect(block.compartment).toBe("blood");
+    expect(block.status).toBe("abnormal");
+    expect(block.rows).toHaveLength(2);
+    // Rows win over the stale text.
+    expect(structuredFindingText(block)).toBe("Creatinine: 210 umol/L (60-180)\nUrea: 8.4 mmol/L (2.5-6.5)");
+    expect(serializeStructuredFindingsToText([block])).toContain("Biochemistry\nCreatinine: 210 umol/L (60-180)");
+    expect(serializeStructuredFindingsToText([block])).not.toContain("stale text");
+
+    const entries = structuredFindingEntries([block]);
+    expect(entries.map((entry) => entry.label)).toEqual(["Creatinine", "Urea"]);
+    expect(entries[0].referenceRange).toBe("60-180");
+  });
+
+  it("builds readable content for a rows-only block and falls back to content without rows", () => {
+    const [rowsOnly] = normalizeStructuredFindings([
+      { title: "Haematology", rows: [{ label: "PCV", value: "38%", referenceRange: "32–52%" }] },
+    ]);
+    expect(rowsOnly.content).toBe("PCV: 38% (32–52%)");
+    expect(rowsOnly.id).toBe("haematology");
+
+    const [textOnly] = normalizeStructuredFindings([{ title: "Urinalysis", content: "SG 1.030" }]);
+    expect(textOnly.rows).toBeUndefined();
+    expect(structuredFindingText(textOnly)).toBe("SG 1.030");
+    expect(structuredFindingEntries([textOnly]).map((entry) => entry.label)).toEqual(["SG"]);
+
+    // A block with neither rows nor text is not stored, and malformed rows are cleaned.
+    expect(withStructuredFindings({}, [{ id: "empty", title: "Empty", content: "" }])).toEqual({});
+    const [mixed] = normalizeStructuredFindings([
+      { title: "Biochemistry", rows: [null, { label: "", value: "" }, { label: "Glucose", value: "5.1", status: "high" }] },
+    ]);
+    expect(mixed.rows).toEqual([{ label: "Glucose", value: "5.1" }]);
   });
 
   it("matches bundles and aliases deterministically", () => {

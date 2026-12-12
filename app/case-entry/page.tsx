@@ -21,6 +21,7 @@ import { StructuredFindingsEditor } from "@/features/cases/components/structured
 import {
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
+  structuredFindingText,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
@@ -283,7 +284,7 @@ export default function CaseEntryForm() {
     if (structuredFindingsSourceRef.current === text) return;
     structuredFindingsSourceRef.current = text;
     setStructuredFindings((prev) =>
-      prev.some((block) => block.content.trim()) ? prev : parseDiagnosticFindingsText(text),
+      prev.some((block) => structuredFindingText(block)) ? prev : parseDiagnosticFindingsText(text),
     );
   }, [form.diagnostic_findings]);
 
@@ -782,7 +783,7 @@ export default function CaseEntryForm() {
     try {
       const payload: Record<string, unknown> = { ...form };
       payload["media"] = mediaItems;
-      const blocksWithContent = structuredFindings.filter((block) => block.content.trim().length > 0);
+      const blocksWithContent = structuredFindings.filter((block) => structuredFindingText(block).length > 0);
       if (blocksWithContent.length > 0) {
         payload["_structuredFindings"] = blocksWithContent;
         payload["diagnostic_findings"] = serializeStructuredFindingsToText(blocksWithContent);

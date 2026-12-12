@@ -17,13 +17,42 @@ import {
   stripNonClinicalMetadataSections,
 } from "@/features/live/utils/resultPanelGrouping";
 
+/** How one stored value compares with its reference range. */
+export type StructuredFindingStatus = "normal" | "abnormal" | "unknown";
+
+/** One analyte row of a structured test block. */
+export interface StructuredFindingRow {
+  /** Analyte name, e.g. "Creatinine". */
+  label: string;
+  /** Value with units, e.g. "210 umol/L". */
+  value: string;
+  /** Reference range as authored, e.g. "60-180". */
+  referenceRange?: string;
+  /** Abnormal flag for this row. */
+  status?: StructuredFindingStatus;
+  /** Explicit boolean flag when the case states it directly. */
+  abnormalFlag?: boolean;
+}
+
 export interface StructuredFindingBlock {
   /** Normalized slug, e.g. "haematology", "biochemistry", "abdominal_ultrasound". */
   id: string;
   /** Human-readable heading, e.g. "Haematology (CBC)". */
   title: string;
-  /** The clinical results for that test. */
+  /**
+   * The clinical results for that test as authored text. Kept for legacy cases
+   * and as the fallback when `rows` is empty.
+   */
   content: string;
+  /**
+   * Structured analyte rows. When present the readers use these first and fall
+   * back to `content` only when the array is empty.
+   */
+  rows?: StructuredFindingRow[];
+  /** Lab compartment, e.g. "blood", "tracheal_wash", "urinalysis". */
+  compartment?: string;
+  /** Summary status for the whole block. */
+  status?: StructuredFindingStatus;
 }
 
 export const STRUCTURED_FINDINGS_SETTINGS_KEY = "structured_findings";
@@ -257,6 +286,75 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+const STATUS_VALUES: readonly StructuredFindingStatus[] = ["normal", "abnormal", "unknown"];
+
+function normalizeStatus(value: unknown): StructuredFindingStatus | undefined {
+  if (typeof value !== "string") return undefined;
+  const clean = value.trim().toLowerCase();
+  return (STATUS_VALUES as readonly string[]).includes(clean)
+    ? (clean as StructuredFindingStatus)
+    : undefined;
+}
+
+/** Compartment label kept as a short lowercase slug, e.g. "tracheal_wash". */
+function normalizeCompartment(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const clean = slugifyFindingId(value);
+  return clean && clean !== GENERIC_BLOCK_ID ? clean : undefined;
+}
+
+/** Validates the `rows` array of one stored block. */
+export function normalizeFindingRows(value: unknown): StructuredFindingRow[] {
+  if (!Array.isArray(value)) return [];
+  const rows: StructuredFindingRow[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = asRecord(entry);
+    const label = typeof rec.label === "string" ? rec.label.trim() : "";
+    const rawValue = typeof rec.value === "string" ? rec.value.trim() : "";
+    if (!label && !rawValue) continue;
+    const referenceRange =
+      typeof rec.referenceRange === "string" && rec.referenceRange.trim()
+        ? rec.referenceRange.trim()
+        : undefined;
+    const status = normalizeStatus(rec.status);
+    const abnormalFlag = typeof rec.abnormalFlag === "boolean" ? rec.abnormalFlag : undefined;
+    rows.push({
+      label,
+      value: rawValue,
+      ...(referenceRange ? { referenceRange } : {}),
+      ...(status ? { status } : {}),
+      ...(abnormalFlag !== undefined ? { abnormalFlag } : {}),
+    });
+  }
+  return rows;
+}
+
+/** One row as readable text: "Creatinine: 210 umol/L (60-180)". */
+export function formatFindingRow(row: StructuredFindingRow): string {
+  const label = row.label.trim();
+  const value = row.value.trim();
+  const ref = row.referenceRange?.trim();
+  const refPart = ref ? ` (${ref})` : "";
+  if (label && value) return `${label}: ${value}${refPart}`;
+  return label || `${value}${refPart}`.trim();
+}
+
+/**
+ * Text of one block: the structured rows when present, otherwise the authored
+ * `content`. This is the single reader every consumer should use so `rows`
+ * always wins over stale text.
+ */
+export function structuredFindingText(
+  block: Pick<StructuredFindingBlock, "content" | "rows">,
+): string {
+  const rows = normalizeFindingRows(block.rows);
+  if (rows.length > 0) {
+    return rows.map(formatFindingRow).filter(Boolean).join("\n").trim();
+  }
+  return typeof block.content === "string" ? block.content.trim() : "";
+}
+
 function looksLikeHeading(line: string): { title: string; inline: string } | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
@@ -415,8 +513,15 @@ export function normalizeStructuredFindings(value: unknown): StructuredFindingBl
     if (!entry || typeof entry !== "object") continue;
     const rec = asRecord(entry);
     const title = typeof rec.title === "string" ? rec.title.trim() : "";
-    const content = typeof rec.content === "string" ? rec.content : "";
-    if (!title && !content.trim()) continue;
+    const rows = normalizeFindingRows(rec.rows);
+    const authoredContent = typeof rec.content === "string" ? rec.content : "";
+    // Rows win when present; a rows-only block still gets readable content so
+    // legacy readers and `diagnostic_findings` keep working.
+    const content =
+      rows.length > 0 && !authoredContent.trim()
+        ? rows.map(formatFindingRow).join("\n")
+        : authoredContent;
+    if (!title && !content.trim() && rows.length === 0) continue;
     const safeTitle = title || GENERIC_BLOCK_TITLE;
     const baseId = typeof rec.id === "string" && rec.id.trim() ? slugifyFindingId(rec.id) : slugifyFindingId(safeTitle);
     let id = baseId;
@@ -426,7 +531,16 @@ export function normalizeStructuredFindings(value: unknown): StructuredFindingBl
       suffix += 1;
     }
     seen.add(id);
-    blocks.push({ id, title: safeTitle, content });
+    const compartment = normalizeCompartment(rec.compartment);
+    const status = normalizeStatus(rec.status);
+    blocks.push({
+      id,
+      title: safeTitle,
+      content,
+      ...(rows.length > 0 ? { rows } : {}),
+      ...(compartment ? { compartment } : {}),
+      ...(status ? { status } : {}),
+    });
   }
 
   return blocks;
@@ -444,7 +558,7 @@ export function withStructuredFindings(
   blocks: readonly StructuredFindingBlock[],
 ): Record<string, unknown> {
   const next = { ...asRecord(settings) };
-  const clean = normalizeStructuredFindings(blocks).filter((block) => block.content.trim().length > 0);
+  const clean = normalizeStructuredFindings(blocks).filter((block) => structuredFindingText(block).length > 0);
   if (clean.length > 0) {
     next[STRUCTURED_FINDINGS_SETTINGS_KEY] = clean;
   } else {
@@ -456,8 +570,9 @@ export function withStructuredFindings(
 /** Concatenated, readable text kept in `cases.diagnostic_findings` for legacy readers. */
 export function serializeStructuredFindingsToText(blocks: readonly StructuredFindingBlock[]): string {
   return normalizeStructuredFindings(blocks)
-    .filter((block) => block.content.trim().length > 0)
-    .map((block) => `${block.title.trim() || GENERIC_BLOCK_TITLE}\n${block.content.trim()}`)
+    .map((block) => ({ title: block.title.trim() || GENERIC_BLOCK_TITLE, text: structuredFindingText(block) }))
+    .filter((entry) => entry.text.length > 0)
+    .map((entry) => `${entry.title}\n${entry.text}`)
     .join("\n\n")
     .trim();
 }
@@ -572,8 +687,8 @@ export function matchStructuredFindings(
   const hits = new Set<string>();
   for (const block of clean) {
     for (const token of candidates) {
-      if (!containsWholePhrase(block.content, token)) continue;
-      const owners = clean.filter((other) => containsWholePhrase(other.content, token));
+      if (!containsWholePhrase(structuredFindingText(block), token)) continue;
+      const owners = clean.filter((other) => containsWholePhrase(structuredFindingText(other), token));
       if (owners.length === 1) {
         hits.add(block.id);
         break;
@@ -851,8 +966,26 @@ export function structuredFindingEntries(
 
   for (const block of normalizeStructuredFindings(blocks)) {
     const title = block.title.trim() || GENERIC_BLOCK_TITLE;
+
+    // Structured rows are authoritative: never re-parse them as free text.
+    if (block.rows && block.rows.length > 0) {
+      for (const row of block.rows) {
+        const label = row.label.trim() || title;
+        const value = row.value.trim();
+        if (!value) continue;
+        entries.push({
+          label,
+          value,
+          category: title,
+          ...(row.referenceRange ? { referenceRange: row.referenceRange } : {}),
+          blockId: block.id,
+        });
+      }
+      continue;
+    }
+
     const { entries: tableEntries, remainingLines } = parseMarkdownPipeTableLines(
-      block.content,
+      structuredFindingText(block),
       title,
       block.id,
     );
