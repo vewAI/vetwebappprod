@@ -283,6 +283,12 @@ const ALIAS_MAP: Record<string, string[]> = {
   ],
 };
 
+/**
+ * Canonical physical-examination parameter IDs. Derived from the alias map so a
+ * new parameter automatically appears in the Live `release_findings` enum.
+ */
+export const PHYSICAL_PARAMETER_KEYS: readonly string[] = Object.keys(ALIAS_MAP);
+
 // Group tokens map to multiple canonical keys
 const GROUP_MAP: Record<string, string[]> = {
   vitals: ["heart_rate", "respiratory_rate", "temperature", "blood_pressure", "pulse"],

@@ -95,6 +95,22 @@ export function shouldSkipFindingsLookup(params: {
   );
 }
 
+/**
+ * True when the `release_findings` tool already released the results for the
+ * current user turn. The transcript keyword matcher then stays idle, so it can
+ * never add lookalike rows (rectal temperature vs rectal palpation, tracheal
+ * auscultation vs tracheal wash) on top of the tool's canonical release.
+ */
+export function wasTurnHandledByFindingsTool(params: {
+  lastClinicalMsgId: string;
+  toolHandledMsgId: string;
+  isRetryOrPanelFollowUp?: boolean;
+}): boolean {
+  if (params.isRetryOrPanelFollowUp) return false;
+  if (!params.toolHandledMsgId) return false;
+  return params.toolHandledMsgId === params.lastClinicalMsgId;
+}
+
 function normalizeForRewriteCheck(s: string): string {
   return String(s || "")
     .toLowerCase()

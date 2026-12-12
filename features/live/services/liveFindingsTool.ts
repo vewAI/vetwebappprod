@@ -4,10 +4,79 @@ import {
   slugifyFindingId,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
+import { PHYSICAL_PARAMETER_KEYS } from "@/features/chat/services/physFinder";
 import type { StageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
 import { classifyFindingPanel } from "../utils/resultPanelGrouping";
 
 export const RELEASE_FINDINGS_TOOL_NAME = "release_findings";
+
+/** Human wording used in the lookup query for each canonical physical ID. */
+export const PHYSICAL_PARAMETER_LABELS: Readonly<Record<string, string>> = {
+  heart_rate: "heart rate",
+  pulse: "pulse",
+  respiratory_rate: "respiratory rate",
+  spo2: "oxygen saturation (SpO2)",
+  temperature: "rectal temperature",
+  blood_pressure: "blood pressure",
+  hydration: "hydration status",
+  mucous_membranes: "mucous membranes",
+  capillary_refill_time: "capillary refill time",
+  abdomen: "abdominal palpation",
+  lymph_nodes: "lymph nodes",
+  demeanour: "demeanour",
+  thoracic_auscultation: "thoracic auscultation",
+  cardiac_auscultation: "cardiac auscultation",
+  thoracic_percussion: "thoracic percussion",
+  respiratory_effort: "respiratory effort",
+  body_condition: "body condition score",
+  jugular_refill: "jugular refill",
+  gait: "gait",
+  larynx: "larynx and cough reflex",
+  urine_output: "urine output",
+  tracheal_auscultation: "tracheal auscultation",
+  rebreathing: "rebreathing bag",
+  sinus_percussion: "sinus percussion",
+  nasal_discharge: "nasal discharge",
+  auscultation: "auscultation",
+  rectal_palpation: "rectal palpation",
+  nasogastric_intubation: "nasogastric intubation",
+  abdominocentesis: "abdominocentesis",
+  musculoskeletal: "musculoskeletal palpation",
+  neurological: "neurological examination",
+  eyes: "ocular examination",
+  skin: "skin examination",
+  oral: "oral examination",
+  digital_pulse: "digital pulses",
+};
+
+/** Closed set of physical IDs offered to the model as the tool enum. */
+export const PHYSICAL_PARAMETER_IDS: readonly string[] = PHYSICAL_PARAMETER_KEYS;
+
+function toComparableId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+/** Accepts an enum ID or a human label and returns the canonical ID, else "". */
+export function normalizePhysicalParameterId(raw: string): string {
+  const compact = toComparableId(raw);
+  if (!compact) return "";
+  const direct = PHYSICAL_PARAMETER_IDS.find((id) => id === compact);
+  if (direct) return direct;
+  const byLabel = PHYSICAL_PARAMETER_IDS.find(
+    (id) => toComparableId(PHYSICAL_PARAMETER_LABELS[id] ?? "") === compact,
+  );
+  return byLabel ?? "";
+}
+
+/** Human wording for a physical ID; unknown values fall back to readable text. */
+export function physicalParameterLabel(raw: string): string {
+  const canonical = normalizePhysicalParameterId(raw) || raw;
+  return PHYSICAL_PARAMETER_LABELS[canonical] ?? canonical.replace(/_/g, " ");
+}
 
 export type LiveToolFunctionCall = {
   id: string;
@@ -89,6 +158,7 @@ export function buildNurseFindingsToolDeclarations(params: {
     "Release explicitly requested clinical examination parameters or diagnostic/laboratory test reports to the student's Result Panel.",
     "Call this tool BEFORE confirming aloud whenever the student asks for any exam measurement, vital sign, or lab/diagnostic test, or asks you to check/update the Result Panel.",
     "Pass ONLY the exact items the student explicitly requested in this turn — NEVER bundle unrequested tests and NEVER include deferred, optional, or not-yet-indicated tests (such as radiography when only biochemistry was requested).",
+    "If the wording is genuinely ambiguous — a bare 'rectal' (temperature or palpation) or a bare 'trachea' (auscultation or wash) — do NOT call this tool yet: ask ONE short clarifying question first.",
   ];
 
   if (hasStructured) {
@@ -119,8 +189,11 @@ export function buildNurseFindingsToolDeclarations(params: {
     properties.physical_parameters = {
       type: "ARRAY",
       description:
-        "Specific physical examination parameters or vitals requested by the student (e.g. 'heart rate', 'respiratory rate', 'rectal temperature', 'respiratory auscultation', 'rebreathing bag', 'mucous membranes', 'digital pulses', 'lymph nodes'). Leave empty if none requested.",
-      items: { type: "STRING" },
+        "Physical examination parameters requested by the student, as enum IDs. Leave empty if none requested. Never pass a bare anatomical area that maps to two different examinations.",
+      items: {
+        type: "STRING",
+        enum: [...PHYSICAL_PARAMETER_IDS],
+      },
     };
   }
 
@@ -180,7 +253,7 @@ export function parseReleaseFindingsToolArgs(
   const diagnosticTests = normalizeStringList(args.diagnostic_tests ?? args.diagnosticTests);
   const physicalParameters = normalizeStringList(
     args.physical_parameters ?? args.physicalParameters,
-  );
+  ).map((value) => normalizePhysicalParameterId(value) || value);
   return {
     reportIds: Array.from(new Set(reportIds)),
     diagnosticTests: Array.from(new Set(diagnosticTests)),
@@ -217,8 +290,9 @@ export function buildFindingsQueryFromToolArgs(
     }
   }
   for (const pp of parsed.physicalParameters) {
-    if (!textParts.some((p) => p.toLowerCase() === pp.toLowerCase())) {
-      textParts.push(pp);
+    const label = physicalParameterLabel(pp);
+    if (!textParts.some((p) => p.toLowerCase() === label.toLowerCase())) {
+      textParts.push(label);
     }
   }
 

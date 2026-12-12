@@ -45,6 +45,7 @@ import {
   hasExplicitFindingsRequestIntent,
   isRetryOrPanelFollowUp,
   shouldSkipFindingsLookup,
+  wasTurnHandledByFindingsTool,
   type ClinicalMsgSnapshot,
 } from "../utils/findingsLookupState";
 import {
@@ -551,6 +552,9 @@ export function LiveSession({
   const revealedFindingsRef = useRef<RevealedFinding[]>([]);
   revealedFindingsRef.current = revealedFindings;
   const cancelledToolCallIdsRef = useRef<Set<string>>(new Set());
+  // User turn already released by the `release_findings` tool: the transcript
+  // keyword matcher must not run in parallel for that same turn.
+  const toolHandledMsgIdRef = useRef<string>("");
 
   const hasStageResultsFromNurse = useMemo(
     () =>
@@ -875,6 +879,21 @@ export function LiveSession({
 
     const executeLookup = async (attempt: number) => {
       try {
+        // Tool-first: when `release_findings` already released this turn, the
+        // transcript keyword matcher must not add lookalike rows in parallel.
+        if (
+          wasTurnHandledByFindingsTool({
+            lastClinicalMsgId: snapshotLastMsg?.id ?? "",
+            toolHandledMsgId: toolHandledMsgIdRef.current,
+            isRetryOrPanelFollowUp: isRetryOrRelayUserMsg,
+          })
+        ) {
+          findingsSignatureRef.current = signature;
+          if (inFlightFindingsSignatureRef.current === signature) {
+            inFlightFindingsSignatureRef.current = null;
+          }
+          return;
+        }
         // Keep the most recent 1800 chars so late requests in long multi-loop fluid stages
         // are never truncated; carry forward same-stage Tutor handover tests on both
         // workup overrides AND explicit "check again" retries without repeating the name.
@@ -1194,6 +1213,11 @@ export function LiveSession({
         const requestStageIndex = activeStageIndexRef.current;
         const stageSnapshot = currentStageRef.current;
         const parsed = parseReleaseFindingsToolArgs(call.args);
+        const stageClinicalMsgs = currentStageClinicalMsgsRef.current;
+        const turnMsgId =
+          stageClinicalMsgs.length > 0
+            ? stageClinicalMsgs[stageClinicalMsgs.length - 1].id
+            : "";
         const query = buildFindingsQueryFromToolArgs(parsed, structuredFindingsRef.current);
 
         if (!query.hasAnyRequest) {
@@ -1264,6 +1288,14 @@ export function LiveSession({
               },
             });
             continue;
+          }
+
+          // Tool-first: this turn is now owned by the tool. Remember it so the
+          // transcript matcher skips it, and drop any pending debounced lookup.
+          toolHandledMsgIdRef.current = turnMsgId;
+          if (findingsTimerRef.current) {
+            clearTimeout(findingsTimerRef.current);
+            findingsTimerRef.current = null;
           }
 
           const data = await res.json();
