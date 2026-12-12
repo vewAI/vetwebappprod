@@ -49,6 +49,11 @@ Every completed change must be logged chronologically using this structure. Use 
 
 ## 🪵 Changelog History
 
+### [2026-12-12 23:00 Europe/London] Findings parser drops authoring lines, backfill can re-split existing cases — (Requested by: Ignacio; Tool: Claude Code)
+- **Context / Problem:** The backfill left authoring instructions inside stored block content: `Interpretive note only if asked` in 8 blocks of `case-arabian-stallion-empf`, and `Trigger phrases: …` / `Availability: …` in its `Lung biopsy culture` block. The backfill also refused to touch a case that already had chunks, so the fix could not be applied.
+- **Action Taken:** `BOILERPLATE_LINE_RE` in `features/cases/models/structuredFindings.ts` now drops `Interpretive note(s) [only if asked]`, `Trigger phrases: …` and `Availability: …`, and the line just above a dropped label no longer leaves a blank separator. `scripts/backfill-structured-findings.ts` gained `--force`, which re-splits a case that already has `structured_findings`; without it the script still skips them. Added a test in `features/cases/__tests__/structuredFindings.test.ts`.
+- **Verification:** `npx tsc --noEmit` passed with 0 errors and `npx vitest run features/cases features/live` passed (43 files, 310 tests). `--apply --force` re-wrote both cases (`written: 1, failures: 0` each) with the same block counts (18 and 15). Read-back of the stored JSON: `Interpretive note`, `Trigger phrases`, `Availability` and `Key structured highlights` no longer appear in any block. Still open, not changed here: `case-warmblood-weight-loss` keeps the thin `Total protein` and `Cell count` blocks and raw tables in `CBC`/`Biochemistry`. Not tested: a Live session that requests these blocks.
+
 ### [2026-12-12 22:30 Europe/London] Structured findings backfill applied to the two unsplit cases — (Requested by: Ignacio; Tool: Claude Code)
 - **Context / Problem:** After the splitter fix, `case-warmblood-weight-loss` and `case-arabian-stallion-empf` split correctly in a dry run but their `cases.settings.structured_findings` was still empty, so the Live Result Panel kept reading their text through the legacy parser.
 - **Action Taken:** Ran `npm run backfill:structured-findings -- --apply --case=<id>` for both cases. The script only writes `cases.settings.structured_findings`; `diagnostic_findings` is untouched and no code changed.

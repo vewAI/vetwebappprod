@@ -85,12 +85,40 @@ describe("structured diagnostic findings", () => {
     expect(blocks[0].content).toContain("PaO2: 72 mmHg");
     expect(blocks[0].content).toContain("Hypoxaemia present");
     expect(blocks[0].content).not.toContain("Key structured highlights");
+    expect(blocks[0].content).not.toContain("Interpretive note only if asked");
     expect(blocks[1].content).toContain("Tissue processed routinely.");
     expect(blocks[1].content).toContain("Mild lymphoplasmacytic proctitis.");
     // Table rows are data, not headings.
     expect(blocks[2].content).toContain("Parameter\tResult\tReference range");
     expect(blocks[2].content).toContain("PCV\t38%\t32–52%");
     expect(blocks[2].content).toContain("| WBC | 8.3 | 5.5–12.5 |");
+  });
+
+  it("drops authoring lines from the stored block content", () => {
+    const blocks = parseDiagnosticFindingsText(
+      [
+        "Lung biopsy culture",
+        "Trigger phrases: lung tissue culture, biopsy culture",
+        "Availability: Advanced diagnostics only, after biopsy is performed",
+        "",
+        "•\tFungal culture: no growth",
+        "EHV-1 immunoperoxidase on lung tissue",
+        "•\tNegative",
+        "",
+        "Interpretive note only if asked",
+        "•\tDoes not support EHV-1 involvement",
+      ].join("\n"),
+    );
+
+    expect(blocks.map((block) => block.title)).toEqual([
+      "Lung biopsy culture",
+      "EHV-1 immunoperoxidase on lung tissue",
+    ]);
+    expect(blocks[0].content).not.toContain("Trigger phrases");
+    expect(blocks[0].content).not.toContain("Availability");
+    expect(blocks[0].content).toContain("Fungal culture: no growth");
+    expect(blocks[1].content).not.toContain("Interpretive note");
+    expect(blocks[1].content).toContain("Does not support EHV-1 involvement");
   });
 
   it("keeps test names that carry numbers as headings", () => {

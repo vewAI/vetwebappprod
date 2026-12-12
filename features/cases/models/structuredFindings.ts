@@ -46,8 +46,14 @@ function isSubSectionLabel(title: string): boolean {
   return SUB_SECTION_LABEL_RE.test(title.trim().replace(/:$/, ""));
 }
 
-/** Imported boilerplate lines that carry no result, dropped from the content. */
-const BOILERPLATE_LINE_RE = /^(?:(?:key\s+)?structured\s+highlights?:?|[⸻—]{1,}|-{3,}|\*{3,})$/i;
+/**
+ * Imported boilerplate lines that carry no result, dropped from the content.
+ * Includes the authoring instructions that case importers leave next to the
+ * results (`Interpretive note only if asked`, `Trigger phrases: …`,
+ * `Availability: …`), which must never reach the student's Result Panel.
+ */
+const BOILERPLATE_LINE_RE =
+  /^(?:(?:key\s+)?structured\s+highlights?:?|interpretive\s+notes?(?:\s*[-–—:]?\s*only\s+if\s+asked)?:?|trigger\s+phrases?\s*:.*|availability\s*:.*|[⸻—]{1,}|-{3,}|\*{3,})$/i;
 
 /** Tab- or pipe-separated table row pasted from a spreadsheet or a report. */
 function isTableRow(line: string): boolean {
@@ -349,7 +355,13 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
       if (current) current.lines.push("");
       continue;
     }
-    if (BOILERPLATE_LINE_RE.test(line)) continue;
+    if (BOILERPLATE_LINE_RE.test(line)) {
+      // A dropped label leaves the blank separator above it dangling.
+      if (current?.lines.length && current.lines[current.lines.length - 1] === "") {
+        current.lines.pop();
+      }
+      continue;
+    }
     const heading = looksLikeHeading(line);
     if (heading) {
       // If we just opened a heading with no body lines yet and the immediate next

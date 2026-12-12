@@ -5,7 +5,7 @@
  * Safety rules:
  *  - Read-only by default. Pass `--apply` to write.
  *  - Never touches `diagnostic_findings` (the readable text stays as-is).
- *  - Never overwrites a case that already has chunks.
+ *  - Never overwrites a case that already has chunks, unless `--force` is passed.
  *  - Skips text that does not split into at least two test headings, so plain
  *    free text keeps using the legacy parser.
  *
@@ -13,6 +13,7 @@
  *   npx tsx scripts/backfill-structured-findings.ts            # dry run
  *   npx tsx scripts/backfill-structured-findings.ts --apply    # write
  *   npx tsx scripts/backfill-structured-findings.ts --apply --case=<id>
+ *   npx tsx scripts/backfill-structured-findings.ts --apply --force --case=<id>  # re-split
  */
 
 import { createClient } from "@supabase/supabase-js";
@@ -26,6 +27,7 @@ import {
 loadEnvConfig(process.cwd());
 
 const APPLY = process.argv.includes("--apply");
+const FORCE = process.argv.includes("--force");
 const caseFilter =
   process.argv.find((arg) => arg.startsWith("--case="))?.slice("--case=".length)?.trim() ?? "";
 
@@ -49,7 +51,9 @@ type CaseRow = {
 };
 
 async function run() {
-  console.log(`[backfill] mode=${APPLY ? "APPLY" : "DRY RUN"}${caseFilter ? ` case=${caseFilter}` : ""}`);
+  console.log(
+    `[backfill] mode=${APPLY ? "APPLY" : "DRY RUN"}${FORCE ? " force" : ""}${caseFilter ? ` case=${caseFilter}` : ""}`,
+  );
 
   let from = 0;
   const pageSize = 100;
@@ -76,7 +80,7 @@ async function run() {
 
     for (const row of rows) {
       scanned += 1;
-      if (readStructuredFindings(row.settings).length > 0) {
+      if (!FORCE && readStructuredFindings(row.settings).length > 0) {
         alreadyStructured += 1;
         continue;
       }
