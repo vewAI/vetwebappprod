@@ -53,6 +53,58 @@ describe("structured diagnostic findings", () => {
     expect(isGenericSingleFindingBlock(flat)).toBe(true);
   });
 
+  it("keeps imported boilerplate, report sub-sections and table rows inside the test block", () => {
+    const blocks = parseDiagnosticFindingsText(
+      [
+        "Arterial blood gas",
+        "Key structured highlights",
+        "\t•\tPaO2: 72 mmHg (ref 89–115)",
+        "",
+        "Interpretive note only if asked",
+        "\t•\tHypoxaemia present",
+        "\n⸻\n",
+        "Rectal biopsy results",
+        "Histology report",
+        "Tissue processed routinely.",
+        "Microscopic description",
+        "Mild lymphoplasmacytic proctitis.",
+        "",
+        "CBC",
+        "Parameter\tResult\tReference range",
+        "PCV\t38%\t32–52%",
+        "| WBC | 8.3 | 5.5–12.5 |",
+      ].join("\n"),
+    );
+
+    expect(blocks.map((block) => block.title)).toEqual([
+      "Arterial blood gas",
+      "Rectal biopsy results",
+      "CBC",
+    ]);
+    // The labels stay inside their own block, never as standalone cards.
+    expect(blocks[0].content).toContain("PaO2: 72 mmHg");
+    expect(blocks[0].content).toContain("Hypoxaemia present");
+    expect(blocks[0].content).not.toContain("Key structured highlights");
+    expect(blocks[1].content).toContain("Tissue processed routinely.");
+    expect(blocks[1].content).toContain("Mild lymphoplasmacytic proctitis.");
+    // Table rows are data, not headings.
+    expect(blocks[2].content).toContain("Parameter\tResult\tReference range");
+    expect(blocks[2].content).toContain("PCV\t38%\t32–52%");
+    expect(blocks[2].content).toContain("| WBC | 8.3 | 5.5–12.5 |");
+  });
+
+  it("keeps test names that carry numbers as headings", () => {
+    const blocks = parseDiagnosticFindingsText(
+      ["BALF PCR for EHV-5", "\t•\tPositive", "", "EHV-1 immunoperoxidase on lung tissue", "\t•\tNegative"].join(
+        "\n",
+      ),
+    );
+    expect(blocks.map((block) => block.title)).toEqual([
+      "BALF PCR for EHV-5",
+      "EHV-1 immunoperoxidase on lung tissue",
+    ]);
+  });
+
   it("round-trips through settings JSON and keeps diagnostic_findings text readable", () => {
     const blocks = parseDiagnosticFindingsText(PASTED);
     const settings = withStructuredFindings({ selected_persona_roles: ["veterinary-nurse"] }, blocks);

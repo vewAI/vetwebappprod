@@ -34,6 +34,27 @@ const GENERIC_BLOCK_TITLE = "Diagnostic Results";
 const KNOWN_HEADING_RE =
   /(?:ha?ematolog\w*|\bcbc\b|blood\s+(?:count|film|smear)|biochem\w*|serum\s+chem\w*|chemistr\w*|\bchem\b|electroly\w*|urinal\w*|urine(?:\s+(?:analysis|culture|sediment))?|\bculture\b|cytolog\w*|histopath\w*|microbiolog\w*|\bpcr\b|radiograph\w*|x\s*-?\s*rays?|ultrasou?n?d\w*|echocardiogra\w*|endoscop\w*|bronchoscop\w*|trach(?:eal)?\s+(?:wash|aspirate)|\bbal\b|\bbalf\b|broncho[\s-]*alveolar|fa?ecal\s+(?:worm\s+)?egg|\bfwec\b|\bfec\b|baermann|coagulat\w*|\bpt\b|\baptt\b|blood\s+gas|fibrinogen|serum\s+amyloid|acth|insulin|thyroid|\bt4\b|cortisol|bile\s+acid\w*|vitamin|\bsnap\b|elisa|serolog\w*|biops\w*|aspirat\w*|fluid\s+analysis|joint\s+fluid|\bcsf\b|abdominocentesis|peritoneal|pleural|thoracocentesis|gastroscop\w*|imaging|scintigraph\w*)/i;
 
+/**
+ * Labels that belong to the block they sit inside: imported boilerplate and
+ * report sub-sections. They never open a new test block, so their lines stay in
+ * the active test content instead of becoming orphaned cards.
+ */
+const SUB_SECTION_LABEL_RE =
+  /^(?:key\s+structured\s+highlights?|structured\s+highlights?|interpretive\s+note(?:\s+only\s+if\s+asked)?|microscopic\s+description|gross\s+(?:appearance|description)|histology\s+report|histological\s+(?:diagnosis|report|findings?)|comment|comments|note|notes|result|results|findings?|interpretation|trigger\s+phrases|availability|reference\s+range)$/i;
+
+function isSubSectionLabel(title: string): boolean {
+  return SUB_SECTION_LABEL_RE.test(title.trim().replace(/:$/, ""));
+}
+
+/** Imported boilerplate lines that carry no result, dropped from the content. */
+const BOILERPLATE_LINE_RE = /^(?:(?:key\s+)?structured\s+highlights?:?|[⸻—]{1,}|-{3,}|\*{3,})$/i;
+
+/** Tab- or pipe-separated table row pasted from a spreadsheet or a report. */
+function isTableRow(line: string): boolean {
+  if (line.includes("\t")) return true;
+  return (line.match(/\|/g) ?? []).length >= 2;
+}
+
 /** Words that never identify a test on their own. */
 const MATCH_STOPWORDS = new Set([
   "the",
@@ -233,6 +254,9 @@ function asRecord(value: unknown): Record<string, unknown> {
 function looksLikeHeading(line: string): { title: string; inline: string } | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
+  // A value row of a pasted table ("Parameter\tResult\tReference range",
+  // "PCV\t38%\t32–52%") is data, never a heading.
+  if (isTableRow(trimmed)) return null;
 
   // Markdown headings and bold labels.
   const hash = trimmed.match(/^#{1,6}\s+(.+?)\s*:?\s*$/);
@@ -249,6 +273,7 @@ function looksLikeHeading(line: string): { title: string; inline: string } | nul
   if (labelled) {
     const title = labelled[1].trim();
     const rest = labelled[2].trim();
+    if (isSubSectionLabel(title)) return null;
     const wordCount = title.split(/\s+/).length;
     const isKnown = KNOWN_HEADING_RE.test(title);
     const hasDigits = /\d/.test(title);
@@ -275,9 +300,16 @@ function looksLikeHeading(line: string): { title: string; inline: string } | nul
     return null;
   }
 
-  // Bare heading line (no colon).
-  if (trimmed.length > 60 || /[.!?]$/.test(trimmed) || /\d/.test(trimmed)) return null;
+  // Bare heading line (no colon). A number normally marks a value row, but
+  // test names carry them too ("BALF PCR for EHV-5", "EHV-1 immunoperoxidase").
+  const digitsArePartOfTestName = /immunoperoxidase|\bpcr\b|\belisa\b|\bsnap\b|\bige\b|\bvmrd\b/i.test(
+    trimmed,
+  );
+  if (trimmed.length > 60 || /[.!?]$/.test(trimmed) || (/\d/.test(trimmed) && !digitsArePartOfTestName)) {
+    return null;
+  }
   if (!/^[A-Z]/.test(trimmed)) return null;
+  if (isSubSectionLabel(trimmed)) return null;
   const words = trimmed.split(/\s+/);
   const isKnown = KNOWN_HEADING_RE.test(trimmed);
   if (isKnown || (words.length >= 2 && words.length <= 6)) {
@@ -317,6 +349,7 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
       if (current) current.lines.push("");
       continue;
     }
+    if (BOILERPLATE_LINE_RE.test(line)) continue;
     const heading = looksLikeHeading(line);
     if (heading) {
       // If we just opened a heading with no body lines yet and the immediate next
