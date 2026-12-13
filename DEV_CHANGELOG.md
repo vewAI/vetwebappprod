@@ -49,6 +49,11 @@ Every completed change must be logged chronologically using this structure. Use 
 
 ## 🪵 Changelog History
 
+### [2026-12-13 01:07 Europe/London] Parser: rows from bullet lines with a reference range — (Requested by: Ignacio; Tool: Claude Code)
+- **Context / Problem:** Cases written as notes (`• PaO2: 72 mmHg (ref 89–115)`) produced no rows, so `case-arabian-stallion-empf` had 15 text-only cards and the editor showed no table for them.
+- **Action Taken:** Added `rowsFromLabelledLines` to `features/cases/models/structuredFindings.ts`. It reads bullet or plain `Label: value (ref low–high)` lines, also accepts `reference`, `normal`, `range` or a bare numeric range in brackets, and builds a row with label, value and range plus a `status` when the range is numeric. Prose lines and lines without a range stay in `content`. `parseDiagnosticFindingsText` uses table rows first, then these lines. Added 2 tests in `features/cases/__tests__/structuredFindings.test.ts`.
+- **Verification:** `npx tsc --noEmit` passed with 0 errors, `npx vitest run features/cases` passed (7 files, 59 tests) and `npx vitest run features/live` passed (37 files, 265 tests). Dry run of the backfill for `case-arabian-stallion-empf`: `alreadyStructured: 1, planned: 0` (nothing written). Parsed read-back: 15 blocks, same ids and titles as the stored JSON, no `content` change; 2 cards would gain rows: `CBC / inflammatory profile` (4 rows) and `Arterial blood gas` (3 rows). Not tested: a Live session that releases these rows.
+
 ### [2026-12-13 00:52 Europe/London] Tests for Add row, Remove row and block status — (Requested by: Ignacio; Tool: Claude Code)
 - **Context / Problem:** The editable rows table was only checked by hand in the browser. Nothing in the suite covered Add row, Remove row, or the block status that must follow the rows.
 - **Action Taken:** Added 3 tests to `features/cases/__tests__/structuredFindingsEditor.test.tsx`, with two helpers that click a button by its text and a row button by its `aria-label`. The tests check that Add row appends the `New value` row and clears the block status, that Remove row restores the previous count, the previous status and the previous text, and that removing the abnormal row of a two-row block turns the block status from `abnormal` to `normal`.

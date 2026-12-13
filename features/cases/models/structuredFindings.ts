@@ -454,6 +454,73 @@ export function rowsFromTabTable(content: string): StructuredFindingRow[] {
   return rows;
 }
 
+/** "(ref 89–115)", "(reference: 5.5-12.5)", "(normal 32–52%)". */
+const RANGE_HINT_RE = /^(?:ref(?:erence)?\.?|norm(?:al)?|range|expected)\b[:\s]*/i;
+
+function isReferenceHint(inner: string): boolean {
+  return RANGE_HINT_RE.test(inner.trim());
+}
+
+/** A bare numeric range in brackets, e.g. "(32–52%)" or "(<30 U/L)". */
+function isBareRange(inner: string): boolean {
+  return /^(?:[<>≤≥]\s*)?\d+(?:\.\d+)?(?:\s*[–—-]\s*\d+(?:\.\d+)?)?\s*[A-Za-zµ%/×^0-9⁰¹²³⁴⁵⁶⁷⁸⁹ .]*$/.test(
+    inner.trim(),
+  );
+}
+
+/** Splits "72 mmHg (ref 89–115)" into the value and its reference range. */
+function splitValueAndRange(raw: string): { value: string; referenceRange?: string } {
+  const trimmed = raw.trim();
+  const bracketed = trimmed.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (!bracketed) return { value: trimmed };
+  const value = bracketed[1].trim();
+  const inner = bracketed[2].trim();
+  if (!value) return { value: trimmed };
+  if (isReferenceHint(inner)) {
+    const range = inner.replace(RANGE_HINT_RE, "").trim();
+    if (range) return { value, referenceRange: range };
+  }
+  if (isBareRange(inner)) return { value, referenceRange: inner };
+  return { value: trimmed };
+}
+
+/**
+ * Builds rows from bullet or plain lines like "• PaO2: 72 mmHg (ref 89–115)",
+ * so cases typed as notes also reach the editor as a table. Only lines that
+ * carry a reference range become rows; prose stays in `content`.
+ */
+export function rowsFromLabelledLines(content: string): StructuredFindingRow[] {
+  const rows: StructuredFindingRow[] = [];
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine
+      .replace(/^[\s•·*]+/, "")
+      .replace(/\t+/g, " ")
+      .trim();
+    if (!line) continue;
+
+    const match = line.match(/^([A-Za-z][A-Za-z0-9 /%().'’+\-–]{1,60}?)\s*:\s*(.+)$/);
+    if (!match) continue;
+    const label = match[1].trim();
+    const rawValue = match[2].trim();
+    if (!label || !rawValue) continue;
+    if (label.split(/\s+/).length > 6) continue;
+    if (isSubSectionLabel(label)) continue;
+
+    const { value, referenceRange } = splitValueAndRange(rawValue);
+    if (!referenceRange || !value || value.length > 80) continue;
+    const status = computeFindingStatus(value, referenceRange);
+    rows.push({
+      label,
+      value,
+      referenceRange,
+      ...(status ? { status } : {}),
+    });
+  }
+
+  return rows;
+}
+
 function looksLikeHeading(
   line: string,
   insideNestedReport = false,
@@ -600,7 +667,8 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
         suffix += 1;
       }
       seen.add(id);
-      const rows = rowsFromTabTable(content);
+      const tableRows = rowsFromTabTable(content);
+      const rows = tableRows.length > 0 ? tableRows : rowsFromLabelledLines(content);
       const status = statusFromFindingRows(rows);
       const compartment = compartmentForTitle(title);
       return {

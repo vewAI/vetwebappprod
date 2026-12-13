@@ -267,6 +267,46 @@ describe("structured diagnostic findings", () => {
     expect(block.status).toBeUndefined();
   });
 
+  it("builds rows from bullet lines that carry a reference range", () => {
+    const [block] = parseDiagnosticFindingsText(
+      [
+        "Arterial blood gas",
+        "Key structured highlights",
+        "•\tPaO2: 72 mmHg (ref 89–115)",
+        "•\tPaCO2: 32.4 mmHg (ref 37–49)",
+        "•\tpH: 7.48 (ref 7.36–7.44)",
+      ].join("\n"),
+    );
+
+    expect(block.title).toBe("Arterial blood gas");
+    expect(block.rows).toEqual([
+      { label: "PaO2", value: "72 mmHg", referenceRange: "89–115", status: "abnormal" },
+      { label: "PaCO2", value: "32.4 mmHg", referenceRange: "37–49", status: "abnormal" },
+      { label: "pH", value: "7.48", referenceRange: "7.36–7.44", status: "abnormal" },
+    ]);
+    expect(block.status).toBe("abnormal");
+    // The authored line stays in the text for legacy readers.
+    expect(block.content).toContain("PaO2: 72 mmHg (ref 89–115)");
+  });
+
+  it("leaves bullet lines without a range as text only", () => {
+    const [block] = parseDiagnosticFindingsText(
+      [
+        "CBC / inflammatory profile",
+        "•\tPCV: 38%",
+        "•\tFibrinogen: 800 mg/dL (ref 100–400)",
+        "•\tAlbumin: within normal limits",
+      ].join("\n"),
+    );
+
+    expect(block.rows).toEqual([
+      { label: "Fibrinogen", value: "800 mg/dL", referenceRange: "100–400", status: "abnormal" },
+    ]);
+    expect(block.status).toBe("abnormal");
+    expect(block.content).toContain("PCV: 38%");
+    expect(block.content).toContain("Albumin: within normal limits");
+  });
+
   it("keeps rows, compartment and status, and reads rows before content", () => {
     const stored = withStructuredFindings(
       {},
