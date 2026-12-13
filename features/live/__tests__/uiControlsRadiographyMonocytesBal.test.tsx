@@ -12,9 +12,11 @@ import { groupFindingsIntoPanels } from "@/features/live/utils/resultPanelGroupi
 import { TestResultsPanel, type RevealedFinding } from "@/features/live/components/test-results-panel";
 import { parseRequestedKeys } from "@/features/chat/services/physFinder";
 import {
+  buildNurseFindingsToolDeclarations,
   PHYSICAL_PARAMETER_IDS,
   parseReleaseFindingsToolArgs,
 } from "@/features/live/services/liveFindingsTool";
+import { stripNegatedClauses } from "@/features/live/utils/nurseHandover";
 import { wasTurnHandledByFindingsTool } from "@/features/live/utils/findingsLookupState";
 
 const mockRequireUser = vi.fn();
@@ -553,6 +555,8 @@ describe("Live UI controls, deferred radiography isolation, Haematology directiv
       difficulty: "Medium",
       physical_exam_findings: [
         "Respiratory auscultation (at rest): Normal bronchovesicular lung sounds bilaterally; no crackles or wheezes",
+        "Tracheal auscultation: Clear airflow over the trachea; negative cough reflex",
+        "Rebreathing examination: Crackles audible with the rebreathing bag",
         "Cardiac auscultation: Regular rhythm, clear S1/S2 heart sounds bilaterally; no murmurs",
         "Respiratory rate: 16 breaths/min",
       ].join("\n"),
@@ -601,10 +605,32 @@ describe("Live UI controls, deferred radiography isolation, Haematology directiv
     expect(itemsTranscript.some((i) => /cardiac|heart|murmur/i.test(`${i.label} ${i.value}`))).toBe(
       false,
     );
+    expect(itemsTranscript.some((i) => /trachea/i.test(`${i.label} ${i.value}`))).toBe(false);
+    expect(itemsTranscript.some((i) => /rebreath/i.test(`${i.label} ${i.value}`))).toBe(false);
     expect(itemsTranscript.some((i) => /respiratory rate/i.test(i.label))).toBe(false);
     expect(
       itemsTranscript.some((i) => i.panelId === "radiography" || /radiograph|deferred/i.test(`${i.label} ${i.value}`)),
     ).toBe(false);
+
+    // 6a-ii) Asking specifically for tracheal auscultation releases ONLY tracheal auscultation
+    const resTrach = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-resp-ausc",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          userText: "Can I have tracheal auscultation?",
+          latestUserText: "Can I have tracheal auscultation?",
+        }),
+      }),
+    );
+    expect(resTrach.status).toBe(200);
+    const itemsTrach = ((await resTrach.json()).items ?? []) as Array<{ label: string; value: string }>;
+    expect(itemsTrach.some((i) => /tracheal auscultation/i.test(i.label))).toBe(true);
+    expect(itemsTrach.some((i) => /respiratory auscultation|cardiac/i.test(i.label))).toBe(false);
 
     // 6b) Tool-call path (physical_parameters: ["thoracic_auscultation"])
     const resTool = await POST(
@@ -664,5 +690,184 @@ describe("Live UI controls, deferred radiography isolation, Haematology directiv
         isRetryOrPanelFollowUp: true,
       }),
     ).toBe(false);
+  });
+
+  it("7. Blocks a stray Radiography row hidden inside a Biochemistry master table, strips exploratory radiography questions, and tags deferred blocks in the tool schema", async () => {
+    const biochemWithStrayRad = [
+      {
+        id: "biochemistry",
+        title: "Biochemistry",
+        content: [
+          "| Test | Analyte | Value | Units | Reference Range | Note |",
+          "| --- | --- | --- | --- | --- | --- |",
+          "| Serum Biochemistry | Total Protein | 74 | g/L | 56 - 76 | Normal |",
+          "| Serum Biochemistry | Albumin | 26 | g/L | 26 - 37 | Low-normal |",
+          "| Serum Biochemistry | Alkaline Phosphatase (ALP) | 2110 | U/L | 70 - 250 | High |",
+          "| Thoracic Radiography | Thoracic radiographs | Deferred | | | Not indicated yet |",
+        ].join("\n"),
+      },
+      {
+        id: "thoracic_radiography",
+        title: "Thoracic Radiography",
+        content: "Deferred — not indicated yet.",
+      },
+    ];
+
+    const db = makeMockDb({
+      id: "case-peggy-stray-rad-row",
+      title: "Peggy",
+      species: "equine",
+      difficulty: "Medium",
+      physical_exam_findings: "",
+      diagnostic_findings: "",
+      details: "",
+      description: "",
+      condition: "Chronic cough",
+      settings: withStructuredFindings(
+        { selected_persona_roles: ["veterinarian", "veterinary-nurse"] },
+        biochemWithStrayRad,
+      ),
+    });
+    mockRequireUser.mockResolvedValue({
+      user: { id: "u-1" },
+      role: "student",
+      supabase: db,
+      adminSupabase: db,
+    });
+
+    const { POST } = await import("@/app/api/live/findings/route");
+    const res = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-stray-rad-row",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          isToolCall: true,
+          requestedReportIds: ["biochemistry"],
+          userText: "Biochemistry",
+          latestUserText: "Biochemistry",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const items = ((await res.json()).items ?? []) as Array<{
+      label: string;
+      panelId?: string;
+      value: string;
+    }>;
+    expect(items.some((i) => i.panelId === "biochemistry")).toBe(true);
+    expect(
+      items.some((i) => i.panelId === "radiography" || /radiograph|deferred/i.test(`${i.label} ${i.value}`)),
+    ).toBe(false);
+
+    // Exploratory Tutor questions & exclusions about radiography are stripped before handover
+    expect(
+      stripNegatedClauses("What about radiography? Should we do x-rays? Let's run biochemistry."),
+    ).toBe("Let's run biochemistry");
+    expect(
+      stripNegatedClauses("Haematology, biochemistry, no radiography. Would thoracic radiography be useful?"),
+    ).toBe("Haematology, biochemistry");
+
+    // Automatic Tutor->Nurse handover NEVER auto-releases a deferred Radiography card
+    // (even when saved in v2 JSON rows format with a "Stage 2" digit)
+    const v2DeferredBlocks = [
+      biochemWithStrayRad[0],
+      {
+        id: "thoracic_radiography",
+        title: "Thoracic Radiography",
+        content: "Deferred — not indicated in Stage 2 unless airway workup is inconclusive.",
+        rows: [
+          {
+            label: "Thoracic Radiography",
+            value: "Deferred — not indicated in Stage 2 unless airway workup is inconclusive.",
+          },
+        ],
+      },
+    ];
+    const dbV2 = makeMockDb({
+      id: "case-peggy-v2-deferred-rad",
+      title: "Peggy",
+      species: "equine",
+      difficulty: "Medium",
+      physical_exam_findings:
+        "Respiratory auscultation (at rest): Normal bronchovesicular lung sounds bilaterally",
+      diagnostic_findings: "",
+      details: "",
+      description: "",
+      condition: "Chronic cough",
+      settings: withStructuredFindings(
+        { selected_persona_roles: ["veterinarian", "veterinary-nurse"] },
+        v2DeferredBlocks,
+      ),
+    });
+    mockRequireUser.mockResolvedValue({
+      user: { id: "u-1" },
+      role: "student",
+      supabase: dbV2,
+      adminSupabase: dbV2,
+    });
+
+    const resHandover = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-v2-deferred-rad",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          isTutorHandover: true,
+          userText: "biochemistry, thoracic radiography",
+          latestUserText: "biochemistry, thoracic radiography",
+        }),
+      }),
+    );
+    expect(resHandover.status).toBe(200);
+    const itemsHandover = ((await resHandover.json()).items ?? []) as Array<{
+      label: string;
+      panelId?: string;
+      value: string;
+    }>;
+    expect(itemsHandover.some((i) => i.panelId === "biochemistry")).toBe(true);
+    expect(
+      itemsHandover.some((i) => i.panelId === "radiography" || /radiograph|deferred/i.test(`${i.label} ${i.value}`)),
+    ).toBe(false);
+
+    // Physical-only latest turn never pulls back a diagnostic block from earlier stage history
+    const resPhysAfterRad = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-v2-deferred-rad",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          userText: "Can I have thoracic radiography?, Can I have respiratory auscultation?",
+          latestUserText: "Can I have respiratory auscultation?",
+        }),
+      }),
+    );
+    expect(resPhysAfterRad.status).toBe(200);
+    const itemsPhysAfterRad = ((await resPhysAfterRad.json()).items ?? []) as Array<{
+      label: string;
+      panelId?: string;
+      value: string;
+    }>;
+    expect(itemsPhysAfterRad.some((i) => /respiratory auscultation/i.test(i.label))).toBe(true);
+    expect(itemsPhysAfterRad.some((i) => i.panelId === "radiography")).toBe(false);
+
+    // Nurse tool catalog explicitly flags BOTH legacy and v2 single-row deferred blocks
+    const bundle = buildNurseFindingsToolDeclarations({
+      personaRoleKey: "veterinary-nurse",
+      structuredFindings: v2DeferredBlocks,
+      stagePermissions: { allowPhysical: true, allowDiagnostics: true },
+    });
+    const desc = bundle?.[0]?.functionDeclarations?.[0]?.description ?? "";
+    expect(desc).toMatch(/thoracic_radiography.*DEFERRED/i);
+    expect(desc).toMatch(/tracheal_auscultation/i);
   });
 });

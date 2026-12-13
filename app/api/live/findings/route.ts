@@ -321,6 +321,7 @@ import {
 } from "@/features/cases/utils/casePersonaFields";
 import { sanitizeTeachingMetaRow } from "@/features/live/utils/lessonMetaText";
 import {
+  isDeferredStructuredBlock,
   isGenericSingleFindingBlock,
   matchStructuredFindings,
   matchStructuredFindingsByIds,
@@ -1277,38 +1278,45 @@ export function physicalEntryMatchesUserText(
     return false;
   }
 
+  const labelIsTracheal = /\b(?:trachea(?:l)?|windpipe|cough\s+reflex|upper\s+airway)\b/.test(normLabel);
+  const labelIsRebreathing = /\brebreath|\bbag\s+test\b/.test(normLabel);
+  const labelIsSinus = /\b(?:sinus(?:es)?|paranasal|facial\s+percuss)/.test(normLabel);
+  const labelIsNasal = /\b(?:nasal|nostrils?|nares)\b/.test(normLabel);
+  const labelIsAbdominal = /\b(?:abdom\w*|gut|bowel|gastrointestin\w*|gi|borborygm\w*|rumen)\b/.test(normLabel);
+  const labelIsLaryngeal = /\b(?:laryn\w*|pharyn\w*|guttural)\b/.test(normLabel);
+
+  // Strict sub-exam isolation so asking for "respiratory auscultation" releases ONLY
+  // lung/thoracic auscultation at rest — never Tracheal auscultation, Rebreathing bag,
+  // Sinus percussion, Nasal discharge, Abdominal auscultation, or Larynx unless requested.
+  if (labelIsTracheal) return userHasTracheal;
+  if (labelIsRebreathing) return userHasRebreathing;
+  if (labelIsSinus) return userHasSinus;
+  if (labelIsNasal) return userHasNasal;
+
   if (userHasRebreathing) {
-    if (normLabel.includes("rebreath") || (labelIsRespiratoryExam && normValue.includes("rebreath"))) {
+    if (labelIsRespiratoryExam && normValue.includes("rebreath")) {
       return true;
     }
   }
   if (userHasTracheal) {
-    if (normLabel.includes("trachea") || normLabel.includes("cough reflex") || (labelIsRespiratoryExam && normValue.includes("trachea"))) {
+    if (labelIsRespiratoryExam && normValue.includes("trachea")) {
       return true;
     }
   }
   if (userHasSinus) {
     if (
-      normLabel.includes("sinus") ||
-      normLabel.includes("paranasal") ||
-      normLabel.includes("facial percuss") ||
-      ((labelIsRespiratoryExam || normLabel.includes("head") || normLabel.includes("upper airway")) &&
-        normValue.includes("sinus"))
+      (labelIsRespiratoryExam || normLabel.includes("head") || normLabel.includes("upper airway")) &&
+      normValue.includes("sinus")
     ) {
       return true;
     }
   }
   if (userHasNasal) {
-    if (
-      normLabel.includes("nasal") ||
-      normLabel.includes("nostril") ||
-      normLabel.includes("nares") ||
-      (labelIsRespiratoryExam && normValue.includes("nasal"))
-    ) {
+    if (labelIsRespiratoryExam && normValue.includes("nasal")) {
       return true;
     }
   }
-  if (userHasLungAuscultation && labelIsRespiratoryExam) {
+  if (userHasLungAuscultation && labelIsRespiratoryExam && !labelIsAbdominal && !labelIsLaryngeal) {
     if (
       normLabel.includes("auscultat") ||
       normLabel.includes("lung") ||
@@ -2606,6 +2614,11 @@ export async function POST(request: Request) {
       semanticPhysKeys.length > 0 &&
       semanticDiagKeys.size === 0 &&
       !isLatestTurnBloodwork;
+    const isPurePhysicalLatestTurn =
+      !isRetryFollowUp &&
+      semanticPhysKeys.length > 0 &&
+      semanticDiagKeys.size === 0 &&
+      !isLatestTurnBloodwork;
     if (hasStructuredFindings) {
       if (requestedReportIds.length > 0) {
         structuredMatchedBlocks = matchStructuredFindingsByIds(structuredFindings, requestedReportIds);
@@ -2613,7 +2626,7 @@ export async function POST(request: Request) {
         if (!isRetryFollowUp && positiveLatestTurn) {
           structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveLatestTurn);
         }
-        if (structuredMatchedBlocks.length === 0 && positiveQuery) {
+        if (structuredMatchedBlocks.length === 0 && positiveQuery && !isPurePhysicalLatestTurn) {
           structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveQuery);
         }
         if (structuredMatchedBlocks.length === 0 && declarativeRelay) {
@@ -2622,6 +2635,14 @@ export async function POST(request: Request) {
             structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveRelay);
           }
         }
+      }
+      // On automatic background Tutor->Nurse handover, never silently auto-release
+      // a DEFERRED test card (e.g. Thoracic Radiography marked deferred) — a student
+      // who genuinely wants a deferred test can ask the Nurse for it directly.
+      if (isTutorHandover && structuredMatchedBlocks.length > 0) {
+        structuredMatchedBlocks = structuredMatchedBlocks.filter(
+          (block) => !isDeferredStructuredBlock(block),
+        );
       }
       diagText = serializeStructuredFindingsToText(structuredMatchedBlocks);
     }
@@ -2713,18 +2734,66 @@ export async function POST(request: Request) {
     }
 
     const personaInstrForCase = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
-    // When authoritative structured blocks matched, parse them directly via
+    // When authoritative structured blocks matched, parse them per block via
     // `structuredFindingEntries` so EVERY row preserves its exact `block.title`
-    // category (e.g. "Broncho-Alveolar Lavage (BAL)") instead of letting legacy
-    // free-text heading heuristics strip categories from hyphenated/bespoke titles.
-    const diagEntries: FindingsEntry[] =
-      diagAllowed && hasStructuredFindings
-        ? structuredMatchedBlocks.length > 0
-          ? structuredFindingEntries(structuredMatchedBlocks)
-          : []
-        : diagAllowed && diagText
-          ? extractDiagPairs(diagText)
-          : [];
+    // category (e.g. "Broncho-Alveolar Lavage (BAL)") AND any stray foreign-modality
+    // row left inside a pasted multi-test master table (e.g. a "| Thoracic Radiography |
+    // ... | Deferred |" row at the bottom of a Biochemistry card) is dropped cleanly.
+    const SPECIFIC_CANONICAL_PANELS = new Set([
+      "haematology",
+      "biochemistry",
+      "coagulation",
+      "blood_gas",
+      "urinalysis",
+      "fwec",
+      "baermann",
+      "tracheal_wash",
+      "bal",
+      "peritoneal_fluid",
+      "pleural_fluid",
+      "synovial_fluid",
+      "csf",
+      "endoscopy",
+      "radiography",
+      "ultrasound",
+      "ecg",
+      "microbiology",
+      "pcr_serology",
+      "biopsy",
+    ]);
+    const diagEntries: FindingsEntry[] = (() => {
+      if (!diagAllowed) return [];
+      if (hasStructuredFindings) {
+        if (structuredMatchedBlocks.length === 0) return [];
+        const out: FindingsEntry[] = [];
+        for (const block of structuredMatchedBlocks) {
+          const blockBasePanel = classifyFindingPanel({
+            label: block.title,
+            source: "diagnostic",
+            category: block.title,
+          }).id.split("::")[0];
+          const blockHasSpecificPanel = SPECIFIC_CANONICAL_PANELS.has(blockBasePanel);
+          for (const entry of structuredFindingEntries([block])) {
+            if (blockHasSpecificPanel) {
+              const entryBasePanel = classifyFindingPanel({
+                label: entry.label,
+                source: "diagnostic",
+                category: entry.category,
+              }).id.split("::")[0];
+              if (
+                SPECIFIC_CANONICAL_PANELS.has(entryBasePanel) &&
+                entryBasePanel !== blockBasePanel
+              ) {
+                continue;
+              }
+            }
+            out.push(entry);
+          }
+        }
+        return out;
+      }
+      return diagText ? extractDiagPairs(diagText) : [];
+    })();
     if (diagAllowed && !hasStructuredFindings && detailsDiagEntries.length > 0) {
       const existingDiagNorms = new Set(
         diagEntries.map((e) => diagEntryIdentityKey(e.label, e.category)).filter(Boolean),

@@ -788,6 +788,33 @@ function containsWholePhrase(haystack: string, phrase: string): boolean {
 }
 
 /**
+ * True when a structured diagnostic block records ONLY a deferred / unperformed
+ * status (e.g. "Thoracic Radiography: Deferred — not indicated at Stage 2")
+ * rather than actual measured clinical findings. Works for both legacy `content`
+ * blocks and single-row v2 JSON `rows` blocks, and ignores non-measurement digits
+ * like "Stage 1" / "Stage 2".
+ */
+export function isDeferredStructuredBlock(
+  block: Pick<StructuredFindingBlock, "content" | "rows">,
+): boolean {
+  const text = structuredFindingText(block).trim();
+  if (!text) return false;
+  const hasDeferredCue =
+    /\b(?:deferred|not\s+(?:yet\s+)?(?:performed|done|indicated|undertaken|requested|obtained|run|completed)|held\s+off|pending\s+(?:later|further)|unperformed|not\s+applicable)\b/i.test(
+      text,
+    );
+  if (!hasDeferredCue) return false;
+  const rows = normalizeFindingRows(block.rows);
+  if (rows.length > 1) return false;
+  if (rows.length === 1 && rows[0].referenceRange) return false;
+  const hasClinicalMeasurement =
+    /\b\d+(?:\.\d+)?\s*(?:%|g\/l|mg\/dl|mmol\/l|umol\/l|µmol\/l|u\/l|iu\/l|epg|bpm|mmhg|l\/l|fl|pg|cm|mm|kg|x\s*10|×\s*10)/i.test(
+      text,
+    );
+  return !hasClinicalMeasurement;
+}
+
+/**
  * Deterministic match of a student request against block ids, titles and
  * aliases. Returns ONLY the specifically requested block(s) — never dragging
  * in unrelated tests (e.g. Thoracic Radiography) via shared generic/anatomical
@@ -870,19 +897,9 @@ export function matchStructuredFindings(
   );
   if (candidates.length === 0) return [];
 
-  const isDeferredProseBlock = (block: StructuredFindingBlock): boolean => {
-    if (block.rows && block.rows.length > 0) return false;
-    const text = structuredFindingText(block);
-    return (
-      /\b(?:deferred|not\s+(?:yet\s+)?(?:performed|done|indicated|undertaken|requested)|held\s+off|pending\s+(?:later|further))\b/i.test(
-        text,
-      ) && !/\d/.test(text)
-    );
-  };
-
   const analyteLabelsByBlock = new Map<string, string>();
   for (const block of clean) {
-    if (isDeferredProseBlock(block)) continue;
+    if (isDeferredStructuredBlock(block)) continue;
     const titleNorm = block.title.trim().toLowerCase();
     const labelParts: string[] = [];
     if (block.rows && block.rows.length > 0) {

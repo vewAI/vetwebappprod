@@ -10,6 +10,7 @@ import {
   type StageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
+import { isDeferredStructuredBlock } from "@/features/cases/models/structuredFindings";
 import { resolveStageDurationMinutes } from "@/features/stages/utils/stageTimer";
 import { stripUrlsAndCitations } from "../utils/resultPanelGrouping";
 import {
@@ -638,7 +639,12 @@ function buildClinicalDataSection(
   }
 
   const structuredFindingTitles = (caseItem.structuredFindings ?? [])
-    .map((block) => (typeof block?.title === "string" ? block.title.trim() : ""))
+    .map((block) => {
+      const title = typeof block?.title === "string" ? block.title.trim() : "";
+      if (!title) return "";
+      const isDeferred = isDeferredStructuredBlock(block);
+      return isDeferred ? `${title} (deferred — do not release unless explicitly requested)` : title;
+    })
     .filter(Boolean);
 
   if (allowDiagnostics && structuredFindingTitles.length > 0) {

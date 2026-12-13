@@ -1220,6 +1220,11 @@ export function LiveSession({
         const requestStageIndex = activeStageIndexRef.current;
         const stageSnapshot = currentStageRef.current;
         const parsed = parseReleaseFindingsToolArgs(call.args);
+        console.log("[findings-tool] release_findings:", {
+          reportIds: parsed.reportIds,
+          diagnosticTests: parsed.diagnosticTests,
+          physicalParameters: parsed.physicalParameters,
+        });
         const stageClinicalMsgs = currentStageClinicalMsgsRef.current;
         const turnMsgId =
           stageClinicalMsgs.length > 0

@@ -1,4 +1,5 @@
 import {
+  isDeferredStructuredBlock,
   isGenericSingleFindingBlock,
   normalizeStructuredFindings,
   slugifyFindingId,
@@ -188,12 +189,18 @@ export function buildNurseFindingsToolDeclarations(params: {
     "Call this tool BEFORE confirming aloud whenever the student asks for any exam measurement, vital sign, or lab/diagnostic test, or asks you to check/update the Result Panel.",
     "Pass ONLY the exact items the student explicitly requested in this turn — NEVER bundle unrequested tests and NEVER include deferred, optional, or not-yet-indicated tests (such as radiography when only biochemistry was requested).",
     "If the wording is genuinely ambiguous — a bare 'rectal' (temperature or palpation), a bare 'trachea' (auscultation or wash), or a bare 'auscultation' (lungs or heart) — do NOT call this tool yet: ask ONE short clarifying question first.",
-    "Use thoracic_auscultation ONLY for respiratory/lung auscultation and cardiac_auscultation ONLY when heart auscultation or murmurs were explicitly requested — never pair cardiac_auscultation with respiratory auscultation unless both were asked.",
+    "Keep auscultation sub-exams strictly separate: use thoracic_auscultation ONLY for lung/respiratory auscultation at rest, cardiac_auscultation ONLY when heart auscultation or murmurs were requested, tracheal_auscultation ONLY when tracheal auscultation/pinch/cough reflex was requested, and rebreathing ONLY when a rebreathing bag exam was requested — NEVER bundle cardiac_auscultation, tracheal_auscultation, or rebreathing with thoracic_auscultation unless explicitly asked.",
   ];
 
   if (hasStructured) {
     const blockIds = cleanBlocks.map((b) => b.id);
-    const catalog = cleanBlocks.map((b) => `${b.id} (${b.title})`).join(", ");
+    const catalog = cleanBlocks
+      .map((b) =>
+        isDeferredStructuredBlock(b)
+          ? `${b.id} (${b.title} — DEFERRED; do NOT select unless student explicitly asks for ${b.title})`
+          : `${b.id} (${b.title})`,
+      )
+      .join(", ");
     descParts.push(`Available structured diagnostic report_ids: ${catalog}.`);
     properties.report_ids = {
       type: "ARRAY",
