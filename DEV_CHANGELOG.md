@@ -49,6 +49,11 @@ Every completed change must be logged chronologically using this structure. Use 
 
 ## 🪵 Changelog History
 
+### [2026-12-13 00:52 Europe/London] Tests for Add row, Remove row and block status — (Requested by: Ignacio; Tool: Claude Code)
+- **Context / Problem:** The editable rows table was only checked by hand in the browser. Nothing in the suite covered Add row, Remove row, or the block status that must follow the rows.
+- **Action Taken:** Added 3 tests to `features/cases/__tests__/structuredFindingsEditor.test.tsx`, with two helpers that click a button by its text and a row button by its `aria-label`. The tests check that Add row appends the `New value` row and clears the block status, that Remove row restores the previous count, the previous status and the previous text, and that removing the abnormal row of a two-row block turns the block status from `abnormal` to `normal`.
+- **Verification:** `npx tsc --noEmit` passed with 0 errors. `npx vitest run features/cases` passed (7 files, 57 tests, 6 of them in the editor file).
+
 ### [2026-12-13 00:44 Europe/London] Findings rows table: mobile width and header contrast — (Requested by: Ignacio; Tool: Claude Code)
 - **Context / Problem:** A browser check of the rows table on a 390 px viewport showed the four columns squeezed to about 33 px, so labels and values were cut off. The column headers were also too faint, and the read-only variant (case viewer) told the author to check values it cannot edit.
 - **Action Taken:** In `features/cases/components/structured-findings-editor.tsx` the rows table gained `min-w-[640px]` inside the existing horizontal scroll wrapper, so narrow screens scroll instead of collapsing the columns. The header row uses `font-medium text-foreground/70`, and the hint under the table now reads "The live panel reads these values first." in read-only mode. No other file changed.

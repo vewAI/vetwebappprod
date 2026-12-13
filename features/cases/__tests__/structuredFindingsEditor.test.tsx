@@ -29,6 +29,22 @@ function renderEditor(onChange: (blocks: StructuredFindingBlock[]) => void, bloc
   });
 }
 
+function clickByText(text: string) {
+  const button = [...container.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === text,
+  );
+  expect(button).not.toBeUndefined();
+  act(() => button?.click());
+}
+
+function clickRemoveRow(rowNumber: number, testTitle = "CBC") {
+  const button = container.querySelector<HTMLButtonElement>(
+    `button[aria-label="Remove row ${rowNumber} from ${testTitle}"]`,
+  );
+  expect(button).not.toBeNull();
+  act(() => button?.click());
+}
+
 beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -66,6 +82,65 @@ describe("StructuredFindingsEditor rows", () => {
     expect(block.status).toBe("abnormal");
     // The readable text follows the rows, so legacy readers cannot show the old value.
     expect(block.content).toBe("WBC: 13.3 × 10⁹/L (5.5–12.5 × 10⁹/L)");
+  });
+
+  it("adds a row and clears the block status until the new row has a range", () => {
+    let received: StructuredFindingBlock[] = [];
+    renderEditor((next) => {
+      received = next;
+    });
+
+    clickByText("+ Add row");
+
+    const block = received[0];
+    expect(block.rows).toHaveLength(2);
+    expect(block.rows?.[1]).toMatchObject({ label: "New value", value: "" });
+    // The new row has no range, so the block cannot claim to be normal.
+    expect(block.status).toBeUndefined();
+    expect(block.content).toContain("New value");
+  });
+
+  it("removes the added row, restores the count and the block status", () => {
+    let received: StructuredFindingBlock[] = [];
+    renderEditor((next) => {
+      received = next;
+    });
+    clickByText("+ Add row");
+    expect(received[0].rows).toHaveLength(2);
+
+    renderEditor((next) => {
+      received = next;
+    }, [received[0]]);
+    clickRemoveRow(2);
+
+    const block = received[0];
+    expect(block.rows).toHaveLength(1);
+    expect(block.rows?.[0]).toMatchObject({ label: "WBC", status: "normal" });
+    expect(block.status).toBe("normal");
+    expect(block.content).not.toContain("New value");
+  });
+
+  it("recalculates the block status when the abnormal row is removed", () => {
+    const blocks = parseDiagnosticFindingsText(
+      [
+        "CBC",
+        "Parameter\tResult\tReference range",
+        "WBC\t13.3 × 10⁹/L\t5.5–12.5 × 10⁹/L",
+        "PCV\t38%\t32–52%",
+      ].join("\n"),
+    );
+    expect(blocks[0].status).toBe("abnormal");
+
+    let received: StructuredFindingBlock[] = [];
+    renderEditor((next) => {
+      received = next;
+    }, blocks);
+    clickRemoveRow(1);
+
+    const block = received[0];
+    expect(block.rows).toHaveLength(1);
+    expect(block.rows?.[0]).toMatchObject({ label: "PCV", status: "normal" });
+    expect(block.status).toBe("normal");
   });
 
   it("drops the status when the author clears the reference range", () => {
