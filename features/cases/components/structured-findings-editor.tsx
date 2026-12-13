@@ -245,9 +245,9 @@ export function StructuredFindingsEditor({
                 )}
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-xs">
+                <table className="w-full min-w-[640px] border-collapse text-xs">
                   <thead>
-                    <tr className="text-left text-[11px] text-muted-foreground">
+                    <tr className="text-left text-[11px] font-medium text-foreground/70">
                       <th className="pb-1 pr-2 font-medium">Test / label</th>
                       <th className="pb-1 pr-2 font-medium">Value</th>
                       <th className="pb-1 pr-2 font-medium">Reference range</th>
@@ -313,7 +313,9 @@ export function StructuredFindingsEditor({
                 </table>
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Check these values before you save; the live panel reads them first. Editing the text clears them.
+                {readOnly
+                  ? "The live panel reads these values first."
+                  : "Check these values before you save; the live panel reads them first. Editing the text clears them."}
               </p>
             </div>
           ) : null}
