@@ -380,7 +380,12 @@ function leadingNumber(raw: string | undefined): number | null {
 }
 
 /** Compares a value with its authored range; returns nothing when it cannot. */
-function statusAgainstRange(value: string, range: string): StructuredFindingStatus | undefined {
+export function computeFindingStatus(
+  value: string,
+  referenceRange?: string,
+): StructuredFindingStatus | undefined {
+  const range = (referenceRange ?? "").trim();
+  if (!range) return undefined;
   const v = leadingNumber(value);
   if (v === null) return undefined;
   const nums = (range.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
@@ -393,6 +398,20 @@ function statusAgainstRange(value: string, range: string): StructuredFindingStat
   const low = Math.min(nums[0], nums[1]);
   const high = Math.max(nums[0], nums[1]);
   return v >= low && v <= high ? "normal" : "abnormal";
+}
+
+/**
+ * Block status from its rows: `abnormal` if any value is outside its range,
+ * `normal` only when every row has a status, otherwise nothing.
+ */
+export function statusFromFindingRows(
+  rows: StructuredFindingRow[] | undefined,
+): StructuredFindingStatus | undefined {
+  if (!rows || rows.length === 0) return undefined;
+  if (rows.some((row) => row.status === "abnormal")) return "abnormal";
+  return rows.every((row) => row.status === "normal" || row.status === "unknown")
+    ? "normal"
+    : undefined;
 }
 
 /**
@@ -423,7 +442,7 @@ export function rowsFromTabTable(content: string): StructuredFindingRow[] {
     }
 
     const referenceRange = cells[2] && !/^[-–—]+$/.test(cells[2]) ? cells[2] : undefined;
-    const status = referenceRange ? statusAgainstRange(cells[1], referenceRange) : undefined;
+    const status = computeFindingStatus(cells[1], referenceRange);
     rows.push({
       label: cells[0],
       value: cells[1],
@@ -582,13 +601,7 @@ export function parseDiagnosticFindingsText(text: string): StructuredFindingBloc
       }
       seen.add(id);
       const rows = rowsFromTabTable(content);
-      const statuses = rows.map((row) => row.status).filter(Boolean);
-      const status: StructuredFindingStatus | undefined =
-        rows.length > 0 && statuses.length === rows.length
-          ? statuses.includes("abnormal")
-            ? "abnormal"
-            : "normal"
-          : undefined;
+      const status = statusFromFindingRows(rows);
       const compartment = compartmentForTitle(title);
       return {
         id,

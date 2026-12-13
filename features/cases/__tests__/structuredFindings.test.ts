@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeFindingStatus,
   isGenericSingleFindingBlock,
   matchStructuredFindings,
   normalizeStructuredFindings,
@@ -8,6 +9,7 @@ import {
   serializeStructuredFindingsToText,
   slugifyFindingId,
   structuredFindingEntries,
+  statusFromFindingRows,
   structuredFindingText,
   withStructuredFindings,
   type StructuredFindingBlock,
@@ -182,6 +184,27 @@ describe("structured diagnostic findings", () => {
     // Analyte-only request finds the block that owns it.
     const analyte = matchStructuredFindings(blocks, "was creatinine high?");
     expect(analyte.map((block) => block.id)).toEqual(["biochemistry"]);
+  });
+
+  it("computes a row status from its value and range, and nothing when it cannot", () => {
+    expect(computeFindingStatus("38%", "32–52%")).toBe("normal");
+    expect(computeFindingStatus("13.3 × 10⁹/L", "5.5–12.5 × 10⁹/L")).toBe("abnormal");
+    expect(computeFindingStatus("25 U/L", "<30 U/L")).toBe("normal");
+    expect(computeFindingStatus("present", "32–52%")).toBeUndefined();
+    expect(computeFindingStatus("38%", "")).toBeUndefined();
+  });
+
+  it("derives the block status from its rows", () => {
+    expect(statusFromFindingRows([{ label: "PCV", value: "38%", status: "normal" }])).toBe("normal");
+    expect(
+      statusFromFindingRows([
+        { label: "PCV", value: "38%", status: "normal" },
+        { label: "WBC", value: "13.3", status: "abnormal" },
+      ]),
+    ).toBe("abnormal");
+    // One row without a status means the block cannot claim to be normal.
+    expect(statusFromFindingRows([{ label: "PCV", value: "38%" }])).toBeUndefined();
+    expect(statusFromFindingRows([])).toBeUndefined();
   });
 
   it("keeps fluid report sub-sections in one block and turns a tab table into rows", () => {

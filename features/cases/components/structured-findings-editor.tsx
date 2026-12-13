@@ -5,14 +5,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  computeFindingStatus,
   createEmptyFindingBlock,
-  formatFindingRow,
   matchStructuredFindings,
   normalizeStructuredFindings,
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
+  statusFromFindingRows,
   structuredFindingText,
   type StructuredFindingBlock,
+  type StructuredFindingRow,
 } from "@/features/cases/models/structuredFindings";
 
 type StructuredFindingsEditorProps = {
@@ -69,6 +71,47 @@ export function StructuredFindingsEditor({
 
   const add = () => {
     onChange([...cleanBlocks, createEmptyFindingBlock(cleanBlocks.length + 1)]);
+  };
+
+  /**
+   * Writes rows back and keeps `content` in step, so a legacy reader shows the
+   * reviewed values and the live panel (which reads rows first) cannot drift.
+   */
+  const applyRows = (index: number, rows: StructuredFindingRow[]) => {
+    const block = cleanBlocks[index];
+    if (!block) return;
+    if (rows.length === 0) {
+      update(index, { rows: undefined, status: undefined });
+      return;
+    }
+    const status = statusFromFindingRows(rows);
+    onChange(
+      cleanBlocks.map((item, i) =>
+        i === index
+          ? { ...item, rows, status, content: structuredFindingText({ content: item.content, rows }) }
+          : item,
+      ),
+    );
+  };
+
+  const updateRow = (index: number, rowIndex: number, patch: Partial<StructuredFindingRow>) => {
+    const rows = (cleanBlocks[index]?.rows ?? []).map((row, i) => {
+      if (i !== rowIndex) return row;
+      const next = { ...row, ...patch };
+      return { ...next, status: computeFindingStatus(next.value, next.referenceRange) };
+    });
+    applyRows(index, rows);
+  };
+
+  const removeRow = (index: number, rowIndex: number) => {
+    applyRows(
+      index,
+      (cleanBlocks[index]?.rows ?? []).filter((_, i) => i !== rowIndex),
+    );
+  };
+
+  const addRow = (index: number) => {
+    applyRows(index, [...(cleanBlocks[index]?.rows ?? []), { label: "New value", value: "" }]);
   };
 
   const split = (text: string) => {
@@ -189,23 +232,88 @@ export function StructuredFindingsEditor({
           </div>
           {block.rows && block.rows.length > 0 ? (
             <div className="rounded-md border border-border bg-muted/30 p-2">
-              <p className="mb-1 text-[11px] font-medium text-muted-foreground">
-                Structured rows ({block.rows.length})
-                {block.compartment ? ` — compartment: ${block.compartment}` : ""}
-                {block.status ? ` — status: ${block.status}` : ""}
-              </p>
-              <ul className="space-y-0.5 text-xs">
-                {block.rows.map((row, rowIndex) => (
-                  <li key={`${block.id}-row-${rowIndex}`} className="flex flex-wrap gap-2">
-                    <span>{formatFindingRow(row)}</span>
-                    {row.status ? (
-                      <span className="text-muted-foreground">[{row.status}]</span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Structured rows ({block.rows.length})
+                  {block.compartment ? ` — compartment: ${block.compartment}` : ""}
+                  {block.status ? ` — status: ${block.status}` : ""}
+                </p>
+                {!readOnly && (
+                  <Button type="button" size="sm" variant="outline" onClick={() => addRow(index)}>
+                    + Add row
+                  </Button>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="text-left text-[11px] text-muted-foreground">
+                      <th className="pb-1 pr-2 font-medium">Test / label</th>
+                      <th className="pb-1 pr-2 font-medium">Value</th>
+                      <th className="pb-1 pr-2 font-medium">Reference range</th>
+                      <th className="pb-1 pr-2 font-medium">Status</th>
+                      {!readOnly && (
+                        <th className="pb-1 font-medium">
+                          <span className="sr-only">Remove row</span>
+                        </th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {block.rows.map((row, rowIndex) => (
+                      <tr key={`${block.id}-row-${rowIndex}`} className="align-top">
+                        <td className="py-0.5 pr-2">
+                          <Input
+                            value={row.label}
+                            readOnly={readOnly}
+                            aria-label={`Row ${rowIndex + 1} label in ${block.title || "this test"}`}
+                            onChange={(e) => updateRow(index, rowIndex, { label: e.target.value })}
+                            className="h-8 text-xs"
+                          />
+                        </td>
+                        <td className="py-0.5 pr-2">
+                          <Input
+                            value={row.value}
+                            readOnly={readOnly}
+                            aria-label={`Row ${rowIndex + 1} value in ${block.title || "this test"}`}
+                            onChange={(e) => updateRow(index, rowIndex, { value: e.target.value })}
+                            className="h-8 text-xs"
+                          />
+                        </td>
+                        <td className="py-0.5 pr-2">
+                          <Input
+                            value={row.referenceRange ?? ""}
+                            readOnly={readOnly}
+                            aria-label={`Row ${rowIndex + 1} reference range in ${block.title || "this test"}`}
+                            onChange={(e) =>
+                              updateRow(index, rowIndex, {
+                                referenceRange: e.target.value.trim() ? e.target.value : undefined,
+                              })
+                            }
+                            className="h-8 text-xs"
+                          />
+                        </td>
+                        <td className="py-1.5 pr-2 text-muted-foreground">{row.status ?? "—"}</td>
+                        {!readOnly && (
+                          <td className="py-0.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              aria-label={`Remove row ${rowIndex + 1} from ${block.title || "this test"}`}
+                              onClick={() => removeRow(index, rowIndex)}
+                            >
+                              ×
+                            </Button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                The live panel reads these rows first. Editing the text clears them.
+                Check these values before you save; the live panel reads them first. Editing the text clears them.
               </p>
             </div>
           ) : null}
