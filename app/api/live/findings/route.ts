@@ -1069,7 +1069,28 @@ export function canonicalKeysForLabel(label: string): string[] {
   if (keys.includes("heart_rate") && !normalizedLabel.includes("pulse")) {
     return keys.filter((k) => k !== "pulse" && k !== "digital_pulse");
   }
-  return keys;
+  // Never let generic "auscultation" cross-match specific organ auscultation labels
+  // (e.g. "Respiratory auscultation" vs "Cardiac auscultation" vs "Tracheal auscultation").
+  let filtered = keys;
+  if (
+    filtered.includes("auscultation") &&
+    (filtered.includes("thoracic_auscultation") ||
+      filtered.includes("cardiac_auscultation") ||
+      filtered.includes("tracheal_auscultation") ||
+      filtered.includes("rebreathing"))
+  ) {
+    filtered = filtered.filter((k) => k !== "auscultation");
+  }
+  if (filtered.includes("temperature") && !normalizedLabel.includes("palp")) {
+    filtered = filtered.filter((k) => k !== "rectal_palpation");
+  }
+  if (
+    filtered.includes("thoracic_auscultation") &&
+    !/\brate\b|\brr\b/.test(normalizedLabel)
+  ) {
+    filtered = filtered.filter((k) => k !== "respiratory_rate");
+  }
+  return filtered;
 }
 
 const CLINICAL_SHORT_WORDS = new Set([
@@ -1246,6 +1267,13 @@ export function physicalEntryMatchesUserText(
     !/\b(?:respiratory\s+(?:exam|system|auscultat|findings|tract|sounds))\b/i.test(normUserAscii);
 
   if (labelIsRespiratoryExam && userAskedOnlyRespRate) {
+    return false;
+  }
+  const userHasRespRate =
+    /\b(?:respiratory\s+rate|resp(?:iration)?\s+rate|breathing\s+rate|respiration\s+count|\brr\b|\btpr\b|vitals?|vital\s+signs?|breaths?(?:\s+per\s+min)?|respiratory\s+and\s+heart\s+rate|heart\s+and\s+respiratory\s+rate)\b/i.test(
+      normUserAscii,
+    );
+  if (labelIsRespiratoryRate && (userHasLungAuscultation || /\brespiratory\s+effort\b/i.test(normUserAscii)) && !userHasRespRate) {
     return false;
   }
 
@@ -2572,10 +2600,16 @@ export async function POST(request: Request) {
     const hasStructuredFindings =
       diagAllowed && structuredFindings.length > 0 && !isGenericSingleFindingBlock(structuredFindings);
     let structuredMatchedBlocks: StructuredFindingBlock[] = [];
+    const isPhysicalOnlyToolCall =
+      isToolCall &&
+      requestedReportIds.length === 0 &&
+      semanticPhysKeys.length > 0 &&
+      semanticDiagKeys.size === 0 &&
+      !isLatestTurnBloodwork;
     if (hasStructuredFindings) {
       if (requestedReportIds.length > 0) {
         structuredMatchedBlocks = matchStructuredFindingsByIds(structuredFindings, requestedReportIds);
-      } else if (!isPureAvailability) {
+      } else if (!isPureAvailability && !isPhysicalOnlyToolCall) {
         if (!isRetryFollowUp && positiveLatestTurn) {
           structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveLatestTurn);
         }
@@ -2638,17 +2672,19 @@ export async function POST(request: Request) {
     const allowedPhysKeys = new Set(Object.keys(PHYS_SYNONYMS));
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
     // Bare "auscultation" without a specific organ modifier covers both thoracic and cardiac
-    // auscultation (kept out of PHYS_SYNONYMS so canonicalKeysForLabel("Respiratory auscultation")
-    // stays strictly ["thoracic_auscultation"]).
+    // auscultation; strip generic "auscultation" afterward so it never cross-matches another
+    // organ's auscultation label when a specific organ (e.g. respiratory auscultation) was asked.
     if (
       (requested.canonical ?? []).includes("auscultation") &&
       !requestedCanonical.has("thoracic_auscultation") &&
       !requestedCanonical.has("cardiac_auscultation") &&
-      !requestedCanonical.has("tracheal_auscultation")
+      !requestedCanonical.has("tracheal_auscultation") &&
+      !requestedCanonical.has("rebreathing")
     ) {
       requestedCanonical.add("thoracic_auscultation");
       requestedCanonical.add("cardiac_auscultation");
     }
+    requestedCanonical.delete("auscultation");
 
     const physEntries = extractFindingsEntries(physText);
     if (detailsPhysEntries.length > 0) {

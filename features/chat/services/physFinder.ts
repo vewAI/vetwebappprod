@@ -661,6 +661,28 @@ export function parseRequestedKeys(text: string): RequestedKeys {
       ) {
         continue;
       }
+      // Asking for a specific organ auscultation ("respiratory auscultation", "thoracic auscultation",
+      // "cardiac auscultation", "tracheal auscultation") must NOT also add bare "auscultation"
+      // (which expands to both lungs AND heart!).
+      if (
+        c === "auscultation" &&
+        (canonical.includes("thoracic_auscultation") ||
+          canonical.includes("cardiac_auscultation") ||
+          canonical.includes("tracheal_auscultation") ||
+          canonical.includes("rebreathing"))
+      ) {
+        continue;
+      }
+      // Asking for "respiratory auscultation" or "respiratory effort" must NOT also pull in
+      // respiratory rate unless the student actually asked for rate / RR / breaths.
+      if (
+        c === "respiratory_rate" &&
+        (plain === "respiratory" || plain === "resp") &&
+        (canonical.includes("thoracic_auscultation") || canonical.includes("respiratory_effort")) &&
+        !/\b(?:rate|rr|breaths?|frequency|bpm|per\s+min)\b/i.test(normText)
+      ) {
+        continue;
+      }
       // If user said "sinus percussion" / "thoracic percussion", do not leak abdominal percussion
       if (
         c === "abdomen" &&
@@ -712,6 +734,26 @@ export function parseRequestedKeys(text: string): RequestedKeys {
   ) {
     const hrIdx = canonical.indexOf("heart_rate");
     if (hrIdx !== -1) canonical.splice(hrIdx, 1);
+  }
+  // Disambiguate specific organ auscultation vs bare "auscultation" and vs "respiratory_rate"
+  if (
+    canonical.includes("auscultation") &&
+    (canonical.includes("thoracic_auscultation") ||
+      canonical.includes("cardiac_auscultation") ||
+      canonical.includes("tracheal_auscultation") ||
+      canonical.includes("rebreathing"))
+  ) {
+    const idx = canonical.indexOf("auscultation");
+    if (idx !== -1) canonical.splice(idx, 1);
+  }
+  if (
+    canonical.includes("respiratory_rate") &&
+    (canonical.includes("thoracic_auscultation") || canonical.includes("respiratory_effort")) &&
+    !isTprPhrase &&
+    !/\b(?:rate|rr|r\s+r|breaths?|frequency|bpm|per\s+min|vitals?|obs|exam)\b/i.test(normText)
+  ) {
+    const idx = canonical.indexOf("respiratory_rate");
+    if (idx !== -1) canonical.splice(idx, 1);
   }
 
   // Disambiguate digital_pulse vs peripheral pulse:

@@ -553,8 +553,11 @@ export function LiveSession({
   revealedFindingsRef.current = revealedFindings;
   const cancelledToolCallIdsRef = useRef<Set<string>>(new Set());
   // User turn already released by the `release_findings` tool: the transcript
-  // keyword matcher must not run in parallel for that same turn.
+  // keyword matcher must not run in parallel for that same turn (including when
+  // the voice transcript bubble finishes appending slightly after the tool call).
   const toolHandledMsgIdRef = useRef<string>("");
+  const toolHandledAtRef = useRef<number>(0);
+  const toolHandledStageRef = useRef<number>(-1);
 
   const hasStageResultsFromNurse = useMemo(
     () =>
@@ -886,6 +889,10 @@ export function LiveSession({
             lastClinicalMsgId: snapshotLastMsg?.id ?? "",
             toolHandledMsgId: toolHandledMsgIdRef.current,
             isRetryOrPanelFollowUp: isRetryOrRelayUserMsg,
+            toolHandledAtMs: toolHandledAtRef.current,
+            nowMs: Date.now(),
+            toolHandledStageIndex: toolHandledStageRef.current,
+            currentStageIndex: requestStageIndex,
           })
         ) {
           findingsSignatureRef.current = signature;
@@ -1220,6 +1227,21 @@ export function LiveSession({
             : "";
         const query = buildFindingsQueryFromToolArgs(parsed, structuredFindingsRef.current);
 
+        // Cancel any pending debounced transcript lookup immediately and mark this
+        // stage turn as tool-owned while the lookup runs so voice transcription tail
+        // updates never race the tool call.
+        if (query.hasAnyRequest) {
+          toolHandledAtRef.current = Date.now();
+          toolHandledStageRef.current = requestStageIndex;
+          if (turnMsgId) {
+            toolHandledMsgIdRef.current = turnMsgId;
+          }
+          if (findingsTimerRef.current) {
+            clearTimeout(findingsTimerRef.current);
+            findingsTimerRef.current = null;
+          }
+        }
+
         if (!query.hasAnyRequest) {
           responses.push({
             id: call.id,
@@ -1290,9 +1312,17 @@ export function LiveSession({
             continue;
           }
 
-          // Tool-first: this turn is now owned by the tool. Remember it so the
-          // transcript matcher skips it, and drop any pending debounced lookup.
-          toolHandledMsgIdRef.current = turnMsgId;
+          // Tool-first: this turn is now owned by the tool. Refresh the latest clinical
+          // message ID (in case the voice transcript arrived while the fetch was in flight)
+          // and drop any pending debounced lookup.
+          const latestStageClinicalMsgs = currentStageClinicalMsgsRef.current;
+          const latestTurnMsgId =
+            latestStageClinicalMsgs.length > 0
+              ? latestStageClinicalMsgs[latestStageClinicalMsgs.length - 1].id
+              : turnMsgId;
+          toolHandledMsgIdRef.current = latestTurnMsgId || turnMsgId;
+          toolHandledAtRef.current = Date.now();
+          toolHandledStageRef.current = requestStageIndex;
           if (findingsTimerRef.current) {
             clearTimeout(findingsTimerRef.current);
             findingsTimerRef.current = null;

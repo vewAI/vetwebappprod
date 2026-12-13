@@ -10,6 +10,12 @@ import {
 } from "@/features/cases/models/structuredFindings";
 import { groupFindingsIntoPanels } from "@/features/live/utils/resultPanelGrouping";
 import { TestResultsPanel, type RevealedFinding } from "@/features/live/components/test-results-panel";
+import { parseRequestedKeys } from "@/features/chat/services/physFinder";
+import {
+  PHYSICAL_PARAMETER_IDS,
+  parseReleaseFindingsToolArgs,
+} from "@/features/live/services/liveFindingsTool";
+import { wasTurnHandledByFindingsTool } from "@/features/live/utils/findingsLookupState";
 
 const mockRequireUser = vi.fn();
 const mockConsumeRateLimit = vi.fn();
@@ -506,5 +512,157 @@ describe("Live UI controls, deferred radiography isolation, Haematology directiv
       el.textContent?.trim(),
     );
     expect(tabs).toEqual(["All", "Haematology", "BAL"]);
+  });
+
+  it("6. Asking for respiratory auscultation NEVER leaks Cardiac auscultation or deferred Thoracic Radiography", async () => {
+    // Generic bare "auscultation" is excluded from the closed tool enum; "respiratory auscultation" maps to thoracic_auscultation
+    expect(PHYSICAL_PARAMETER_IDS).not.toContain("auscultation");
+    expect(
+      parseReleaseFindingsToolArgs({ physical_parameters: ["respiratory auscultation"] })
+        .physicalParameters,
+    ).toEqual(["thoracic_auscultation"]);
+    expect(parseRequestedKeys("respiratory auscultation").canonical).toEqual([
+      "thoracic_auscultation",
+    ]);
+
+    // Prose words ("auscultation", "crackles", "airway", "cough") in a deferred Radiography card must NEVER match
+    const blocksWithProseRad = [
+      ...PEGGY_BLOCKS.filter((b) => b.id !== "thoracic_radiography"),
+      {
+        id: "thoracic_radiography",
+        title: "Thoracic Radiography",
+        content:
+          "Deferred unless airway cytology is inconclusive or crackles persist on auscultation and cough worsens.",
+      },
+    ];
+    expect(
+      matchStructuredFindings(blocksWithProseRad, "Can I have respiratory auscultation?"),
+    ).toEqual([]);
+    expect(matchStructuredFindings(blocksWithProseRad, "Any crackles or cough?")).toEqual([]);
+    expect(matchStructuredFindings(blocksWithProseRad, "Let us check the airway")).toEqual([]);
+    // Genuine analyte label lookup still works
+    expect(
+      matchStructuredFindings(blocksWithProseRad, "What was the albumin?").map((b) => b.id),
+    ).toEqual(["biochemistry"]);
+
+    // End-to-end /api/live/findings check: asking for respiratory auscultation returns ONLY respiratory auscultation
+    const caseRow = {
+      id: "case-peggy-resp-ausc",
+      title: "Peggy",
+      species: "equine",
+      difficulty: "Medium",
+      physical_exam_findings: [
+        "Respiratory auscultation (at rest): Normal bronchovesicular lung sounds bilaterally; no crackles or wheezes",
+        "Cardiac auscultation: Regular rhythm, clear S1/S2 heart sounds bilaterally; no murmurs",
+        "Respiratory rate: 16 breaths/min",
+      ].join("\n"),
+      diagnostic_findings: "",
+      details: "",
+      description: "",
+      condition: "Chronic cough",
+      settings: withStructuredFindings(
+        { selected_persona_roles: ["veterinarian", "veterinary-nurse"] },
+        blocksWithProseRad,
+      ),
+    };
+    const db = makeMockDb(caseRow);
+    mockRequireUser.mockResolvedValue({
+      user: { id: "u-1" },
+      role: "student",
+      supabase: db,
+      adminSupabase: db,
+    });
+
+    const { POST } = await import("@/app/api/live/findings/route");
+
+    // 6a) Transcript path ("Can I have respiratory auscultation?")
+    const resTranscript = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-resp-ausc",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          userText: "Can I have respiratory auscultation?",
+          latestUserText: "Can I have respiratory auscultation?",
+        }),
+      }),
+    );
+    expect(resTranscript.status).toBe(200);
+    const dataTranscript = await resTranscript.json();
+    const itemsTranscript = dataTranscript.items as Array<{
+      label: string;
+      panelId?: string;
+      value: string;
+    }>;
+    expect(itemsTranscript.some((i) => /respiratory auscultation/i.test(i.label))).toBe(true);
+    expect(itemsTranscript.some((i) => /cardiac|heart|murmur/i.test(`${i.label} ${i.value}`))).toBe(
+      false,
+    );
+    expect(itemsTranscript.some((i) => /respiratory rate/i.test(i.label))).toBe(false);
+    expect(
+      itemsTranscript.some((i) => i.panelId === "radiography" || /radiograph|deferred/i.test(`${i.label} ${i.value}`)),
+    ).toBe(false);
+
+    // 6b) Tool-call path (physical_parameters: ["thoracic_auscultation"])
+    const resTool = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-resp-ausc",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          isToolCall: true,
+          requestedReportIds: [],
+          userText: "thoracic auscultation",
+          latestUserText: "thoracic auscultation",
+        }),
+      }),
+    );
+    expect(resTool.status).toBe(200);
+    const dataTool = await resTool.json();
+    const itemsTool = dataTool.items as Array<{ label: string; panelId?: string; value: string }>;
+    expect(itemsTool.some((i) => /respiratory auscultation/i.test(i.label))).toBe(true);
+    expect(itemsTool.some((i) => /cardiac|heart|murmur/i.test(`${i.label} ${i.value}`))).toBe(false);
+    expect(
+      itemsTool.some((i) => i.panelId === "radiography" || /radiograph|deferred/i.test(`${i.label} ${i.value}`)),
+    ).toBe(false);
+
+    // 6c) Voice-transcript timing race grace window in wasTurnHandledByFindingsTool
+    expect(
+      wasTurnHandledByFindingsTool({
+        lastClinicalMsgId: "msg-late-transcript",
+        toolHandledMsgId: "msg-prev",
+        toolHandledAtMs: 10_000,
+        nowMs: 10_600,
+        toolHandledStageIndex: 1,
+        currentStageIndex: 1,
+      }),
+    ).toBe(true);
+    expect(
+      wasTurnHandledByFindingsTool({
+        lastClinicalMsgId: "msg-later-turn",
+        toolHandledMsgId: "msg-prev",
+        toolHandledAtMs: 10_000,
+        nowMs: 15_000,
+        toolHandledStageIndex: 1,
+        currentStageIndex: 1,
+      }),
+    ).toBe(false);
+    expect(
+      wasTurnHandledByFindingsTool({
+        lastClinicalMsgId: "msg-late-transcript",
+        toolHandledMsgId: "msg-prev",
+        toolHandledAtMs: 10_000,
+        nowMs: 10_600,
+        toolHandledStageIndex: 1,
+        currentStageIndex: 1,
+        isRetryOrPanelFollowUp: true,
+      }),
+    ).toBe(false);
   });
 });

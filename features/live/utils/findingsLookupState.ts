@@ -99,16 +99,41 @@ export function shouldSkipFindingsLookup(params: {
  * True when the `release_findings` tool already released the results for the
  * current user turn. The transcript keyword matcher then stays idle, so it can
  * never add lookalike rows (rectal temperature vs rectal palpation, tracheal
- * auscultation vs tracheal wash) on top of the tool's canonical release.
+ * auscultation vs tracheal wash, or prose-matched radiography) on top of the
+ * tool's canonical release.
+ *
+ * Also covers the real-time voice transcription race where Gemini Live fires
+ * `release_findings` a fraction of a second before the user's new transcript
+ * bubble finishes appending: when `toolHandledAtMs` is within `graceWindowMs`
+ * (default 2500 ms) on the same stage and `lastClinicalMsgId` is not the older
+ * pre-turn message, the duplicate transcript lookup is skipped cleanly.
  */
 export function wasTurnHandledByFindingsTool(params: {
   lastClinicalMsgId: string;
   toolHandledMsgId: string;
   isRetryOrPanelFollowUp?: boolean;
+  toolHandledAtMs?: number;
+  nowMs?: number;
+  toolHandledStageIndex?: number;
+  currentStageIndex?: number;
+  graceWindowMs?: number;
 }): boolean {
   if (params.isRetryOrPanelFollowUp) return false;
-  if (!params.toolHandledMsgId) return false;
-  return params.toolHandledMsgId === params.lastClinicalMsgId;
+  if (params.toolHandledMsgId && params.toolHandledMsgId === params.lastClinicalMsgId) {
+    return true;
+  }
+  if (
+    typeof params.toolHandledAtMs === "number" &&
+    params.toolHandledAtMs > 0 &&
+    typeof params.nowMs === "number" &&
+    params.nowMs >= params.toolHandledAtMs &&
+    params.nowMs - params.toolHandledAtMs <= (params.graceWindowMs ?? 2500) &&
+    params.toolHandledStageIndex !== undefined &&
+    params.toolHandledStageIndex === params.currentStageIndex
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function normalizeForRewriteCheck(s: string): string {

@@ -861,19 +861,57 @@ export function matchStructuredFindings(
     return matchedBlocks;
   }
 
-  // Analyte fallback: a specific clinical token (excluding generic prose words)
-  // that appears as a whole word in exactly one block's content.
+  // Analyte fallback: match ONLY against explicit structured row/analyte labels
+  // (never arbitrary prose words like "auscultation", "airway", "crackles", or
+  // "cough" inside a deferred radiography note!).
   if (queryTokens.length === 0) return [];
   const candidates = queryTokens.filter(
     (token) => token.length >= 4 && !GENERIC_BLOCK_TITLE_TOKENS.has(token),
   );
   if (candidates.length === 0) return [];
 
+  const isDeferredProseBlock = (block: StructuredFindingBlock): boolean => {
+    if (block.rows && block.rows.length > 0) return false;
+    const text = structuredFindingText(block);
+    return (
+      /\b(?:deferred|not\s+(?:yet\s+)?(?:performed|done|indicated|undertaken|requested)|held\s+off|pending\s+(?:later|further))\b/i.test(
+        text,
+      ) && !/\d/.test(text)
+    );
+  };
+
+  const analyteLabelsByBlock = new Map<string, string>();
+  for (const block of clean) {
+    if (isDeferredProseBlock(block)) continue;
+    const titleNorm = block.title.trim().toLowerCase();
+    const labelParts: string[] = [];
+    if (block.rows && block.rows.length > 0) {
+      for (const row of block.rows) {
+        if (row.label.trim()) labelParts.push(row.label.trim());
+      }
+    } else {
+      for (const entry of structuredFindingEntries([block])) {
+        const lbl = entry.label.trim();
+        // Exclude catch-all narrative rows whose label is just the block title itself
+        if (!lbl || lbl.toLowerCase() === titleNorm) continue;
+        labelParts.push(lbl);
+      }
+    }
+    if (labelParts.length > 0) {
+      analyteLabelsByBlock.set(block.id, labelParts.join(" | "));
+    }
+  }
+
   const hits = new Set<string>();
   for (const block of clean) {
+    const labelText = analyteLabelsByBlock.get(block.id);
+    if (!labelText) continue;
     for (const token of candidates) {
-      if (!containsWholePhrase(structuredFindingText(block), token)) continue;
-      const owners = clean.filter((other) => containsWholePhrase(structuredFindingText(other), token));
+      if (!containsWholePhrase(labelText, token)) continue;
+      const owners = clean.filter((other) => {
+        const otherLabels = analyteLabelsByBlock.get(other.id);
+        return Boolean(otherLabels && containsWholePhrase(otherLabels, token));
+      });
       if (owners.length === 1) {
         hits.add(block.id);
         break;

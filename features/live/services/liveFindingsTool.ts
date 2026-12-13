@@ -24,7 +24,7 @@ export const PHYSICAL_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   abdomen: "abdominal palpation",
   lymph_nodes: "lymph nodes",
   demeanour: "demeanour",
-  thoracic_auscultation: "thoracic auscultation",
+  thoracic_auscultation: "respiratory auscultation",
   cardiac_auscultation: "cardiac auscultation",
   thoracic_percussion: "thoracic percussion",
   respiratory_effort: "respiratory effort",
@@ -49,8 +49,34 @@ export const PHYSICAL_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   digital_pulse: "digital pulses",
 };
 
-/** Closed set of physical IDs offered to the model as the tool enum. */
-export const PHYSICAL_PARAMETER_IDS: readonly string[] = PHYSICAL_PARAMETER_KEYS;
+/** Closed set of physical IDs offered to the model as the tool enum.
+ * Excludes generic `auscultation` so the model always picks a specific organ
+ * (`thoracic_auscultation`, `cardiac_auscultation`, `tracheal_auscultation`, or `rebreathing`)
+ * instead of releasing both lungs and heart together.
+ */
+export const PHYSICAL_PARAMETER_IDS: readonly string[] = PHYSICAL_PARAMETER_KEYS.filter(
+  (key) => key !== "auscultation",
+);
+
+const EXTRA_PHYSICAL_ID_ALIASES: Readonly<Record<string, string>> = {
+  respiratory_auscultation: "thoracic_auscultation",
+  thoracic_auscultation: "thoracic_auscultation",
+  lung_auscultation: "thoracic_auscultation",
+  lung_sounds: "thoracic_auscultation",
+  chest_auscultation: "thoracic_auscultation",
+  pulmonary_auscultation: "thoracic_auscultation",
+  heart_auscultation: "cardiac_auscultation",
+  heart_sounds: "cardiac_auscultation",
+  cardiac_sounds: "cardiac_auscultation",
+  rebreathing_bag: "rebreathing",
+  rebreathing_examination: "rebreathing",
+  rebreathing_exam: "rebreathing",
+  rectal_exam: "rectal_palpation",
+  rectal_examination: "rectal_palpation",
+  transrectal_palpation: "rectal_palpation",
+  temp: "temperature",
+  rectal_temp: "temperature",
+};
 
 function toComparableId(raw: string): string {
   return raw
@@ -66,6 +92,9 @@ export function normalizePhysicalParameterId(raw: string): string {
   if (!compact) return "";
   const direct = PHYSICAL_PARAMETER_IDS.find((id) => id === compact);
   if (direct) return direct;
+  if (EXTRA_PHYSICAL_ID_ALIASES[compact]) {
+    return EXTRA_PHYSICAL_ID_ALIASES[compact];
+  }
   const byLabel = PHYSICAL_PARAMETER_IDS.find(
     (id) => toComparableId(PHYSICAL_PARAMETER_LABELS[id] ?? "") === compact,
   );
@@ -158,7 +187,8 @@ export function buildNurseFindingsToolDeclarations(params: {
     "Release explicitly requested clinical examination parameters or diagnostic/laboratory test reports to the student's Result Panel.",
     "Call this tool BEFORE confirming aloud whenever the student asks for any exam measurement, vital sign, or lab/diagnostic test, or asks you to check/update the Result Panel.",
     "Pass ONLY the exact items the student explicitly requested in this turn — NEVER bundle unrequested tests and NEVER include deferred, optional, or not-yet-indicated tests (such as radiography when only biochemistry was requested).",
-    "If the wording is genuinely ambiguous — a bare 'rectal' (temperature or palpation) or a bare 'trachea' (auscultation or wash) — do NOT call this tool yet: ask ONE short clarifying question first.",
+    "If the wording is genuinely ambiguous — a bare 'rectal' (temperature or palpation), a bare 'trachea' (auscultation or wash), or a bare 'auscultation' (lungs or heart) — do NOT call this tool yet: ask ONE short clarifying question first.",
+    "Use thoracic_auscultation ONLY for respiratory/lung auscultation and cardiac_auscultation ONLY when heart auscultation or murmurs were explicitly requested — never pair cardiac_auscultation with respiratory auscultation unless both were asked.",
   ];
 
   if (hasStructured) {
