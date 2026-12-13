@@ -22,6 +22,8 @@ type StructuredFindingsEditorProps = {
   /** Legacy concatenated text, shown in the split panel as a starting point. */
   legacyText?: string;
   readOnly?: boolean;
+  /** Optional callback to unlock Edit mode on read-only pages (e.g. /case-viewer) when clicking Add. */
+  onRequestEdit?: () => void;
   label?: string;
   help?: string;
   helpId?: string;
@@ -44,6 +46,7 @@ export function StructuredFindingsEditor({
   onChange,
   legacyText = "",
   readOnly = false,
+  onRequestEdit,
   label = "Lab & Diagnostic Results (Answer Key)",
   help,
   helpId,
@@ -100,9 +103,14 @@ export function StructuredFindingsEditor({
   };
 
   const add = () => {
+    if (readOnly && onRequestEdit) {
+      onRequestEdit();
+    }
     pendingFocusIndexRef.current = draftBlocks.length;
     onChange([...draftBlocks, { id: "", title: "", content: "" }]);
   };
+
+  const canAdd = !readOnly || Boolean(onRequestEdit);
 
   /**
    * Writes rows back and keeps `content` in step, so a legacy reader shows the
@@ -163,9 +171,9 @@ export function StructuredFindingsEditor({
           {label}
           {badge}
         </label>
-        {!readOnly && (
+        {canAdd && (
           <div className="flex flex-wrap gap-2">
-            {onAutoImport && (
+            {!readOnly && onAutoImport && (
               <Button
                 type="button"
                 size="sm"
@@ -176,9 +184,11 @@ export function StructuredFindingsEditor({
                 {autoImportLoading ? "Importing..." : "Import from Case Record"}
               </Button>
             )}
-            <Button type="button" size="sm" variant="outline" onClick={() => setSplitOpen((prev) => !prev)}>
-              {splitOpen ? "Close splitter" : "Split from pasted text"}
-            </Button>
+            {!readOnly && (
+              <Button type="button" size="sm" variant="outline" onClick={() => setSplitOpen((prev) => !prev)}>
+                {splitOpen ? "Close splitter" : "Split from pasted text"}
+              </Button>
+            )}
             <Button type="button" size="sm" onClick={add}>
               + Add Test Result
             </Button>
@@ -362,11 +372,16 @@ export function StructuredFindingsEditor({
         </div>
       ))}
 
-      {!readOnly && draftBlocks.length > 0 && (
-        <div className="pt-1">
-          <Button type="button" size="sm" variant="outline" onClick={add} className="w-full sm:w-auto">
+      {canAdd && (
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <Button type="button" size="sm" onClick={add} className="w-full sm:w-auto">
             + Add another test
           </Button>
+          {readOnly && (
+            <span className="text-xs text-muted-foreground">
+              Unlocks edit mode so you can add and save a new test box.
+            </span>
+          )}
         </div>
       )}
 

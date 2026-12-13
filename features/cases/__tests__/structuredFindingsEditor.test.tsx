@@ -221,4 +221,39 @@ describe("StructuredFindingsEditor rows", () => {
       "baermann_test",
     ]);
   });
+
+  it("shows '+ Add another test' in read-only mode when onRequestEdit is provided and unlocks editing in one click", () => {
+    // Pure read-only without onRequestEdit keeps add buttons hidden
+    act(() => {
+      root.render(<StructuredFindingsEditor blocks={BLOCKS} onChange={() => {}} readOnly />);
+    });
+    expect(container.textContent).not.toContain("+ Add another test");
+
+    // Read-only with onRequestEdit (default /case-viewer state after opening/refreshing) shows the button
+    // and unlocks edit mode + adds and focuses the new blank test card in a single click
+    function CaseViewerLikeHarness() {
+      const [editable, setEditable] = React.useState(false);
+      const [blocks, setBlocks] = React.useState<StructuredFindingBlock[]>(BLOCKS);
+      return (
+        <StructuredFindingsEditor
+          blocks={blocks}
+          onChange={setBlocks}
+          readOnly={!editable}
+          onRequestEdit={() => setEditable(true)}
+        />
+      );
+    }
+
+    act(() => {
+      root.render(<CaseViewerLikeHarness />);
+    });
+    expect(container.textContent).toContain("+ Add another test");
+
+    clickByText("+ Add another test");
+
+    const titleInputs = container.querySelectorAll<HTMLInputElement>('input[id^="finding-title-"]');
+    expect(titleInputs).toHaveLength(2);
+    expect(titleInputs[1].readOnly).toBe(false);
+    expect(document.activeElement).toBe(titleInputs[1]);
+  });
 });

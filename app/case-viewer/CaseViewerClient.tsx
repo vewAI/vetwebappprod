@@ -1107,6 +1107,103 @@ export default function CaseViewerClient() {
   const inputFieldClass = `${baseFieldClasses} ${editable ? editableFieldClasses : readOnlyFieldClasses}`;
   const textareaFieldClass = `${baseFieldClasses} ${editable ? editableFieldClasses : readOnlyFieldClasses}`;
 
+  const handleSaveCase = async () => {
+    if (!formState) return;
+    if (!authHeaders) {
+      alert("You must be signed in to save cases.");
+      return;
+    }
+
+    if (selectedPersonaRoles.length === 0) {
+      alert("Please select at least one persona (e.g. Owner, Veterinary Nurse, or Veterinarian / Tutor) before saving.");
+      return;
+    }
+
+    if (selectedPersonaRoles.includes("veterinary-nurse") && !nurseSpecialization) {
+      alert(
+        `No species-specialized nurse is configured for "${formatValue(formState["species"]).trim() || "unspecified species"}". A nurse without a matching species specialization cannot be used — select a supported species, add one in Admin → Personas → Nurses, or uncheck Veterinary Nurse.`,
+      );
+      return;
+    }
+
+    if (!personaVoiceValidation.valid) {
+      alert(personaVoiceValidation.error ?? "Selected personas cannot share the same voice. Please select a different voice before saving.");
+      return;
+    }
+
+    try {
+      const customPersonas: CustomCasePersonaConfig[] = [];
+      if (selectedPersonaRoles.includes("veterinarian")) {
+        customPersonas.push({
+          ...vetPersonaConfig,
+          displayName: vetPersonaConfig.displayName.trim() || "Veterinarian",
+        });
+      }
+      if (selectedPersonaRoles.includes("lab-technician")) {
+        customPersonas.push({
+          ...techPersonaConfig,
+          displayName: techPersonaConfig.displayName.trim() || "Lab Technician",
+        });
+      }
+
+      // Build payload with selected persona roles and config data for persistence
+      const payload: Record<string, unknown> = {
+        ...formState,
+        media: mediaDraft,
+        ...(structuredFindingsDirty ? { _structuredFindings: structuredFindingsDraft } : {}),
+        _selectedPersonaRoles: selectedPersonaRoles,
+        ...(customPersonas.length > 0 ? { _customPersonas: customPersonas } : {}),
+        ...(selectedPersonaRoles.includes("owner") ? { _ownerPersonaConfig: ownerPersonaConfig } : {}),
+        ...(selectedPersonaRoles.includes("veterinary-nurse") ? { _nursePersonaConfig: nursePersonaConfig } : {}),
+      };
+
+      // Also update the avatar URL fields for backwards compatibility
+      if (selectedPersonaRoles.includes("owner")) {
+        if (ownerPersonaConfig.imageUrl) {
+          payload["owner_avatar_url"] = ownerPersonaConfig.imageUrl;
+        }
+        if (ownerPersonaConfig.sourcePersonaId) {
+          payload["owner_persona_id"] = ownerPersonaConfig.sourcePersonaId;
+        }
+      }
+      if (selectedPersonaRoles.includes("veterinary-nurse")) {
+        if (nursePersonaConfig.imageUrl) {
+          payload["nurse_avatar_url"] = nursePersonaConfig.imageUrl;
+        }
+        if (nursePersonaConfig.sourcePersonaId) {
+          payload["nurse_persona_id"] = nursePersonaConfig.sourcePersonaId;
+        }
+      }
+
+      const resp = await axios.put("/api/cases", payload, {
+        headers: authHeaders,
+      });
+      const respData = resp.data as unknown;
+      const respObj = respData as Record<string, unknown>;
+      if (respObj && respObj["data"]) {
+        const updated = respObj["data"] as CaseRecord;
+        const normalizedUpdated = {
+          ...updated,
+          media: parseMedia((updated as Record<string, unknown>)["media"]),
+        } as CaseRecord;
+        setCaseRecord(normalizedUpdated);
+        loadCaseIntoForm(normalizedUpdated);
+        const updatedId = formatValue(updated["id"]).trim();
+        if (updatedId) {
+          // Save owner persona config to case_personas table if selected
+          await savePersonaConfigs(updatedId);
+          void loadPersonas(updatedId, updated["settings"]);
+        }
+        setEditable(false);
+        setExpandedField(null);
+        setPersonaConfigsDirty(false);
+      }
+    } catch (err) {
+      console.error("Error saving case:", err);
+      alert("Error saving case. See console for details.");
+    }
+  };
+
   return (
     <div className="container mx-auto px-4 pb-8">
       {viewerHeader}
@@ -1175,106 +1272,9 @@ export default function CaseViewerClient() {
             {editable ? "Lock" : "Edit"}
           </Button>
           {editable ? (
-          <Button
-            onClick={async () => {
-              if (!formState) return;
-              if (!authHeaders) {
-                alert("You must be signed in to save cases.");
-                return;
-              }
-
-              if (selectedPersonaRoles.length === 0) {
-                alert("Please select at least one persona (e.g. Owner, Veterinary Nurse, or Veterinarian / Tutor) before saving.");
-                return;
-              }
-
-              if (selectedPersonaRoles.includes("veterinary-nurse") && !nurseSpecialization) {
-                alert(
-                  `No species-specialized nurse is configured for "${formatValue(formState["species"]).trim() || "unspecified species"}". A nurse without a matching species specialization cannot be used — select a supported species, add one in Admin → Personas → Nurses, or uncheck Veterinary Nurse.`,
-                );
-                return;
-              }
-
-              if (!personaVoiceValidation.valid) {
-                alert(personaVoiceValidation.error ?? "Selected personas cannot share the same voice. Please select a different voice before saving.");
-                return;
-              }
-
-              try {
-                const customPersonas: CustomCasePersonaConfig[] = [];
-                if (selectedPersonaRoles.includes("veterinarian")) {
-                  customPersonas.push({
-                    ...vetPersonaConfig,
-                    displayName: vetPersonaConfig.displayName.trim() || "Veterinarian",
-                  });
-                }
-                if (selectedPersonaRoles.includes("lab-technician")) {
-                  customPersonas.push({
-                    ...techPersonaConfig,
-                    displayName: techPersonaConfig.displayName.trim() || "Lab Technician",
-                  });
-                }
-
-                // Build payload with selected persona roles and config data for persistence
-                const payload: Record<string, unknown> = {
-                  ...formState,
-                  media: mediaDraft,
-                  ...(structuredFindingsDirty ? { _structuredFindings: structuredFindingsDraft } : {}),
-                  _selectedPersonaRoles: selectedPersonaRoles,
-                  ...(customPersonas.length > 0 ? { _customPersonas: customPersonas } : {}),
-                  ...(selectedPersonaRoles.includes("owner") ? { _ownerPersonaConfig: ownerPersonaConfig } : {}),
-                  ...(selectedPersonaRoles.includes("veterinary-nurse") ? { _nursePersonaConfig: nursePersonaConfig } : {}),
-                };
-
-                // Also update the avatar URL fields for backwards compatibility
-                if (selectedPersonaRoles.includes("owner")) {
-                  if (ownerPersonaConfig.imageUrl) {
-                    payload["owner_avatar_url"] = ownerPersonaConfig.imageUrl;
-                  }
-                  if (ownerPersonaConfig.sourcePersonaId) {
-                    payload["owner_persona_id"] = ownerPersonaConfig.sourcePersonaId;
-                  }
-                }
-                if (selectedPersonaRoles.includes("veterinary-nurse")) {
-                  if (nursePersonaConfig.imageUrl) {
-                    payload["nurse_avatar_url"] = nursePersonaConfig.imageUrl;
-                  }
-                  if (nursePersonaConfig.sourcePersonaId) {
-                    payload["nurse_persona_id"] = nursePersonaConfig.sourcePersonaId;
-                  }
-                }
-
-                const resp = await axios.put("/api/cases", payload, {
-                  headers: authHeaders,
-                });
-                const respData = resp.data as unknown;
-                const respObj = respData as Record<string, unknown>;
-                if (respObj && respObj["data"]) {
-                  const updated = respObj["data"] as CaseRecord;
-                  const normalizedUpdated = {
-                    ...updated,
-                    media: parseMedia((updated as Record<string, unknown>)["media"]),
-                  } as CaseRecord;
-                  setCaseRecord(normalizedUpdated);
-                  loadCaseIntoForm(normalizedUpdated);
-                  const updatedId = formatValue(updated["id"]).trim();
-                  if (updatedId) {
-                    // Save owner persona config to case_personas table if selected
-                    await savePersonaConfigs(updatedId);
-                    void loadPersonas(updatedId, updated["settings"]);
-                  }
-                  setEditable(false);
-                  setExpandedField(null);
-                  setPersonaConfigsDirty(false);
-                }
-              } catch (err) {
-                console.error("Error saving case:", err);
-                alert("Error saving case. See console for details.");
-              }
-            }}
-          >
-            Save
-          </Button>
+            <Button onClick={() => void handleSaveCase()}>
+              Save
+            </Button>
           ) : null}
           {currentCaseArchived && (
             <Button
@@ -1556,6 +1556,7 @@ export default function CaseViewerClient() {
                     onChange={updateStructuredFindings}
                     legacyText={formatValue(rawValue, true)}
                     readOnly={!editable}
+                    onRequestEdit={() => setEditable(true)}
                     label={meta.label}
                     help={meta.help}
                     helpId={helpId}
@@ -1697,6 +1698,30 @@ export default function CaseViewerClient() {
                 />
               </div>
             ))}
+          </div>
+        )}
+
+        {editable && (
+          <div className="sticky bottom-3 z-20 flex items-center justify-end gap-2 rounded-lg border border-border bg-background/95 p-3 shadow-md backdrop-blur">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                if (caseRecord) {
+                  loadCaseIntoForm(caseRecord);
+                  const caseId = formatValue(caseRecord["id"]).trim();
+                  if (caseId) {
+                    void loadPersonas(caseId, caseRecord["settings"]);
+                  }
+                }
+                setEditable(false);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="button" onClick={() => void handleSaveCase()}>
+              Save changes
+            </Button>
           </div>
         )}
 
