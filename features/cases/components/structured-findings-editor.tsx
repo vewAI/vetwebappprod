@@ -1,16 +1,15 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   computeFindingStatus,
-  createEmptyFindingBlock,
   matchStructuredFindings,
-  normalizeStructuredFindings,
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
+  slugifyFindingId,
   statusFromFindingRows,
   structuredFindingText,
   type StructuredFindingBlock,
@@ -57,20 +56,52 @@ export function StructuredFindingsEditor({
 }: StructuredFindingsEditorProps) {
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitText, setSplitText] = useState("");
+  const pendingFocusIndexRef = useRef<number | null>(null);
 
-  const cleanBlocks = useMemo(() => normalizeStructuredFindings(blocks), [blocks]);
+  const draftBlocks = Array.isArray(blocks) ? blocks : [];
+
+  useEffect(() => {
+    const targetIdx = pendingFocusIndexRef.current;
+    if (targetIdx === null) return;
+    pendingFocusIndexRef.current = null;
+    const input = document.getElementById(`finding-title-${targetIdx}`);
+    if (input instanceof HTMLElement) {
+      if (typeof input.scrollIntoView === "function") {
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      input.focus();
+    }
+  }, [draftBlocks.length]);
 
   const update = (index: number, patch: Partial<StructuredFindingBlock>) => {
-    const next = cleanBlocks.map((block, i) => (i === index ? { ...block, ...patch } : block));
+    const next = draftBlocks.map((block, i) => (i === index ? { ...block, ...patch } : block));
     onChange(next);
   };
 
+  const updateTitle = (index: number, nextTitle: string) => {
+    const current = draftBlocks[index];
+    if (!current) return;
+    const currentSlug = current.title.trim() ? slugifyFindingId(current.title) : "";
+    const shouldSyncId =
+      !current.id ||
+      /^test_\d+$/i.test(current.id) ||
+      current.id === "diagnostic_results" ||
+      current.id === currentSlug;
+    const nextId = shouldSyncId
+      ? nextTitle.trim()
+        ? slugifyFindingId(nextTitle)
+        : ""
+      : current.id;
+    update(index, { title: nextTitle, id: nextId });
+  };
+
   const remove = (index: number) => {
-    onChange(cleanBlocks.filter((_, i) => i !== index));
+    onChange(draftBlocks.filter((_, i) => i !== index));
   };
 
   const add = () => {
-    onChange([...cleanBlocks, createEmptyFindingBlock(cleanBlocks.length + 1)]);
+    pendingFocusIndexRef.current = draftBlocks.length;
+    onChange([...draftBlocks, { id: "", title: "", content: "" }]);
   };
 
   /**
@@ -78,7 +109,7 @@ export function StructuredFindingsEditor({
    * reviewed values and the live panel (which reads rows first) cannot drift.
    */
   const applyRows = (index: number, rows: StructuredFindingRow[]) => {
-    const block = cleanBlocks[index];
+    const block = draftBlocks[index];
     if (!block) return;
     if (rows.length === 0) {
       update(index, { rows: undefined, status: undefined });
@@ -86,7 +117,7 @@ export function StructuredFindingsEditor({
     }
     const status = statusFromFindingRows(rows);
     onChange(
-      cleanBlocks.map((item, i) =>
+      draftBlocks.map((item, i) =>
         i === index
           ? { ...item, rows, status, content: structuredFindingText({ content: item.content, rows }) }
           : item,
@@ -95,7 +126,7 @@ export function StructuredFindingsEditor({
   };
 
   const updateRow = (index: number, rowIndex: number, patch: Partial<StructuredFindingRow>) => {
-    const rows = (cleanBlocks[index]?.rows ?? []).map((row, i) => {
+    const rows = (draftBlocks[index]?.rows ?? []).map((row, i) => {
       if (i !== rowIndex) return row;
       const next = { ...row, ...patch };
       return { ...next, status: computeFindingStatus(next.value, next.referenceRange) };
@@ -106,12 +137,12 @@ export function StructuredFindingsEditor({
   const removeRow = (index: number, rowIndex: number) => {
     applyRows(
       index,
-      (cleanBlocks[index]?.rows ?? []).filter((_, i) => i !== rowIndex),
+      (draftBlocks[index]?.rows ?? []).filter((_, i) => i !== rowIndex),
     );
   };
 
   const addRow = (index: number) => {
-    applyRows(index, [...(cleanBlocks[index]?.rows ?? []), { label: "New value", value: "" }]);
+    applyRows(index, [...(draftBlocks[index]?.rows ?? []), { label: "New value", value: "" }]);
   };
 
   const split = (text: string) => {
@@ -185,15 +216,15 @@ export function StructuredFindingsEditor({
         </div>
       )}
 
-      {cleanBlocks.length === 0 && (
+      {draftBlocks.length === 0 && (
         <p className="rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
-          No test chunks yet. Add one per test (for example Haematology, Biochemistry, Abdominal Ultrasound) so the
+          No test chunks yet. Add one per test (for example Haematology, Biochemistry, Baermann Test, Abdominal Ultrasound) so the
           nurse releases only what the student requests.
         </p>
       )}
 
-      {cleanBlocks.map((block, index) => (
-        <div key={`${block.id}-${index}`} className="space-y-2 rounded-lg border border-border bg-card p-3">
+      {draftBlocks.map((block, index) => (
+        <div key={index} className="space-y-2 rounded-lg border border-border bg-card p-3">
           <div className="flex items-end gap-2">
             <div className="flex-1">
               <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`finding-title-${index}`}>
@@ -203,8 +234,8 @@ export function StructuredFindingsEditor({
                 id={`finding-title-${index}`}
                 value={block.title}
                 readOnly={readOnly}
-                placeholder="Haematology (CBC)"
-                onChange={(e) => update(index, { title: e.target.value })}
+                placeholder="e.g. Baermann Test, Haematology (CBC), Thoracic Ultrasound"
+                onChange={(e) => updateTitle(index, e.target.value)}
               />
             </div>
             {!readOnly && (
@@ -321,12 +352,23 @@ export function StructuredFindingsEditor({
           ) : null}
           {structuredFindingText(block) ? (
             <p className="text-[11px] text-muted-foreground">
-              Stored as <code>{block.id || "(id set on save)"}</code> — only this card is released when the student asks
-              for “{block.title || "this test"}”.
+              Stored as{" "}
+              <code>
+                {block.id || (block.title.trim() ? slugifyFindingId(block.title) : "(set test heading above)")}
+              </code>{" "}
+              — only this card is released when the student asks for “{block.title.trim() || "this test"}”.
             </p>
           ) : null}
         </div>
       ))}
+
+      {!readOnly && draftBlocks.length > 0 && (
+        <div className="pt-1">
+          <Button type="button" size="sm" variant="outline" onClick={add} className="w-full sm:w-auto">
+            + Add another test
+          </Button>
+        </div>
+      )}
 
       {help && (
         <p id={helpId} className="mt-1 text-sm text-muted-foreground">

@@ -258,7 +258,10 @@ const TEST_ALIASES: ReadonlyArray<{ alias: RegExp; ids: readonly string[] }> = [
   { alias: /trach(eal)?\s+(wash|aspirate)|\btw\b/i, ids: ["tracheal_wash", "tw"] },
   { alias: /endoscop|gastroscop/i, ids: ["endoscopy"] },
   { alias: /bronchoscop/i, ids: ["bronchoscopy"] },
-  { alias: /baermann/i, ids: ["baermann"] },
+  {
+    alias: /\b(?:ba?erm?ann?|bairm?ann?|bearm?ann?|berm?ann?|barm?ann?)\b|lungworm\s+(?:test|larv\w*|sedimentation)/i,
+    ids: ["baermann", "baerman", "lungworm"],
+  },
   { alias: /cytolog/i, ids: ["cytology"] },
   { alias: /\bpcr\b/i, ids: ["pcr"] },
   { alias: /cultur/i, ids: ["culture", "bacterial_culture"] },

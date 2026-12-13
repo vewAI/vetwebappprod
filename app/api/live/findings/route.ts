@@ -530,6 +530,8 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
   baermann: [
     "baermann",
     "baerman",
+    "bairmann",
+    "bairman",
     "berman",
     "bearman",
     "barman",

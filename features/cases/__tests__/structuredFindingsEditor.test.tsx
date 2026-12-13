@@ -4,7 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
 import {
+  matchStructuredFindings,
   parseDiagnosticFindingsText,
+  withStructuredFindings,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
 
@@ -159,5 +161,64 @@ describe("StructuredFindingsEditor rows", () => {
     expect(block.rows?.[0].referenceRange).toBeUndefined();
     expect(block.rows?.[0].status).toBeUndefined();
     expect(block.status).toBeUndefined();
+  });
+
+  it("adds a new test card via the bottom '+ Add another test' button, preserves empty draft + spaces while typing, syncs slug id, and matches Baermann ASR variants", () => {
+    function StatefulHarness() {
+      const [blocks, setBlocks] = React.useState<StructuredFindingBlock[]>(BLOCKS);
+      return <StructuredFindingsEditor blocks={blocks} onChange={setBlocks} />;
+    }
+
+    act(() => {
+      root.render(<StatefulHarness />);
+    });
+
+    // Bottom button exists right below the existing test cards
+    clickByText("+ Add another test");
+
+    const titleInputs = container.querySelectorAll<HTMLInputElement>('input[id^="finding-title-"]');
+    expect(titleInputs).toHaveLength(2);
+    const newTitleInput = titleInputs[1];
+    expect(newTitleInput.value).toBe("");
+    expect(document.activeElement).toBe(newTitleInput);
+
+    // Trailing space while typing multi-word heading is preserved (not stripped by trim)
+    act(() => setInput(newTitleInput, "Baermann "));
+    expect(container.querySelector<HTMLInputElement>("#finding-title-1")?.value).toBe("Baermann ");
+
+    act(() => setInput(container.querySelector<HTMLInputElement>("#finding-title-1")!, "Baermann Test"));
+    expect(container.querySelector<HTMLInputElement>("#finding-title-1")?.value).toBe("Baermann Test");
+
+    // Fill in results content
+    const contentArea = container.querySelector<HTMLTextAreaElement>("#finding-content-1");
+    expect(contentArea).not.toBeNull();
+    const taSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+    act(() => {
+      taSetter?.call(contentArea, "Dictyocaulus arnfieldi larvae: Positive — L1 larvae recovered");
+      contentArea!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Preview slug reflects the typed title ("baermann_test"), not a stale "test_2"
+    expect(container.textContent).toContain("baermann_test");
+    expect(container.textContent).not.toContain("test_2");
+
+    // Saving filters any blank drafts while keeping the new Baermann Test card, and matches ASR spellings
+    const saved = withStructuredFindings({}, [
+      ...BLOCKS,
+      { id: "baermann_test", title: "Baermann Test", content: "Dictyocaulus arnfieldi larvae: Positive" },
+      { id: "", title: "", content: "" },
+    ]);
+    const savedBlocks = (saved.structured_findings ?? []) as StructuredFindingBlock[];
+    expect(savedBlocks).toHaveLength(2);
+    expect(savedBlocks[1].id).toBe("baermann_test");
+    expect(matchStructuredFindings(savedBlocks, "Can I have the Bairman test?").map((b) => b.id)).toEqual([
+      "baermann_test",
+    ]);
+    expect(matchStructuredFindings(savedBlocks, "Can we run a Bearman?").map((b) => b.id)).toEqual([
+      "baermann_test",
+    ]);
+    expect(matchStructuredFindings(savedBlocks, "Can I have the lungworm test?").map((b) => b.id)).toEqual([
+      "baermann_test",
+    ]);
   });
 });

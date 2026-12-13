@@ -789,7 +789,7 @@ function classifyBaseFindingPanel(item: {
   if (/\b(?:fwec|fec|fecal\s+(?:worm\s+|warm\s+(?:up\s+)?)?egg|worm\s+egg\s+count|mcmaster|strongyle\s+egg|fecal\s+(?:flotation|parasitology|count|sample|analysis))\b/.test(both)) {
     return { id: "fwec", title: "Faecal Worm Egg Count (FWEC)", order: 6 };
   }
-  if (/\b(?:ba?ermann|bearmann?|lungworm\s+larv|dictyocaulus\s+larv|fecal\s+larv)\b/.test(both)) {
+  if (/\b(?:ba?ermann|bairmann?|bearmann?|lungworm\s+larv|dictyocaulus\s+larv|fecal\s+larv)\b/.test(both)) {
     return { id: "baermann", title: "Baermann Test", order: 7 };
   }
   if (/\b(?:tracheal\s+(?:wash|aspirate)|trach\s+wash|tta|transtracheal)\b/.test(both)) {

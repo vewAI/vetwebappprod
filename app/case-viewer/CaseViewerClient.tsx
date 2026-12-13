@@ -171,6 +171,8 @@ export default function CaseViewerClient() {
     >
   >({});
   const [mediaDraft, setMediaDraft] = useState<CaseMediaItem[]>([]);
+  const [structuredFindingsDraft, setStructuredFindingsDraft] = useState<StructuredFindingBlock[]>([]);
+  const [structuredFindingsDirty, setStructuredFindingsDirty] = useState(false);
 
   const parseMedia = useCallback((raw: unknown): CaseMediaItem[] => {
     if (typeof raw === "string") {
@@ -189,11 +191,20 @@ export default function CaseViewerClient() {
       if (!record) {
         setFormState(null);
         setMediaDraft([]);
+        setStructuredFindingsDraft([]);
+        setStructuredFindingsDirty(false);
         return;
       }
       const media = parseMedia((record as Record<string, unknown>)["media"]);
       const author = getCaseAuthorDetails(record["settings"], record["details"]);
       const personaInstructions = getCasePersonaInstructions(record["settings"]);
+      const storedBlocks = readStructuredFindings(record["settings"]);
+      const rawDiagText =
+        typeof record["diagnostic_findings"] === "string" ? record["diagnostic_findings"] : "";
+      const initialBlocks =
+        storedBlocks.length > 0 ? storedBlocks : parseDiagnosticFindingsText(rawDiagText);
+      setStructuredFindingsDraft(initialBlocks);
+      setStructuredFindingsDirty(false);
       setFormState({
         ...record,
         media,
@@ -477,8 +488,10 @@ export default function CaseViewerClient() {
     setFormState((prev) => (prev ? { ...prev, [field]: value } : prev));
   };
 
-  /** Edits the per-test chunks and keeps `diagnostic_findings` text in sync. */
+  /** Edits per-test chunks in local draft state (keeping newly added empty cards alive) and syncs saved fields. */
   const updateStructuredFindings = (blocks: StructuredFindingBlock[]) => {
+    setStructuredFindingsDraft(blocks);
+    setStructuredFindingsDirty(true);
     setFormState((prev) => {
       if (!prev) return prev;
       const settings = withStructuredFindings(prev["settings"], blocks);
@@ -1206,6 +1219,7 @@ export default function CaseViewerClient() {
                 const payload: Record<string, unknown> = {
                   ...formState,
                   media: mediaDraft,
+                  ...(structuredFindingsDirty ? { _structuredFindings: structuredFindingsDraft } : {}),
                   _selectedPersonaRoles: selectedPersonaRoles,
                   ...(customPersonas.length > 0 ? { _customPersonas: customPersonas } : {}),
                   ...(selectedPersonaRoles.includes("owner") ? { _ownerPersonaConfig: ownerPersonaConfig } : {}),
@@ -1535,15 +1549,10 @@ export default function CaseViewerClient() {
             }
 
             if (key === "diagnostic_findings") {
-              const storedBlocks = readStructuredFindings(formState["settings"]);
-              const editorBlocks =
-                storedBlocks.length > 0
-                  ? storedBlocks
-                  : parseDiagnosticFindingsText(formatValue(rawValue, true));
               return (
                 <div key={key}>
                   <StructuredFindingsEditor
-                    blocks={editorBlocks}
+                    blocks={structuredFindingsDraft}
                     onChange={updateStructuredFindings}
                     legacyText={formatValue(rawValue, true)}
                     readOnly={!editable}
