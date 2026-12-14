@@ -586,12 +586,36 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "nasopharyngeal swab",
     "nasal swab",
     "bacterial culture",
+    "bacterial c&s",
+    "bacterial c and s",
+    "bacteriology",
     "culture and sensitivity",
     "microbiology",
   ],
-  peritoneal_fluid: ["peritoneal fluid", "abdominocentesis", "abdominocentesis fluid"],
-  pleural_fluid: ["pleural fluid", "thoracocentesis"],
-  synovial_fluid: ["synovial fluid", "joint fluid", "arthrocentesis"],
+  peritoneal_fluid: [
+    "peritoneal fluid",
+    "peritoneal tap",
+    "abdominal tap",
+    "belly tap",
+    "abdominocentesis",
+    "abdominocentesis fluid",
+    "paracentesis",
+    "peritoneal",
+  ],
+  pleural_fluid: [
+    "pleural fluid",
+    "pleural tap",
+    "chest tap",
+    "thoracocentesis",
+    "thoracentesis",
+  ],
+  synovial_fluid: [
+    "synovial fluid",
+    "synovial tap",
+    "joint fluid",
+    "joint tap",
+    "arthrocentesis",
+  ],
   csf: ["csf", "cerebrospinal fluid", "cerebrospinal"],
   cytology: ["cytology", "fluid cytology"],
 };
@@ -2744,6 +2768,7 @@ export async function POST(request: Request) {
     const SPECIFIC_CANONICAL_PANELS = new Set([
       "haematology",
       "biochemistry",
+      "additional",
       "coagulation",
       "blood_gas",
       "urinalysis",
@@ -3338,6 +3363,10 @@ export async function POST(request: Request) {
             (isBloodwork || effectiveBloodPanelKeys.has("cbc"))) ||
           (basePanelId === "biochemistry" &&
             (isBloodwork || effectiveBloodPanelKeys.has("chem"))) ||
+          (basePanelId === "additional" &&
+            ((ov.aliasKey === "fibrinogen" && effectiveBloodPanelKeys.has("fibrinogen")) ||
+              (ov.aliasKey === "serum amyloid a" && effectiveBloodPanelKeys.has("saa")) ||
+              (ov.aliasKey === "troponin i" && effectiveBloodPanelKeys.has("troponin")))) ||
           (basePanelId === "electrolytes" &&
             (isBloodwork ||
               effectiveBloodPanelKeys.has("chem") ||

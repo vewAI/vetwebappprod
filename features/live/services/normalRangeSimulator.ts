@@ -366,7 +366,7 @@ function getQualitativePhysicalNormal(canonKey: string, speciesKey?: string | nu
 
 /** Specialised/imaging/invasive diagnostics that should NEVER be auto-fabricated as a generic number. */
 const NON_SIMULATABLE_DIAGNOSTIC_RE =
-  /\b(?:x\s*-?\s*rays?|radiograph\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|scintigraph\w*|fluoroscop\w*|myelogram\w*|angiogra\w*|ct|mri|endoscop\w*|bronchoscop\w*|tracheoscop\w*|rhinoscop\w*|laparoscop\w*|arthroscop\w*|cystoscop\w*|gastroscop\w*|guttural\s+pouch\s+(?:endoscop\w*|wash|lavage|sampling)|ecg|ekg|baermann|fa?ecal\s+(?:worm\s+)?egg\w*|fwec|fec|tracheal\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal|balf|pcr|cultures?|sensitivit(?:y|ies)|antibiogram\w*|biops(?:y|ies)|histopath\w*|cytolog\w*|serolog\w*|elisa|coggins|necrops\w*|abdominocentesis|thoracocentesis|arthrocentesis|pericardiocentesis|centesis|csf|nasogastric|allergy\s+test\w*|skin\s+scrap\w*|fungal|bacterial|viral|microbiolog\w*|parasitolog\w*)\b/i;
+  /\b(?:x\s*-?\s*rays?|radiograph\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|scintigraph\w*|fluoroscop\w*|myelogram\w*|angiogra\w*|ct|mri|endoscop\w*|bronchoscop\w*|tracheoscop\w*|rhinoscop\w*|laparoscop\w*|arthroscop\w*|cystoscop\w*|gastroscop\w*|guttural\s+pouch\s+(?:endoscop\w*|wash|lavage|sampling)|ecg|ekg|baermann|fa?ecal\s+(?:worm\s+)?egg\w*|fwec|fec|tracheal\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal|balf|pcr|cultures?|sensitivit(?:y|ies)|antibiogram\w*|biops(?:y|ies)|histopath\w*|cytolog\w*|serolog\w*|elisa|coggins|necrops\w*|abdominocentesis|peritoneal\s+(?:fluid|tap)|thoracocentesis|pleural\s+(?:fluid|tap)|arthrocentesis|synovial\s+(?:fluid|tap)|joint\s+(?:fluid|tap)|pericardiocentesis|centesis|csf|cerebrospinal|nasogastric|allergy\s+test\w*|skin\s+scrap\w*|fungal|bacterial|viral|microbiolog\w*|bacteriolog\w*|parasitolog\w*)\b/i;
 
 export type LabCompartment =
   | "blood"
@@ -736,7 +736,14 @@ export function simulateLabNormalFinding(params: {
   const value = simulateValueFromReferenceRange(match.range, seed);
   if (!value) return null;
 
-  return { label: match.label, value, referenceRange: match.range };
+  const isDedicatedFluidCategory =
+    Boolean(contextCategory) &&
+    /^(?:peritoneal\s+fluid|pleural\s+fluid|synovial\s+fluid|csf)$/i.test(contextCategory!.trim());
+  const cleanLabel = isDedicatedFluidCategory
+    ? stripCompartmentPrefix(match.label) || match.label
+    : match.label;
+
+  return { label: cleanLabel, value, referenceRange: match.range };
 }
 
 function isFindingAlreadyCovered(
@@ -825,6 +832,10 @@ const DIAG_KEY_TO_BUNDLE_NAME: Record<string, string> = {
   urinalysis: "urinalysis",
   electrolytes: "electrolytes",
   blood_gas: "blood_gas",
+  peritoneal_fluid: "peritoneal_fluid",
+  pleural_fluid: "pleural_fluid",
+  synovial_fluid: "synovial_fluid",
+  csf: "cerebrospinal_fluid",
 };
 
 const CORE_ELECTROLYTE_ANALYTES = ["Sodium", "Potassium", "Chloride", "Calcium", "Phosphorus", "Magnesium"];
@@ -850,6 +861,7 @@ const SINGLE_DIAG_KEY_TO_LABELS: Record<string, string[]> = {
   bile_acids: ["Bile Acids"],
   sdma: ["SDMA"],
   saa: ["Serum Amyloid A"],
+  troponin: ["Cardiac Troponin I (cTnI)"],
 };
 
 /**
@@ -1222,7 +1234,15 @@ export function resolveUnrecordedWithNormalSimulation(params: {
             ? "Coagulation"
             : bundleName === "blood_gas"
               ? "VBG"
-              : undefined;
+              : bundleName === "peritoneal_fluid"
+                ? "Peritoneal Fluid"
+                : bundleName === "pleural_fluid"
+                  ? "Pleural Fluid"
+                  : bundleName === "synovial_fluid"
+                    ? "Synovial Fluid"
+                    : bundleName === "cerebrospinal_fluid"
+                      ? "CSF"
+                      : undefined;
 
       for (const analyte of candidateAnalytes) {
         if (isFindingAlreadyCovered(analyte, "diagnostic", allItems, undefined, bundleCategory)) continue;
@@ -1239,7 +1259,22 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     }
   }
 
-  return { simulatedItems, remainingNotRecorded };
+  // Drop any unrecorded notice whose analyte or fluid compartment was resolved
+  // into `allItems` (for example Peritoneal Fluid simulated from equine nurse
+  // reference ranges, or standalone Fibrinogen / SAA simulated in Step 3).
+  const resolvedCompartments = new Set<LabCompartment>(
+    allItems
+      .filter((it) => it.source === "diagnostic")
+      .map((it) => detectLabCompartment(it.label, it.category)),
+  );
+  const filteredNotRecorded = remainingNotRecorded.filter((lbl) => {
+    const comp = detectLabCompartment(lbl);
+    if (comp !== "blood" && resolvedCompartments.has(comp)) return false;
+    if (isFindingAlreadyCovered(lbl, "diagnostic", allItems)) return false;
+    return true;
+  });
+
+  return { simulatedItems, remainingNotRecorded: filteredNotRecorded };
 }
 
 export type AuthorLabOverride = {

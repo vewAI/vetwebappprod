@@ -21,20 +21,25 @@ import { DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline"
 import type { Case } from "@/features/case-selection/models/case";
 
 describe("Result Panel grouping, 3-column lab layout, abnormal red flags, FWEC URL stripping & defaults", () => {
-  it("groups Haematology before Biochemistry, separates each diagnostic test into its own box, keeps tracheal wash cytology out of Haematology, and highlights abnormal rows in red", () => {
+  it("orders simultaneous bloodwork as Haematology -> Biochemistry -> Additional, preserves exact request order across separate requests, uses Bacteriology & concise FWEC labels, centers Value on a single row, and highlights abnormal rows in red", () => {
+    // Simultaneous batch (all bloodwork at revealedAt: 100) puts Haematology -> Biochemistry -> Additional;
+    // subsequent separate requests (FWEC -> Baermann -> Tracheal Wash -> Bacteriology) follow exact request order.
     const mixed: RevealedFinding[] = [
-      // Deliberately provide Biochemistry BEFORE Haematology to prove Haematology renders first
-      { key: "diag:ast", label: "AST", value: "620 U/L", referenceRange: "150–400 U/L", source: "diagnostic", revealedAt: 1 },
-      { key: "diag:glucose", label: "Glucose", value: "5.2 mmol/L", referenceRange: "4.2–7.8 mmol/L", source: "diagnostic", revealedAt: 2 },
-      { key: "diag:albumin", label: "Albumin", value: "24 g/L", referenceRange: "29–38 g/L", source: "diagnostic", revealedAt: 3 },
-      { key: "diag:wbc", label: "WBC", value: "14.8 × 10⁹/L (ref: 5.5–12.5 × 10⁹/L)", source: "diagnostic", revealedAt: 4 },
-      { key: "diag:pcv", label: "PCV", value: "38%", referenceRange: "32–48%", source: "diagnostic", revealedAt: 5 },
-      { key: "diag:eosinophils", label: "Eosinophils", value: "1.4 × 10⁹/L", referenceRange: "0.0–0.8 × 10⁹/L", source: "diagnostic", revealedAt: 6 },
-      { key: "diag:fwec", label: "Faecal worm egg count", value: "350 epg", referenceRange: "< 200 epg", source: "diagnostic", revealedAt: 7 },
-      { key: "diag:baermann", label: "Baermann test", value: "Dictyocaulus arnfieldi larvae detected", source: "diagnostic", revealedAt: 8 },
-      { key: "diag:tw_eos", label: "Eosinophils", value: "28% (elevated)", category: "Tracheal wash", source: "diagnostic", revealedAt: 9 },
-      { key: "diag:acth", label: "Resting ACTH", value: "22 pg/mL", referenceRange: "< 30 pg/mL", source: "diagnostic", revealedAt: 10 },
-      { key: "phys:rr", label: "Respiratory rate", value: "16 breaths/min", referenceRange: "8–16 breaths/min", source: "physical", revealedAt: 0 },
+      // Deliberately list Biochemistry BEFORE Haematology at the same batch timestamp to verify tie-breaker
+      { key: "diag:ast", label: "AST", value: "620 U/L", referenceRange: "150–400 U/L", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:glucose", label: "Glucose", value: "5.2 mmol/L", referenceRange: "4.2–7.8 mmol/L", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:albumin", label: "Albumin", value: "24 g/L", referenceRange: "29–38 g/L", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:wbc", label: "WBC", value: "14.8 × 10⁹/L (ref: 5.5–12.5 × 10⁹/L)", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:pcv", label: "PCV", value: "38%", referenceRange: "32–48%", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:eosinophils", label: "Eosinophils", value: "1.4 × 10⁹/L", referenceRange: "0.0–0.8 × 10⁹/L", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:saa", label: "Serum Amyloid A", value: "8 mg/L", referenceRange: "< 20 mg/L", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:fib", label: "Fibrinogen", value: "3.1 g/L", referenceRange: "1–5 g/L", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:acth", label: "Resting ACTH", value: "22 pg/mL", referenceRange: "< 30 pg/mL", source: "diagnostic", revealedAt: 100 },
+      { key: "diag:fwec", label: "Faecal worm egg count (FWEC) or faecal egg count", value: "350 epg", referenceRange: "< 200 epg", source: "diagnostic", revealedAt: 200 },
+      { key: "diag:baermann", label: "Baermann test", value: "Dictyocaulus arnfieldi larvae detected", source: "diagnostic", revealedAt: 300 },
+      { key: "diag:tw_eos", label: "Eosinophils", value: "28% (elevated)", category: "Tracheal wash", source: "diagnostic", revealedAt: 400 },
+      { key: "diag:bact", label: "Bacterial culture and sensitivity", value: "No significant growth", category: "Bacterial culture and sensitivity", source: "diagnostic", revealedAt: 500 },
+      { key: "phys:rr", label: "Respiratory rate", value: "16 breaths/min", referenceRange: "8–16 breaths/min", source: "physical", revealedAt: 50 },
     ];
 
     const panels = groupFindingsIntoPanels(mixed);
@@ -42,11 +47,20 @@ describe("Result Panel grouping, 3-column lab layout, abnormal red flags, FWEC U
       "physical",
       "haematology",
       "biochemistry",
+      "additional",
       "fwec",
       "baermann",
       "tracheal_wash",
-      "test:resting acth",
+      "microbiology",
     ]);
+
+    // Separate sequential requests strictly follow the order requested (even if FWEC is requested before Haematology)
+    const sequential = groupFindingsIntoPanels([
+      { key: "seq:fwec", label: "FWEC", value: "0 epg", source: "diagnostic", revealedAt: 10 },
+      { key: "seq:bio", label: "Albumin", value: "32 g/L", source: "diagnostic", revealedAt: 20 },
+      { key: "seq:haem", label: "PCV", value: "38%", source: "diagnostic", revealedAt: 30 },
+    ]);
+    expect(sequential.map((p) => p.id)).toEqual(["fwec", "biochemistry", "haematology"]);
 
     const haem = panels.find((p) => p.id === "haematology")!;
     expect(haem.items.map((i) => i.label)).toEqual(["PCV", "WBC", "Eosinophils"]);
@@ -60,18 +74,36 @@ describe("Result Panel grouping, 3-column lab layout, abnormal red flags, FWEC U
     expect(biochem.items.find((i) => i.label === "Albumin")?.abnormalFlag).toBe("low");
     expect(biochem.items.find((i) => i.label === "Glucose")?.abnormalFlag).toBe("normal");
 
+    const additional = panels.find((p) => p.id === "additional")!;
+    expect(additional.title).toBe("Additional");
+    expect(additional.tabLabel).toBe("Additional");
+    expect(additional.items.map((i) => i.label)).toEqual(["Serum Amyloid A", "Fibrinogen", "Resting ACTH"]);
+
     const fwec = panels.find((p) => p.id === "fwec")!;
     expect(fwec.title).toBe("Faecal Worm Egg Count (FWEC)");
+    expect(fwec.items[0].label).toBe("Faecal worm egg count");
     expect(fwec.items[0].abnormalFlag).toBe("high");
+
+    const bacteriology = panels.find((p) => p.id === "microbiology")!;
+    expect(bacteriology.title).toBe("Bacteriology");
+    expect(bacteriology.tabLabel).toBe("Bacteriology");
 
     const html = renderToStaticMarkup(<TestResultsPanel findings={mixed} defaultOpen />);
     expect(html.indexOf('data-testid="result-panel-box-haematology"')).toBeLessThan(
       html.indexOf('data-testid="result-panel-box-biochemistry"'),
     );
+    expect(html.indexOf('data-testid="result-panel-box-biochemistry"')).toBeLessThan(
+      html.indexOf('data-testid="result-panel-box-additional"'),
+    );
     expect(html).toContain('data-testid="result-panel-box-fwec"');
     expect(html).toContain("Test/Parameter");
     expect(html).toContain("Value");
     expect(html).toContain("Reference Range");
+    expect(html).toContain("table-auto");
+    expect(html).toContain("text-center");
+    expect(html).toContain("whitespace-nowrap");
+    expect(html).toContain("Bacteriology");
+    expect(html).not.toContain(">Culture<");
     expect(html).toContain('data-abnormal="true"');
     expect(html).toContain("text-red-600");
     expect(html).toContain("2 abnormal");

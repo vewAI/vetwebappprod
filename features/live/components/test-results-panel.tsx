@@ -643,16 +643,16 @@ export function TestResultsPanel({
                           aria-labelledby={headingId}
                           className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                          <table className="w-full border-collapse text-[1em]">
+                          <table className="w-full table-auto border-collapse text-[1em]">
                             <thead>
-                              <tr className="border-b border-border/80 bg-muted/25 text-left text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
-                                <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 w-[36%]">
+                              <tr className="border-b border-border/80 bg-muted/25 text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
+                                <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 text-left">
                                   Test/Parameter
                                 </th>
-                                <th scope="col" className="sticky top-0 bg-muted/40 px-2 py-1.5 w-[34%]">
+                                <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 text-center whitespace-nowrap">
                                   Value
                                 </th>
-                                <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 text-right w-[30%]">
+                                <th scope="col" className="sticky top-0 bg-muted/40 px-2.5 py-1.5 text-right whitespace-nowrap">
                                   Reference Range
                                 </th>
                               </tr>
@@ -664,6 +664,12 @@ export function TestResultsPanel({
                                   f.abnormalFlag === "low" ||
                                   f.abnormalFlag === "abnormal";
                                 const badge = abnormalBadgeText(f.abnormalFlag);
+                                const keepValueSingleLine =
+                                  !f.value.includes("\n") && f.value.trim().length <= 32;
+                                const keepRefSingleLine =
+                                  Boolean(f.referenceRange) &&
+                                  !f.referenceRange!.includes("\n") &&
+                                  f.referenceRange!.trim().length <= 32;
                                 return (
                                   <tr
                                     key={f.key}
@@ -686,7 +692,8 @@ export function TestResultsPanel({
                                     </th>
                                     <td
                                       className={cn(
-                                        "px-2 py-1.5 align-top whitespace-pre-wrap tabular-nums",
+                                        "px-2.5 py-1.5 text-center align-top tabular-nums",
+                                        keepValueSingleLine ? "whitespace-nowrap" : "whitespace-pre-wrap",
                                         isAbnormal
                                           ? "font-semibold text-red-600 dark:text-red-400"
                                           : "text-foreground/90",
@@ -708,7 +715,12 @@ export function TestResultsPanel({
                                         </span>
                                       )}
                                     </td>
-                                    <td className="px-2.5 py-1.5 text-right align-top text-muted-foreground tabular-nums">
+                                    <td
+                                      className={cn(
+                                        "px-2.5 py-1.5 text-right align-top text-muted-foreground tabular-nums",
+                                        keepRefSingleLine ? "whitespace-nowrap" : "whitespace-normal",
+                                      )}
+                                    >
                                       {f.referenceRange ? f.referenceRange : "—"}
                                     </td>
                                   </tr>

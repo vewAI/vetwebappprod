@@ -615,10 +615,13 @@ function normToken(s: string): string {
 }
 
 const HAEMATOLOGY_ANALYTE_RE =
-  /^(?:rbc|red\s+blood\s+cells?(?:\s+count)?|erythrocytes?|pcv|hct|hematocrit|packed\s+cell\s+volume|hb|hgb|hemoglobin|mcv|mch|mchc|rdw|reticulocytes?|wbc|white\s+blood\s+cells?(?:\s+count)?|white\s+cell\s+count|leukocytes?|leucocytes?|neutrophils?|segmented\s+neutrophils?|segs?|band\s+neutrophils?|bands?|lymphocytes?|monocytes?|eosinophils?|basophils?|platelets?|plt|thrombocytes?|mpv|fibrinogen|blood\s+smear|cbc|hematology|complete\s+blood\s+count|hemogram|differential)\b/i;
+  /^(?:rbc|red\s+blood\s+cells?(?:\s+count)?|erythrocytes?|pcv|hct|hematocrit|packed\s+cell\s+volume|hb|hgb|hemoglobin|mcv|mch|mchc|rdw|reticulocytes?|wbc|white\s+blood\s+cells?(?:\s+count)?|white\s+cell\s+count|leukocytes?|leucocytes?|neutrophils?|segmented\s+neutrophils?|segs?|band\s+neutrophils?|bands?|lymphocytes?|monocytes?|eosinophils?|basophils?|platelets?|plt|thrombocytes?|mpv|blood\s+smear|cbc|hematology|complete\s+blood\s+count|hemogram|differential)\b/i;
 
 const BIOCHEMISTRY_ANALYTE_RE =
-  /^(?:glucose|blood\s+glucose|urea|bun|urea\s+bun|blood\s+urea\s+nitrogen|creatinine|creatine|sdma|total\s+protein|total\s+plasma\s+protein|total\s+serum\s+protein|serum\s+total\s+protein|tp|tpp|albumin|alb|globulin|glob|a\s*g\s*ratio|albumin\s+globulin\s+ratio|ast|aspartate\s+aminotransferase|alp|alkp|alkaline\s+phosphatase|ggt|gamma\s+glutamyl|gldh|glutamate\s+dehydrogenase|alt|alanine\s+aminotransferase|sdh|sorbitol\s+dehydrogenase|ldh|lactate\s+dehydrogenase|ck|cpk|creatine\s+kinase|creatine\s+phosphokinase|bilirubin|total\s+bilirubin|direct\s+bilirubin|indirect\s+bilirubin|conjugated\s+bilirubin|unconjugated\s+bilirubin|bile\s+acids?|calcium|ionized\s+calcium|ca|phosphorus|phosphate|phos|magnesium|mg|sodium|na|potassium|k|chloride|cl|cholesterol|triglycerides?|lactate|blood\s+lactate|saa|serum\s+amyloid\s+a|amyloid\s+a|troponin|troponin\s+i|ctni|nefa|non\s+esterified|bhb|beta\s+hydroxybutyrate|amylase|lipase|iron|serum\s+iron|biochemistry|serum\s+biochemistry|chemistry|serum\s+chemistry|liver\s+enzymes?|renal\s+panel|electrolytes?)\b/i;
+  /^(?:glucose|blood\s+glucose|urea|bun|urea\s+bun|blood\s+urea\s+nitrogen|creatinine|creatine|sdma|total\s+protein|total\s+plasma\s+protein|total\s+serum\s+protein|serum\s+total\s+protein|tp|tpp|albumin|alb|globulin|glob|a\s*g\s*ratio|albumin\s+globulin\s+ratio|ast|aspartate\s+aminotransferase|alp|alkp|alkaline\s+phosphatase|ggt|gamma\s+glutamyl|gldh|glutamate\s+dehydrogenase|alt|alanine\s+aminotransferase|sdh|sorbitol\s+dehydrogenase|ldh|lactate\s+dehydrogenase|ck|cpk|creatine\s+kinase|creatine\s+phosphokinase|bilirubin|total\s+bilirubin|direct\s+bilirubin|indirect\s+bilirubin|conjugated\s+bilirubin|unconjugated\s+bilirubin|bile\s+acids?|calcium|ionized\s+calcium|ca|phosphorus|phosphate|phos|magnesium|mg|sodium|na|potassium|k|chloride|cl|cholesterol|triglycerides?|lactate|blood\s+lactate|nefa|non\s+esterified|bhb|beta\s+hydroxybutyrate|amylase|lipase|iron|serum\s+iron|biochemistry|serum\s+biochemistry|chemistry|serum\s+chemistry|liver\s+enzymes?|renal\s+panel|electrolytes?)\b/i;
+
+const ADDITIONAL_ANALYTE_RE =
+  /^(?:fibrinogen|fib|saa|serum\s+amyloid\s+a|amyloid\s+a|troponin|cardiac\s+troponin|ctni|acth|resting\s+acth|insulin|cortisol|t4|total\s+t4|free\s+t4|thyroid|tsh|vitamin\s+[a-z0-9]+|selenium|haptoglobin|crp|c\s+reactive\s+protein|progesterone|testosterone|estradiol|estrone|amh|anti\s+mullerian|inhibin|electrophoresis|serum\s+electrophoresis|alpha\s+[12]\s+globulin|beta\s+[12]\s+globulin|gamma\s+globulin)\b/i;
 
 const COAGULATION_ANALYTE_RE =
   /^(?:pt|prothrombin\s+time|aptt|ptt|partial\s+thromboplastin|activated\s+partial|act|activated\s+clotting|inr|d\s*dimers?|fdp|factor\s+[ivx]+|antithrombin|coagulation)\b/i;
@@ -740,6 +743,7 @@ const COMPACT_TAB_LABELS: Record<string, string> = {
   physical: "Physical Exam",
   haematology: "Haematology",
   biochemistry: "Biochemistry",
+  additional: "Additional",
   coagulation: "Coagulation",
   blood_gas: "Blood Gas",
   urinalysis: "Urinalysis",
@@ -755,7 +759,7 @@ const COMPACT_TAB_LABELS: Record<string, string> = {
   radiography: "Radiography",
   ultrasound: "Ultrasound",
   ecg: "ECG",
-  microbiology: "Culture",
+  microbiology: "Bacteriology",
   pcr_serology: "PCR / Serology",
   biopsy: "Biopsy",
 };
@@ -825,8 +829,8 @@ function classifyBaseFindingPanel(item: {
   if (/\b(?:ecg|ekg|electrocardiogra\w*)\b/.test(both)) {
     return { id: "ecg", title: "ECG", order: 17 };
   }
-  if (/\b(?:culture|sensitivity|antibiogram|microbiolog\w*|bacteriolog\w*)\b/.test(both)) {
-    return { id: "microbiology", title: "Microbiology / Culture", order: 18 };
+  if (/\b(?:culture|sensitivity|antibiogram|microbiolog\w*|bacteriolog\w*|bacterial\s+c\s*s)\b/.test(both)) {
+    return { id: "microbiology", title: "Bacteriology", order: 18 };
   }
   if (/\b(?:pcr|serolog\w*|elisa|coggins)\b/.test(both)) {
     return { id: "pcr_serology", title: "PCR / Serology", order: 19 };
@@ -849,14 +853,20 @@ function classifyBaseFindingPanel(item: {
     if (/\b(?:blood\s+gas|abg|vbg|acid\s+base)\b/.test(catNorm)) {
       return { id: "blood_gas", title: "Blood Gas", order: 4 };
     }
+    if (/^(?:additional|add\s*on|supplementary|extra|inflammatory\s+markers?)(?:\s+tests?|\s+blood\s+tests?|\s+diagnostics?)?$/.test(catNorm)) {
+      return { id: "additional", title: "Additional", order: 2.5 };
+    }
   }
 
-  // 3. Standard analyte family classification (Haematology BEFORE Biochemistry!)
+  // 3. Standard analyte family classification (Haematology -> Biochemistry -> Additional)
   if (HAEMATOLOGY_ANALYTE_RE.test(lblNorm)) {
     return { id: "haematology", title: "Haematology", order: 1 };
   }
   if (BIOCHEMISTRY_ANALYTE_RE.test(lblNorm)) {
     return { id: "biochemistry", title: "Biochemistry", order: 2 };
+  }
+  if (ADDITIONAL_ANALYTE_RE.test(lblNorm)) {
+    return { id: "additional", title: "Additional", order: 2.5 };
   }
   if (COAGULATION_ANALYTE_RE.test(lblNorm)) {
     return { id: "coagulation", title: "Coagulation", order: 3 };
@@ -865,10 +875,11 @@ function classifyBaseFindingPanel(item: {
     return { id: "blood_gas", title: "Blood Gas", order: 4 };
   }
 
-  // 4. Explicit non-generic custom category if present
+  // 4. Explicit non-generic custom category if present (excluding standalone add-on analyte cards)
   if (
     catNorm &&
-    !/^(?:initial\s+investigations?|investigations?|diagnostics?|diagnostic\s+results?|laboratory|lab\s+results?|blood\s*work|blood\s+results?|results?|other|general)$/.test(
+    !ADDITIONAL_ANALYTE_RE.test(catNorm) &&
+    !/^(?:initial\s+investigations?|investigations?|diagnostics?|diagnostic\s+results?|laboratory|lab\s+results?|blood\s*work|blood\s+results?|results?|additional|other|general)$/.test(
       catNorm,
     )
   ) {
@@ -880,11 +891,11 @@ function classifyBaseFindingPanel(item: {
     };
   }
 
-  // 5. Every other standalone test gets its own dedicated box
+  // 5. Any standalone extra test/analyte not part of a standard profile goes under "Additional"
   return {
-    id: `test:${lblNorm || "other"}`,
-    title: item.label.trim() || "Diagnostic Test",
-    order: 22,
+    id: "additional",
+    title: "Additional",
+    order: 2.5,
   };
 }
 
@@ -1082,6 +1093,20 @@ export function normalizeResultRowLabelAndValue(
     }
   }
 
+  if (source === "diagnostic") {
+    // Normalize verbose FWEC heading variations (e.g. "Faecal worm egg count (FWEC) or faecal egg count",
+    // "Modified Wisconsin-McMaster faecal egg count", "FWEC") to one concise predefined parameter label.
+    const fwecVariantAtom =
+      "(?:modified\\s+)?(?:wisconsin[\\s/-]*)?(?:mcmaster\\s+)?(?:fa?ecal\\s+(?:worm\\s+|warm\\s+(?:up\\s+)?)?egg\\s+count|worm\\s+egg\\s+count|fa?ecal\\s+egg\\s+count|fa?ecal\\s+count|fwec|fec)(?:\\s*\\([^)]*\\))?";
+    const fwecTitleOnlyRe = new RegExp(
+      `^${fwecVariantAtom}(?:\\s*(?:[\\/|,–—-]\\s*(?:or\\s+)?|\\bor\\s+)${fwecVariantAtom})*$`,
+      "i",
+    );
+    if (fwecTitleOnlyRe.test(rawLabel)) {
+      return { label: "Faecal worm egg count", value: rawValue };
+    }
+  }
+
   return { label: rawLabel, value: rawValue };
 }
 
@@ -1166,7 +1191,19 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
     group.items.push(enriched);
   });
 
+  // Order panels in the sequence they were requested (earliest revealedAt first).
+  // When multiple panels arrive in the same request batch (identical revealedAt,
+  // e.g. "bloodwork" releasing Haematology + Biochemistry + Additional together),
+  // tie-break cleanly by clinical order (Physical -> Haematology -> Biochemistry ->
+  // Additional -> ...) and repeat qualifier (Day 1 before Day 2, #1 before #2).
   const groups = Array.from(map.values()).sort((a, b) => {
+    const aTimes = a.items.map((i) => i.revealedAt).filter((t): t is number => typeof t === "number");
+    const bTimes = b.items.map((i) => i.revealedAt).filter((t): t is number => typeof t === "number");
+    const aTime = aTimes.length > 0 ? Math.min(...aTimes) : null;
+    const bTime = bTimes.length > 0 ? Math.min(...bTimes) : null;
+    if (aTime !== null && bTime !== null && aTime !== bTime) {
+      return aTime - bTime;
+    }
     if (a.order !== b.order) return a.order - b.order;
     const qa = extractRepeatQualifier(a.title);
     const qb = extractRepeatQualifier(b.title);
@@ -1175,9 +1212,9 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
       const sb = qb?.sortKey ?? 0;
       if (sa !== sb) return sa - sb;
     }
-    const aTime = Math.min(...a.items.map((i) => i.revealedAt ?? 0));
-    const bTime = Math.min(...b.items.map((i) => i.revealedAt ?? 0));
-    return aTime - bTime;
+    const aOrig = Math.min(...a.items.map((i) => (i as { _origIdx?: number })._origIdx ?? 0));
+    const bOrig = Math.min(...b.items.map((i) => (i as { _origIdx?: number })._origIdx ?? 0));
+    return aOrig - bOrig;
   });
 
   for (const g of groups) {

@@ -264,7 +264,10 @@ const TEST_ALIASES: ReadonlyArray<{ alias: RegExp; ids: readonly string[] }> = [
   },
   { alias: /cytolog/i, ids: ["cytology"] },
   { alias: /\bpcr\b/i, ids: ["pcr"] },
-  { alias: /cultur/i, ids: ["culture", "bacterial_culture"] },
+  {
+    alias: /cultur|bacteriolog|bacterial\s+c\s*(?:&|and)\s*s\b/i,
+    ids: ["culture", "bacterial_culture", "bacteriology"],
+  },
   { alias: /coagul|\bpt\b|\baptt\b/i, ids: ["coagulation"] },
   { alias: /blood\s+gas/i, ids: ["blood_gas"] },
 ];

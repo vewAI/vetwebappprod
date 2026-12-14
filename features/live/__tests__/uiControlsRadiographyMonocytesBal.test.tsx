@@ -13,6 +13,7 @@ import { TestResultsPanel, type RevealedFinding } from "@/features/live/componen
 import { parseRequestedKeys } from "@/features/chat/services/physFinder";
 import {
   buildNurseFindingsToolDeclarations,
+  formatFindingsToolResponseForNurse,
   PHYSICAL_PARAMETER_IDS,
   parseReleaseFindingsToolArgs,
 } from "@/features/live/services/liveFindingsTool";
@@ -869,5 +870,149 @@ describe("Live UI controls, deferred radiography isolation, Haematology directiv
     const desc = bundle?.[0]?.functionDeclarations?.[0]?.description ?? "";
     expect(desc).toMatch(/thoracic_radiography.*DEFERRED/i);
     expect(desc).toMatch(/tracheal_auscultation/i);
+  });
+
+  it("8. Simulates Fibrinogen & SAA into 'Additional' (with empty notRecorded) and simulates Peritoneal tap from Equine Nurse reference ranges", async () => {
+    const db = makeMockDb({
+      id: "case-peggy-saa-fib-peritoneal",
+      title: "Peggy",
+      species: "equine",
+      difficulty: "Medium",
+      physical_exam_findings: "Heart rate: 36 bpm",
+      diagnostic_findings: "",
+      details: "",
+      description: "",
+      condition: "Chronic cough",
+      settings: withStructuredFindings(
+        { selected_persona_roles: ["veterinarian", "veterinary-nurse"] },
+        [
+          {
+            id: "biochemistry",
+            title: "Biochemistry",
+            content: "Total Protein: 74 g/L (56-76 g/L)\nAlbumin: 26 g/L (26-37 g/L)",
+          },
+          {
+            id: "bacterial_culture_and_sensitivity",
+            title: "Bacterial Culture and Sensitivity",
+            content: "Bacterial Culture and Sensitivity: No significant growth",
+          },
+        ],
+      ),
+    });
+    mockRequireUser.mockResolvedValue({
+      user: { id: "u-1" },
+      role: "student",
+      supabase: db,
+      adminSupabase: db,
+    });
+
+    const { POST } = await import("@/app/api/live/findings/route");
+
+    // 8a) Fibrinogen + SAA simulated cleanly into "Additional" with ZERO "not available" notices
+    const resSaaFib = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-saa-fib-peritoneal",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          isToolCall: true,
+          requestedReportIds: [],
+          userText: "fibrinogen, SAA",
+          latestUserText: "fibrinogen, SAA",
+        }),
+      }),
+    );
+    expect(resSaaFib.status).toBe(200);
+    const dataSaaFib = await resSaaFib.json();
+    const itemsSaaFib = (dataSaaFib.items ?? []) as Array<{
+      key: string;
+      label: string;
+      value: string;
+      source: "physical" | "diagnostic";
+      panelId?: string;
+      panelTitle?: string;
+      referenceRange?: string;
+    }>;
+    expect(dataSaaFib.notRecorded).toEqual([]);
+    expect(itemsSaaFib.map((i) => i.label).sort()).toEqual(["Fibrinogen", "Serum Amyloid A"]);
+    expect(itemsSaaFib.every((i) => i.panelId === "additional" && i.panelTitle === "Additional")).toBe(true);
+    expect(itemsSaaFib.every((i) => Boolean(i.referenceRange))).toBe(true);
+
+    // Nurse tool response confirms Fibrinogen & Serum Amyloid A were added (never saying "not_recorded")
+    const toolResp = formatFindingsToolResponseForNurse({
+      items: itemsSaaFib,
+      previousKeys: new Set(),
+      notRecorded: dataSaaFib.notRecorded,
+    });
+    expect(toolResp.status).toBe("added");
+    expect(toolResp.newly_added_to_panel).toEqual(["Fibrinogen", "Serum Amyloid A"]);
+    expect(toolResp.not_recorded).toEqual([]);
+
+    // 8b) Peritoneal tap generates a complete normal Peritoneal Fluid profile from Equine Nurse ref ranges
+    const resPeritoneal = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-saa-fib-peritoneal",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          isToolCall: true,
+          requestedReportIds: [],
+          userText: "peritoneal tap",
+          latestUserText: "peritoneal tap",
+          enforceWorkupOrder: true,
+          revealedFindings: [
+            { key: "phys:hr", label: "Heart rate", source: "physical" },
+            { key: "diag:albumin", label: "Albumin", source: "diagnostic" },
+          ],
+        }),
+      }),
+    );
+    expect(resPeritoneal.status).toBe(200);
+    const dataPeritoneal = await resPeritoneal.json();
+    const itemsPeritoneal = (dataPeritoneal.items ?? []) as Array<{
+      label: string;
+      panelId?: string;
+      panelTitle?: string;
+      referenceRange?: string;
+    }>;
+    expect(dataPeritoneal.notRecorded).toEqual([]);
+    expect(itemsPeritoneal.length).toBeGreaterThanOrEqual(7);
+    expect(itemsPeritoneal.every((i) => i.panelId === "peritoneal_fluid")).toBe(true);
+    expect(itemsPeritoneal.some((i) => /^protein$/i.test(i.label) && i.referenceRange === "0–25 g/L")).toBe(true);
+    expect(itemsPeritoneal.some((i) => /tncc|nucleated/i.test(i.label))).toBe(true);
+    // Clean row labels without redundant "Peritoneal Fluid - " prefix
+    expect(itemsPeritoneal.some((i) => /^peritoneal fluid\s*-/i.test(i.label))).toBe(false);
+
+    // 8c) Bacterial Culture and Sensitivity displays under Bacteriology
+    const resBact = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-saa-fib-peritoneal",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          isToolCall: true,
+          requestedReportIds: ["bacterial_culture_and_sensitivity"],
+          userText: "Bacterial Culture and Sensitivity",
+          latestUserText: "Bacterial Culture and Sensitivity",
+        }),
+      }),
+    );
+    expect(resBact.status).toBe(200);
+    const itemsBact = ((await resBact.json()).items ?? []) as Array<{
+      panelId?: string;
+      panelTitle?: string;
+    }>;
+    expect(itemsBact.length).toBeGreaterThan(0);
+    expect(itemsBact[0].panelId).toBe("microbiology");
+    expect(itemsBact[0].panelTitle).toBe("Bacteriology");
   });
 });

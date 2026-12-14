@@ -217,7 +217,7 @@ export function buildNurseFindingsToolDeclarations(params: {
     properties.diagnostic_tests = {
       type: "ARRAY",
       description:
-        "Specific diagnostic or laboratory test names requested by the student (e.g. 'haematology', 'biochemistry', 'FWEC', 'Baermann', 'tracheal wash', 'BAL', 'urinalysis', 'radiography'). Leave empty if none requested.",
+        "Specific diagnostic or laboratory test names requested by the student — including individual routine analytes and reference-range fluid profiles even when not listed in report_ids (e.g. 'haematology', 'biochemistry', 'fibrinogen', 'SAA', 'peritoneal fluid', 'urinalysis', 'FWEC', 'Baermann', 'tracheal wash', 'BAL', 'bacteriology', 'radiography'). Leave empty if none requested.",
       items: { type: "STRING" },
     };
   }
@@ -359,17 +359,20 @@ function summarizeItemLabels(items: readonly ToolFindingsItemLike[]): string[] {
         physicalLabels.push(label);
       }
     } else {
-      const panelTitle =
-        it.panelTitle?.trim() ||
-        classifyFindingPanel({
-          label: it.label,
-          source: it.source,
-          category: it.category,
-        }).title;
-      const key = panelTitle.toLowerCase();
-      if (panelTitle && !seenDiag.has(key)) {
+      const panelInfo = classifyFindingPanel({
+        label: it.label,
+        source: it.source,
+        category: it.category,
+      });
+      const basePanelId = (it.panelId ?? panelInfo.id).split("::")[0];
+      const displayLabel =
+        basePanelId === "additional"
+          ? it.label.trim() || "Additional"
+          : it.panelTitle?.trim() || panelInfo.title;
+      const key = displayLabel.toLowerCase();
+      if (displayLabel && !seenDiag.has(key)) {
         seenDiag.add(key);
-        diagnosticPanels.push(panelTitle);
+        diagnosticPanels.push(displayLabel);
       }
     }
   }
