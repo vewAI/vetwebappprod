@@ -99,6 +99,9 @@ export function StructuredFindingsEditor({
   };
 
   const remove = (index: number) => {
+    if (readOnly && onRequestEdit) {
+      onRequestEdit();
+    }
     onChange(draftBlocks.filter((_, i) => i !== index));
   };
 
@@ -110,7 +113,7 @@ export function StructuredFindingsEditor({
     onChange([...draftBlocks, { id: "", title: "", content: "" }]);
   };
 
-  const canAdd = !readOnly || Boolean(onRequestEdit);
+  const canModifyBoxes = !readOnly || Boolean(onRequestEdit);
 
   /**
    * Writes rows back and keeps `content` in step, so a legacy reader shows the
@@ -171,7 +174,7 @@ export function StructuredFindingsEditor({
           {label}
           {badge}
         </label>
-        {canAdd && (
+        {canModifyBoxes && (
           <div className="flex flex-wrap gap-2">
             {!readOnly && onAutoImport && (
               <Button
@@ -248,8 +251,15 @@ export function StructuredFindingsEditor({
                 onChange={(e) => updateTitle(index, e.target.value)}
               />
             </div>
-            {!readOnly && (
-              <Button type="button" size="sm" variant="outline" onClick={() => remove(index)}>
+            {canModifyBoxes && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-label={`Remove test ${block.title.trim() || index + 1}`}
+                className="text-red-700 hover:border-red-300 hover:bg-red-50 hover:text-red-800 dark:text-red-400 dark:hover:border-red-800 dark:hover:bg-red-950/40"
+                onClick={() => remove(index)}
+              >
                 Remove
               </Button>
             )}
@@ -372,7 +382,7 @@ export function StructuredFindingsEditor({
         </div>
       ))}
 
-      {canAdd && (
+      {canModifyBoxes && (
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <Button type="button" size="sm" onClick={add} className="w-full sm:w-auto">
             + Add another test

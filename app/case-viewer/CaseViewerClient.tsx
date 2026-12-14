@@ -499,7 +499,7 @@ export default function CaseViewerClient() {
       return {
         ...prev,
         settings,
-        ...(text ? { diagnostic_findings: text } : {}),
+        diagnostic_findings: text,
       };
     });
   };

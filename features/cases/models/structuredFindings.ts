@@ -270,6 +270,9 @@ const TEST_ALIASES: ReadonlyArray<{ alias: RegExp; ids: readonly string[] }> = [
   },
   { alias: /coagul|\bpt\b|\baptt\b/i, ids: ["coagulation"] },
   { alias: /blood\s+gas/i, ids: ["blood_gas"] },
+  { alias: /\bsaa\b|serum\s+amyloid\s+a|amyloid\s+a/i, ids: ["saa", "serum_amyloid_a", "amyloid_a"] },
+  { alias: /\bfibrinogen\b/i, ids: ["fibrinogen"] },
+  { alias: /\btroponin\b|\bctni\b/i, ids: ["troponin", "ctni", "cardiac_troponin"] },
 ];
 
 export function slugifyFindingId(title: string): string {
@@ -842,6 +845,29 @@ export function matchStructuredFindings(
   const queryTokenSet = new Set(queryTokens);
   const matchedBlocks: StructuredFindingBlock[] = [];
 
+  const BROAD_MODALITY_ALIAS_KEYS = new Set(["pcr", "culture", "endoscopy", "cytology"]);
+  const BROAD_MODALITY_TOKENS = new Set([
+    "pcr",
+    "culture",
+    "bacteriology",
+    "sensitivity",
+    "swab",
+    "lavage",
+    "wash",
+    "endoscopy",
+    "serology",
+    "elisa",
+    "cytology",
+    "biopsy",
+    "radiograph",
+    "radiography",
+    "ultrasound",
+    "test",
+    "panel",
+    "assay",
+  ]);
+  const matchedBroadGroup = new Map<string, string>();
+
   for (const block of clean) {
     const haystack = `${block.title} ${block.id.replace(/_/g, " ")}`.toLowerCase();
     const hayTokens = tokenize(haystack);
@@ -851,6 +877,7 @@ export function matchStructuredFindings(
       containsWholePhrase(query, spacedId) || containsWholePhrase(query, block.title);
 
     let aliasMatch = false;
+    let broadAliasKey = "";
     for (const { alias, ids } of TEST_ALIASES) {
       if (!alias.test(query)) continue;
       if (
@@ -862,6 +889,9 @@ export function matchStructuredFindings(
         )
       ) {
         aliasMatch = true;
+        if (BROAD_MODALITY_ALIAS_KEYS.has(ids[0])) {
+          broadAliasKey = ids[0];
+        }
         break;
       }
     }
@@ -887,11 +917,48 @@ export function matchStructuredFindings(
 
     if (exactMatch || aliasMatch || distinctiveTokenMatch) {
       matchedBlocks.push(block);
+      if (broadAliasKey) {
+        matchedBroadGroup.set(block.id, broadAliasKey);
+      }
     }
   }
 
   if (matchedBlocks.length > 0) {
-    return matchedBlocks;
+    // If multiple cards matched the SAME broad modality alias (e.g. "Strangles PCR",
+    // "EHV-1/4 PCR", "Equine Influenza PCR") and the request names a distinguishing
+    // pathogen/qualifier token for a subset, narrow ONLY within that modality group
+    // without touching unrelated panels (e.g. Haematology/Biochemistry from "bloodwork").
+    const droppedIds = new Set<string>();
+    const groupMembers = new Map<string, StructuredFindingBlock[]>();
+    for (const block of matchedBlocks) {
+      const grp = matchedBroadGroup.get(block.id);
+      if (!grp) continue;
+      const list = groupMembers.get(grp) ?? [];
+      list.push(block);
+      groupMembers.set(grp, list);
+    }
+    for (const members of groupMembers.values()) {
+      if (members.length <= 1) continue;
+      const specificMembers = members.filter((block) => {
+        const qualifierTokens = tokenize(`${block.title} ${block.id.replace(/_/g, " ")}`).filter(
+          (tok) =>
+            tok.length >= 3 &&
+            !MATCH_STOPWORDS.has(tok) &&
+            !GENERIC_BLOCK_TITLE_TOKENS.has(tok) &&
+            !BROAD_MODALITY_TOKENS.has(tok),
+        );
+        return qualifierTokens.some((tok) => queryTokenSet.has(tok));
+      });
+      if (specificMembers.length > 0 && specificMembers.length < members.length) {
+        const keep = new Set(specificMembers.map((b) => b.id));
+        for (const m of members) {
+          if (!keep.has(m.id)) droppedIds.add(m.id);
+        }
+      }
+    }
+    return droppedIds.size > 0
+      ? matchedBlocks.filter((block) => !droppedIds.has(block.id))
+      : matchedBlocks;
   }
 
   // Analyte fallback: match ONLY against explicit structured row/analyte labels

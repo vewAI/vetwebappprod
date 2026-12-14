@@ -87,10 +87,7 @@ function moveStructuredFindingsFields(body: Record<string, unknown>): Record<str
 
   const blocks = normalizeStructuredFindings(raw);
   next["settings"] = withStructuredFindings(next["settings"], blocks);
-  const text = serializeStructuredFindingsToText(blocks);
-  if (text) {
-    next["diagnostic_findings"] = text;
-  }
+  next["diagnostic_findings"] = serializeStructuredFindingsToText(blocks);
   return next;
 }
 

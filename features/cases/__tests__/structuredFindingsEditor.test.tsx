@@ -256,4 +256,70 @@ describe("StructuredFindingsEditor rows", () => {
     expect(titleInputs[1].readOnly).toBe(false);
     expect(document.activeElement).toBe(titleInputs[1]);
   });
+
+  it("shows a Remove button on each test card even in read-only mode when onRequestEdit is provided, unlocks editing and removes the specific card, and isolates SAA, Fibrinogen, and multiple PCR cards", () => {
+    const initial: StructuredFindingBlock[] = [
+      { id: "haematology", title: "Haematology", content: "WBC: 18.2 x 10^9/L" },
+      { id: "reproduction", title: "Reproduction", content: "Progesterone: 0-1 ng/mL" },
+      { id: "strangles_pcr", title: "Strangles PCR", content: "Streptococcus equi PCR: Positive" },
+    ];
+
+    function RemoveHarness() {
+      const [editable, setEditable] = React.useState(false);
+      const [blocks, setBlocks] = React.useState<StructuredFindingBlock[]>(initial);
+      return (
+        <StructuredFindingsEditor
+          blocks={blocks}
+          onChange={setBlocks}
+          readOnly={!editable}
+          onRequestEdit={() => setEditable(true)}
+        />
+      );
+    }
+
+    act(() => {
+      root.render(<RemoveHarness />);
+    });
+
+    const removeReproBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove test Reproduction"]',
+    );
+    expect(removeReproBtn).not.toBeNull();
+    act(() => removeReproBtn?.click());
+
+    const remainingTitles = [...container.querySelectorAll<HTMLInputElement>('input[id^="finding-title-"]')].map(
+      (inp) => inp.value,
+    );
+    expect(remainingTitles).toEqual(["Haematology", "Strangles PCR"]);
+    // Clicking Remove also unlocked edit mode
+    expect(container.querySelector<HTMLInputElement>("#finding-title-0")?.readOnly).toBe(false);
+
+    // Individual SAA, Fibrinogen, and multiple PCR cards release strictly 1-by-1 without cross-leaking
+    const catalinaBlocks: StructuredFindingBlock[] = [
+      { id: "haematology", title: "Haematology", content: "WBC: 18.2 x 10^9/L" },
+      { id: "biochemistry", title: "Biochemistry", content: "Albumin: 29 g/L" },
+      { id: "serum_amyloid_a_saa", title: "Serum Amyloid A (SAA)", content: "SAA: 420 mg/L" },
+      { id: "fibrinogen", title: "Fibrinogen", content: "Fibrinogen: 7.2 g/L" },
+      { id: "strangles_pcr", title: "Strangles PCR", content: "Streptococcus equi PCR: Positive" },
+      { id: "ehv_1_4_pcr", title: "EHV-1/4 PCR", content: "EHV-1 and EHV-4 PCR: Negative" },
+      { id: "equine_influenza_pcr", title: "Equine Influenza PCR", content: "Influenza PCR: Negative" },
+    ];
+
+    expect(matchStructuredFindings(catalinaBlocks, "Can I check SAA?").map((b) => b.id)).toEqual([
+      "serum_amyloid_a_saa",
+    ]);
+    expect(matchStructuredFindings(catalinaBlocks, "Can I check fibrinogen?").map((b) => b.id)).toEqual([
+      "fibrinogen",
+    ]);
+    expect(matchStructuredFindings(catalinaBlocks, "Can I run a Strangles PCR?").map((b) => b.id)).toEqual([
+      "strangles_pcr",
+    ]);
+    expect(
+      matchStructuredFindings(catalinaBlocks, "Can I have bloodwork and Strangles PCR?").map((b) => b.id),
+    ).toEqual(["haematology", "biochemistry", "strangles_pcr"]);
+    expect(matchStructuredFindings(catalinaBlocks, "Can I run EHV and Influenza PCR?").map((b) => b.id)).toEqual([
+      "ehv_1_4_pcr",
+      "equine_influenza_pcr",
+    ]);
+  });
 });
