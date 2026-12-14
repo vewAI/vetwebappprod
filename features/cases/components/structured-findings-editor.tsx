@@ -15,12 +15,20 @@ import {
   type StructuredFindingBlock,
   type StructuredFindingRow,
 } from "@/features/cases/models/structuredFindings";
+import { stripInitialQualifierForStudent } from "@/features/live/utils/resultPanelGrouping";
+
+export type StructuredFindingStageOption = {
+  index: number;
+  title: string;
+};
 
 type StructuredFindingsEditorProps = {
   blocks: StructuredFindingBlock[];
   onChange: (blocks: StructuredFindingBlock[]) => void;
   /** Legacy concatenated text, shown in the split panel as a starting point. */
   legacyText?: string;
+  /** Optional list of case stages to allow optional stage-gating of serial/repeat tests. */
+  stages?: readonly StructuredFindingStageOption[];
   readOnly?: boolean;
   /** Optional callback to unlock Edit mode on read-only pages (e.g. /case-viewer) when clicking Add. */
   onRequestEdit?: () => void;
@@ -45,6 +53,7 @@ export function StructuredFindingsEditor({
   blocks,
   onChange,
   legacyText = "",
+  stages = [],
   readOnly = false,
   onRequestEdit,
   label = "Lab & Diagnostic Results (Answer Key)",
@@ -236,10 +245,17 @@ export function StructuredFindingsEditor({
         </p>
       )}
 
-      {draftBlocks.map((block, index) => (
+      {draftBlocks.map((block, index) => {
+        const studentFacingTitle = block.title.trim()
+          ? stripInitialQualifierForStudent(block.title)
+          : "";
+        const hidesInitialSpoiler =
+          Boolean(studentFacingTitle) && studentFacingTitle !== block.title.trim();
+        const showStageSelect = stages.length > 0 || block.availableFromStage !== undefined;
+        return (
         <div key={index} className="space-y-2 rounded-lg border border-border bg-card p-3">
-          <div className="flex items-end gap-2">
-            <div className="flex-1">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[200px] flex-1">
               <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`finding-title-${index}`}>
                 Test heading
               </label>
@@ -247,10 +263,45 @@ export function StructuredFindingsEditor({
                 id={`finding-title-${index}`}
                 value={block.title}
                 readOnly={readOnly}
-                placeholder="e.g. Baermann Test, Haematology (CBC), Thoracic Ultrasound"
+                placeholder="e.g. Baermann Test, Haematology (CBC), Initial nasopharyngeal swab"
                 onChange={(e) => updateTitle(index, e.target.value)}
               />
             </div>
+            {showStageSelect && (
+              <div className="w-full sm:w-56">
+                <label
+                  className="mb-1 block text-xs font-medium text-muted-foreground"
+                  htmlFor={`finding-stage-${index}`}
+                >
+                  Available from stage (optional)
+                </label>
+                <select
+                  id={`finding-stage-${index}`}
+                  value={block.availableFromStage !== undefined ? String(block.availableFromStage) : ""}
+                  disabled={readOnly}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    update(index, {
+                      availableFromStage: raw === "" ? undefined : Math.max(0, Number(raw)),
+                    });
+                  }}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <option value="">Any diagnostic stage (default)</option>
+                  {stages.map((st) => (
+                    <option key={st.index} value={String(st.index)}>
+                      Stage {st.index + 1}: {st.title}
+                    </option>
+                  ))}
+                  {block.availableFromStage !== undefined &&
+                    !stages.some((st) => st.index === block.availableFromStage) && (
+                      <option value={String(block.availableFromStage)}>
+                        Stage {block.availableFromStage + 1}
+                      </option>
+                    )}
+                </select>
+              </div>
+            )}
             {canModifyBoxes && (
               <Button
                 type="button"
@@ -264,6 +315,11 @@ export function StructuredFindingsEditor({
               </Button>
             )}
           </div>
+          {hidesInitialSpoiler && (
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+              Student-facing label: <strong>{studentFacingTitle}</strong> (“Initial” / “First” / “Baseline” is hidden from students).
+            </p>
+          )}
           <div>
             <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`finding-content-${index}`}>
               Results content
@@ -376,11 +432,16 @@ export function StructuredFindingsEditor({
               <code>
                 {block.id || (block.title.trim() ? slugifyFindingId(block.title) : "(set test heading above)")}
               </code>{" "}
-              — only this card is released when the student asks for “{block.title.trim() || "this test"}”.
+              — only this card is released when the student asks for “{block.title.trim() || "this test"}”
+              {block.availableFromStage !== undefined
+                ? ` (from Stage ${block.availableFromStage + 1} onwards)`
+                : ""}
+              .
             </p>
           ) : null}
         </div>
-      ))}
+        );
+      })}
 
       {canModifyBoxes && (
         <div className="flex flex-wrap items-center gap-3 pt-1">

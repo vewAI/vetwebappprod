@@ -131,6 +131,7 @@ describe("fast-path findings, expanded equine normal-range baseline, and tutor p
         "Thoracic ultrasound",
         "Endoscopy",
         "Radiographs",
+        "Nonexistent bespoke assay",
       ],
       requestedPhysKeys: [],
       requestedDiagKeys: [],
@@ -139,10 +140,27 @@ describe("fast-path findings, expanded equine normal-range baseline, and tutor p
       diagAllowed: true,
     });
     const labels = labSim.simulatedItems.map((item) => item.label);
-    expect(labels).toEqual(expect.arrayContaining(["Albumin", "Globulin", "Eosinophils", "Base Excess"]));
-    expect(labSim.remainingNotRecorded).toEqual(
-      expect.arrayContaining(["Thoracic ultrasound", "Endoscopy", "Radiographs"]),
+    expect(labels).toEqual(
+      expect.arrayContaining([
+        "Albumin",
+        "Globulin",
+        "Eosinophils",
+        "Base Excess",
+        "Ultrasound",
+        "Endoscopy",
+        "Radiography",
+      ]),
     );
+    expect(labSim.simulatedItems.find((i) => i.label === "Ultrasound")?.value).toBe(
+      "WNL / no abnormality present",
+    );
+    expect(labSim.simulatedItems.find((i) => i.label === "Endoscopy")?.value).toBe(
+      "WNL / no abnormality present",
+    );
+    expect(labSim.simulatedItems.find((i) => i.label === "Radiography")?.value).toBe(
+      "WNL / no abnormality present",
+    );
+    expect(labSim.remainingNotRecorded).toEqual(["Nonexistent bespoke assay"]);
 
     const baseExcess = labSim.simulatedItems.find((item) => item.label === "Base Excess");
     expect(baseExcess?.value).toMatch(/^-?\d+(?:\.\d+)?/);

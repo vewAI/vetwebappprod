@@ -936,6 +936,8 @@ export function LiveSession({
               key: f.key,
               label: f.label,
               source: f.source,
+              category: f.category,
+              panelId: f.panelId,
             })),
           }),
         });
@@ -1289,6 +1291,8 @@ export function LiveSession({
                 key: f.key,
                 label: f.label,
                 source: f.source,
+                category: f.category,
+                panelId: f.panelId,
               })),
             }),
           });
@@ -2536,6 +2540,8 @@ export function LiveSession({
               key: f.key,
               label: f.label,
               source: f.source,
+              category: f.category,
+              panelId: f.panelId,
             })),
           }),
         });

@@ -183,7 +183,8 @@ describe("Live run feedback fixes: Nurse panel awareness, FWEC display, invasive
     expect(jsonProse.items.some((i) => i.panelId === "fwec" && /0 epg/i.test(i.value))).toBe(true);
     expect(jsonProse.items.every((i) => !i.value.toLowerCase().includes("moredun"))).toBe(true);
 
-    // Protocol sentence ("collect 10 g faeces") must NOT be extracted as an authored Baermann result
+    // Protocol sentence ("collect 10 g faeces") must NOT be extracted as an authored Baermann result;
+    // instead an unauthored Baermann request cleanly receives the agreed Negative normal default.
     const resBaermann = await POST(
       new Request("http://localhost/api/live/findings", {
         method: "POST",
@@ -199,9 +200,12 @@ describe("Live run feedback fixes: Nurse panel awareness, FWEC display, invasive
       }),
     );
     const jsonBaermann = (await resBaermann.json()) as {
-      items: Array<{ label: string; value: string }>;
+      items: Array<{ label: string; value: string; simulated?: boolean }>;
     };
-    expect(jsonBaermann.items).toEqual([]);
+    expect(jsonBaermann.items).toHaveLength(1);
+    expect(jsonBaermann.items[0].value).toBe("Negative (no larvae detected)");
+    expect(jsonBaermann.items[0].simulated).toBe(true);
+    expect(jsonBaermann.items[0].value.toLowerCase()).not.toContain("collect");
   });
 
   it("3 & 4) instructs Dr. Smith that X-rays/ultrasound are less invasive than TW/BAL and forbids volunteering unrequested TW/BAL or upcoming stages", () => {

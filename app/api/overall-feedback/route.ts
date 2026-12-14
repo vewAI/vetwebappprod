@@ -6,6 +6,7 @@ import { case1RoleInfo } from "@/features/role-info/case1";
 import type { Message } from "@/features/chat/models/chat";
 import { requireUser } from "@/app/api/_lib/auth";
 import { consumeRateLimit } from "@/app/api/_lib/rateLimit";
+import { formatCaseKnowledgeBaseForPrompt } from "@/features/cases/models/caseKnowledgeBase";
 
 // Feedback/LLM calls can take >10s on OpenAI; raise the Vercel function limit.
 export const maxDuration = 60;
@@ -127,6 +128,11 @@ export async function POST(request: Request) {
       feedbackPrompt = `${feedbackPrompt}\n\nLEARNING OBJECTIVES for this case (assess EACH one):\n${learningObjectives
         .map((o, i) => `${i + 1}. ${o}`)
         .join("\n")}\n\nAfter your general comments, add a section titled "Learning Objectives Coverage" with one line per objective:\n- <objective> — Covered | Partially covered | Not observed — <one-line evidence from the transcript>`;
+    }
+
+    const knowledgeBaseText = formatCaseKnowledgeBaseForPrompt(caseRow?.settings);
+    if (knowledgeBaseText) {
+      feedbackPrompt = `${feedbackPrompt}\n\nCASE KNOWLEDGE BASE (authoritative disease background, clinical guidelines, and rubric reference — evaluate the student's clinical accuracy, diagnostic plan, and management against this material):\n${knowledgeBaseText}`;
     }
 
     // If the AI service is not configured, return a helpful fallback

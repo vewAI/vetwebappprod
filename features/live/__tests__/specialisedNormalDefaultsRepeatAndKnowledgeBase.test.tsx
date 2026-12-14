@@ -1,0 +1,700 @@
+// @vitest-environment jsdom
+import React from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_EQUINE_NURSE } from "@/features/personas/data/defaultNurseSpecializations";
+import {
+  reconcileFluidDifferentialPercentagesTo100,
+  resolveUnrecordedWithNormalSimulation,
+  simulateSpecialisedNormalFinding,
+} from "@/features/live/services/normalRangeSimulator";
+import {
+  classifyFindingPanel,
+  groupFindingsIntoPanels,
+  stripInitialQualifierForStudent,
+} from "@/features/live/utils/resultPanelGrouping";
+import {
+  isStructuredBlockAvailableAtStage,
+  normalizeStructuredFindings,
+  withStructuredFindings,
+  type StructuredFindingBlock,
+} from "@/features/cases/models/structuredFindings";
+import { buildNurseFindingsToolDeclarations } from "@/features/live/services/liveFindingsTool";
+import { buildPersonaSystemInstruction } from "@/features/live/services/systemInstructionBuilder";
+import { DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
+import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
+import { CaseKnowledgeBaseEditor } from "@/features/cases/components/case-knowledge-base-editor";
+import {
+  createEmptyCaseKnowledgeBase,
+  formatCaseKnowledgeBaseForPrompt,
+  readCaseKnowledgeBase,
+  withCaseKnowledgeBase,
+} from "@/features/cases/models/caseKnowledgeBase";
+import { mapDbCaseToCase } from "@/features/case-selection/services/caseService";
+import type { Case } from "@/features/case-selection/models/case";
+import type { Stage } from "@/features/stages/types";
+
+const mockRequireUser = vi.fn();
+const mockConsumeRateLimit = vi.fn();
+const mockAuthorizeAttemptAccess = vi.fn();
+const mockGenerateGeminiText = vi.fn();
+
+vi.mock("@/app/api/_lib/auth", () => ({
+  requireUser: (...args: unknown[]) => mockRequireUser(...args),
+}));
+
+vi.mock("@/app/api/_lib/rateLimit", () => ({
+  consumeRateLimit: (...args: unknown[]) => mockConsumeRateLimit(...args),
+}));
+
+vi.mock("@/app/api/_lib/authorization", () => ({
+  authorizeAttemptAccess: (...args: unknown[]) => mockAuthorizeAttemptAccess(...args),
+}));
+
+vi.mock("@/app/api/_lib/gemini", () => ({
+  generateGeminiText: (...args: unknown[]) => mockGenerateGeminiText(...args),
+}));
+
+vi.mock("@/features/live/services/liveFindingsMatcher", () => ({
+  matchFindingsSemantically: vi.fn(async () => ({ items: [], notRecorded: [], usedLlm: false })),
+}));
+
+vi.mock("@/features/live/services/transcriptCleanupService", () => ({
+  cleanupLiveTranscriptForFeedback: vi.fn(async ({ entries }: { entries: unknown[] }) => ({
+    entries,
+    repairs: [],
+  })),
+  formatResultPanelAuditTrail: vi.fn(() => ""),
+}));
+
+function makeMockDb(caseRow: Record<string, unknown>) {
+  return {
+    from: (table: string) => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => {
+              if (table === "case_stages") {
+                return {
+                  data: { settings: { allow_physical: true, allow_diagnostics: true }, stage_prompt: "" },
+                  error: null,
+                };
+              }
+              return { data: null, error: null };
+            },
+          }),
+          maybeSingle: async () => {
+            if (table === "cases") return { data: caseRow, error: null };
+            return { data: null, error: null };
+          },
+          order: () => ({ limit: async () => ({ data: [], error: null }) }),
+        }),
+      }),
+    }),
+  };
+}
+
+describe("Specialised test normal defaults, 100%-summed cytology, Initial label hiding, stage locking & Case Knowledge Base", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockConsumeRateLimit.mockResolvedValue(true);
+    mockAuthorizeAttemptAccess.mockResolvedValue({
+      allowed: true,
+      notFound: false,
+      error: null,
+      attempt: { id: "att-1", case_id: "case-kb-1" },
+    });
+    mockGenerateGeminiText.mockResolvedValue("## Feedback\nGood diagnostic reasoning.");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("1. Generates educator-agreed normal defaults for unauthored specialised tests and 100%-summed TW/BAL/Peritoneal cytology differentials", async () => {
+    const equineNurse = {
+      speciesKey: DEFAULT_EQUINE_NURSE.species_key,
+      vitalReferenceRanges: DEFAULT_EQUINE_NURSE.vital_reference_ranges,
+      labReferenceRanges: DEFAULT_EQUINE_NURSE.lab_reference_ranges,
+    };
+
+    // Direct helper checks for every specialised modality
+    expect(simulateSpecialisedNormalFinding({ diagKey: "bacteriology" })).toMatchObject({
+      label: "Bacteriology",
+      value: "No bacteria grown",
+      category: "Bacteriology",
+    });
+    for (const modality of ["endoscopy", "xray", "ultrasound", "scintigraphy", "mri", "ct", "biopsy"] as const) {
+      expect(simulateSpecialisedNormalFinding({ diagKey: modality })?.value).toBe(
+        "WNL / no abnormality present",
+      );
+    }
+    expect(simulateSpecialisedNormalFinding({ diagKey: "fwec" })).toMatchObject({
+      label: "Faecal worm egg count",
+      value: "50 epg",
+      referenceRange: "< 200 epg",
+    });
+    expect(simulateSpecialisedNormalFinding({ diagKey: "pcr_serology", userText: "Strangles PCR" })).toMatchObject({
+      label: "Strangles PCR",
+      value: "Negative",
+    });
+    expect(simulateSpecialisedNormalFinding({ diagKey: "baermann" })).toMatchObject({
+      label: "Baermann test",
+      value: "Negative (no larvae detected)",
+    });
+
+    // Unauthored TW, BAL, and Peritoneal Fluid differentials stay inside species ranges AND sum to exactly 100%
+    for (const [diagKey, expectedCategory] of [
+      ["tracheal_wash", "Tracheal Wash"],
+      ["bal", "Bronchoalveolar Lavage (BAL)"],
+      ["peritoneal_fluid", "Peritoneal Fluid"],
+    ] as const) {
+      const sim = resolveUnrecordedWithNormalSimulation({
+        caseId: `case-fluid-${diagKey}`,
+        speciesKey: "equine",
+        nurse: equineNurse,
+        userText: expectedCategory,
+        existingItems: [],
+        unrecordedLabels: [],
+        requestedPhysKeys: [],
+        requestedDiagKeys: [diagKey],
+        isGeneralBloodwork: false,
+        physAllowed: false,
+        diagAllowed: true,
+      });
+
+      const pctRows = sim.simulatedItems.filter(
+        (it) => it.category === expectedCategory && /%/.test(it.value),
+      );
+      expect(pctRows.length).toBeGreaterThanOrEqual(5);
+      let sum = 0;
+      for (const row of pctRows) {
+        const val = Number(row.value.match(/^(\d+(?:\.\d+)?)\s*%/)?.[1]);
+        const rangeMatch = row.referenceRange?.match(/^(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)\s*%/);
+        expect(Number.isFinite(val)).toBe(true);
+        expect(rangeMatch).toBeTruthy();
+        const lo = Number(rangeMatch![1]);
+        const hi = Number(rangeMatch![2]);
+        expect(val).toBeGreaterThanOrEqual(lo);
+        expect(val).toBeLessThanOrEqual(hi);
+        sum += val;
+      }
+      expect(sum).toBe(100);
+    }
+
+    // End-to-end POST /api/live/findings for unauthored Bacteriology, FWEC, MRI, Biopsy, Strangles PCR, TW
+    const db = makeMockDb({
+      id: "case-defaults-1",
+      title: "Catalina",
+      species: "equine",
+      difficulty: "Hard",
+      physical_exam_findings: "",
+      diagnostic_findings: "",
+      details: "",
+      description: "",
+      condition: "Dull demeanour",
+      settings: withStructuredFindings(
+        { selected_persona_roles: ["veterinarian", "veterinary-nurse"] },
+        [
+          {
+            id: "thoracic_radiography",
+            title: "Thoracic Radiography",
+            content: "Deferred — not indicated at this stage.",
+          },
+        ],
+      ),
+    });
+    mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
+
+    const { POST } = await import("@/app/api/live/findings/route");
+    const res = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-defaults-1",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          userText: "Please run bacteriology, FWEC, MRI, biopsy, Strangles PCR, and a tracheal wash",
+          latestUserText: "Please run bacteriology, FWEC, MRI, biopsy, Strangles PCR, and a tracheal wash",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      items: Array<{ label: string; value: string; panelId?: string; referenceRange?: string; abnormalFlag?: string }>;
+      notRecorded: string[];
+    };
+    expect(data.notRecorded).toEqual([]);
+    expect(data.items.find((i) => i.panelId === "microbiology")?.value).toBe("No bacteria grown");
+    expect(data.items.find((i) => i.panelId === "fwec")).toMatchObject({
+      label: "Faecal worm egg count",
+      value: "50 epg",
+      referenceRange: "< 200 epg",
+      abnormalFlag: "normal",
+    });
+    expect(data.items.find((i) => i.panelId === "mri")?.value).toBe("WNL / no abnormality present");
+    expect(data.items.find((i) => i.panelId === "biopsy")?.value).toBe("WNL / no abnormality present");
+    expect(data.items.find((i) => i.panelId === "pcr_serology")?.value).toBe("Negative");
+
+    const twPctSum = data.items
+      .filter((i) => i.panelId === "tracheal_wash" && /%/.test(i.value))
+      .reduce((acc, i) => acc + Number(i.value.match(/^(\d+)/)?.[1] ?? 0), 0);
+    expect(twPctSum).toBe(100);
+
+    // Explicit authored Deferred block ALWAYS takes precedence over simulated WNL when directly requested
+    const radRes = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-defaults-1",
+          stageId: "st-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          userText: "Thoracic radiography",
+          latestUserText: "Thoracic radiography",
+        }),
+      }),
+    );
+    const radData = (await radRes.json()) as { items: Array<{ value: string }> };
+    expect(radData.items).toHaveLength(1);
+    expect(radData.items[0].value).toMatch(/deferred/i);
+
+    // Reconciler never alters authored (non-simulated) rows
+    const authoredBal = [
+      { label: "Macrophage %", value: "28%", source: "diagnostic" as const, category: "BAL", referenceRange: "30–60%", simulated: false },
+      { label: "Eosinophil %", value: "18%", source: "diagnostic" as const, category: "BAL", referenceRange: "0–2%", simulated: false },
+    ];
+    reconcileFluidDifferentialPercentagesTo100(authoredBal);
+    expect(authoredBal[0].value).toBe("28%");
+    expect(authoredBal[1].value).toBe("18%");
+  });
+
+  it("2. Hides 'Initial' spoiler wording from students, labels subsequent swabs '#2', and enforces optional availableFromStage gating", async () => {
+    expect(stripInitialQualifierForStudent("Initial nasopharyngeal swab")).toBe("Nasopharyngeal swab");
+    expect(stripInitialQualifierForStudent("Baseline biochemistry")).toBe("Biochemistry");
+    expect(stripInitialQualifierForStudent("First FWEC")).toBe("FWEC");
+    expect(stripInitialQualifierForStudent("pH")).toBe("pH");
+    expect(stripInitialQualifierForStudent("aPTT")).toBe("aPTT");
+
+    const panels = groupFindingsIntoPanels([
+      {
+        key: "swab1",
+        label: "Initial nasopharyngeal swab",
+        value: "Positive for S. equi",
+        source: "diagnostic",
+        category: "Initial nasopharyngeal swab",
+        revealedAt: 100,
+      },
+      {
+        key: "swab2",
+        label: "Second nasopharyngeal swab",
+        value: "Negative for S. equi",
+        source: "diagnostic",
+        category: "Second nasopharyngeal swab",
+        revealedAt: 200,
+      },
+    ]);
+    expect(panels.map((p) => p.title)).toEqual(["Nasopharyngeal swab", "Nasopharyngeal swab #2"]);
+    expect(panels.map((p) => p.tabLabel)).toEqual(["Nasopharyngeal swab", "Nasopharyngeal swab #2"]);
+    expect(panels[0].items[0].label).toBe("Nasopharyngeal swab");
+    expect(panels[1].items[0].label).toBe("Nasopharyngeal swab #2");
+
+    // Structured blocks preserve optional availableFromStage
+    const blocks: StructuredFindingBlock[] = normalizeStructuredFindings([
+      {
+        id: "initial_nasopharyngeal_swab",
+        title: "Initial nasopharyngeal swab",
+        content: "Streptococcus equi PCR: Positive",
+        availableFromStage: 1,
+      },
+      {
+        id: "nasopharyngeal_swab_2",
+        title: "Nasopharyngeal swab #2",
+        content: "Streptococcus equi PCR: Negative",
+        availableFromStage: 3,
+      },
+    ]);
+    expect(blocks[0].availableFromStage).toBe(1);
+    expect(blocks[1].availableFromStage).toBe(3);
+    expect(isStructuredBlockAvailableAtStage(blocks[0], 1)).toBe(true);
+    expect(isStructuredBlockAvailableAtStage(blocks[1], 1)).toBe(false);
+    expect(isStructuredBlockAvailableAtStage(blocks[1], 3)).toBe(true);
+
+    // Nurse tool enum hides stage-locked future card AND strips "Initial" from catalog display
+    const stage2Tools = buildNurseFindingsToolDeclarations({
+      personaRoleKey: "veterinary-nurse",
+      structuredFindings: blocks,
+      stagePermissions: { allowPhysical: true, allowDiagnostics: true },
+      currentStageIndex: 1,
+    });
+    const decl = stage2Tools?.[0]?.functionDeclarations[0];
+    expect(decl?.parameters.properties?.report_ids?.items?.enum).toEqual(["initial_nasopharyngeal_swab"]);
+    expect(decl?.description).toContain("Nasopharyngeal swab");
+    expect(decl?.description).not.toContain("Initial nasopharyngeal swab");
+
+    // End-to-end stage gating in /api/live/findings
+    const db = makeMockDb({
+      id: "case-strangles-1",
+      title: "Catalina",
+      species: "equine",
+      difficulty: "Hard",
+      physical_exam_findings: "",
+      diagnostic_findings: "",
+      details: "",
+      description: "",
+      condition: "Strangles suspect",
+      settings: withStructuredFindings(
+        { selected_persona_roles: ["veterinarian", "veterinary-nurse"] },
+        blocks,
+      ),
+    });
+    mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
+    const { POST } = await import("@/app/api/live/findings/route");
+
+    // Stage 2 (stageIndex 1): asking for nasopharyngeal swab reveals ONLY the first swab without "Initial"
+    const resStage2 = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-strangles-1",
+          stageId: "st-2",
+          stageType: "laboratory",
+          stageIndex: 1,
+          personaRoleKey: "veterinary-nurse",
+          userText: "Can I take a nasopharyngeal swab?",
+          latestUserText: "Can I take a nasopharyngeal swab?",
+        }),
+      }),
+    );
+    const dataStage2 = (await resStage2.json()) as {
+      items: Array<{ label: string; value: string; panelTitle?: string; panelId?: string }>;
+      blockedByStage: string[];
+    };
+    expect(dataStage2.items).toHaveLength(1);
+    expect(dataStage2.items[0].value).toContain("Positive");
+    expect(dataStage2.items[0].panelTitle).not.toMatch(/\binitial\b/i);
+
+    // Stage 2 asking explicitly for #2 reports blockedByStage and NEVER fabricates a normal Negative!
+    const resStage2Locked = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-strangles-1",
+          stageId: "st-2",
+          stageType: "laboratory",
+          stageIndex: 1,
+          personaRoleKey: "veterinary-nurse",
+          userText: "Can I have nasopharyngeal swab #2?",
+          latestUserText: "Can I have nasopharyngeal swab #2?",
+        }),
+      }),
+    );
+    const dataLocked = (await resStage2Locked.json()) as {
+      items: Array<{ value: string }>;
+      blockedByStage: string[];
+    };
+    expect(dataLocked.blockedByStage).toContain("Nasopharyngeal swab #2");
+    expect(dataLocked.items.some((i) => /negative/i.test(i.value))).toBe(false);
+
+    // Stage 4 (stageIndex 3) with first swab already revealed: asking for nasopharyngeal swab advances cleanly to #2!
+    const resStage4 = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-strangles-1",
+          stageId: "st-4",
+          stageType: "laboratory",
+          stageIndex: 3,
+          personaRoleKey: "veterinary-nurse",
+          userText: "Let's take a nasopharyngeal swab",
+          latestUserText: "Let's take a nasopharyngeal swab",
+          revealedFindings: [
+            {
+              key: "diag:swab",
+              label: dataStage2.items[0].label,
+              source: "diagnostic",
+              category: "Initial nasopharyngeal swab",
+              panelId: dataStage2.items[0].panelId,
+            },
+          ],
+        }),
+      }),
+    );
+    const dataStage4 = (await resStage4.json()) as {
+      items: Array<{ value: string; panelTitle?: string }>;
+    };
+    expect(dataStage4.items).toHaveLength(1);
+    expect(dataStage4.items[0].value).toContain("Negative");
+    expect(dataStage4.items[0].panelTitle).toContain("#2");
+  });
+
+  it("3. StructuredFindingsEditor renders optional Available-from-stage selector and Initial student-label preview", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onChange = vi.fn();
+
+    act(() => {
+      root.render(
+        <StructuredFindingsEditor
+          blocks={[
+            {
+              id: "initial_nasopharyngeal_swab",
+              title: "Initial nasopharyngeal swab",
+              content: "S. equi PCR: Positive",
+            },
+          ]}
+          stages={[
+            { index: 0, title: "History & Physical Exam" },
+            { index: 1, title: "Initial Diagnostics" },
+            { index: 2, title: "Biosecurity & Follow-up" },
+          ]}
+          onChange={onChange}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("Student-facing label: Nasopharyngeal swab");
+    const select = container.querySelector<HTMLSelectElement>("#finding-stage-0");
+    expect(select).not.toBeNull();
+    expect(select?.value).toBe("");
+    expect(select?.options.length).toBe(4);
+
+    act(() => {
+      if (select) {
+        select.value = "2";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    expect(onChange).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: "initial_nasopharyngeal_swab",
+        availableFromStage: 2,
+      }),
+    ]);
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("4. Case Knowledge Base stores pasted notes + uploaded docs, renders editor, injects into Tutor & Feedback ONLY (never Nurse/Owner), and preserves DISCLAIMER_SUPPRESSION", async () => {
+    const settings = withCaseKnowledgeBase(
+      { selected_persona_roles: ["veterinarian", "veterinary-nurse"] },
+      {
+        text: "BEVA Strangles consensus: perform guttural pouch endoscopy and lavage to screen silent carriers.",
+        documents: [
+          {
+            id: "doc_1",
+            fileName: "beva-strangles-guidelines.pdf",
+            content: "Three consecutive negative nasopharyngeal swabs or one negative bilateral guttural pouch lavage.",
+          },
+        ],
+      },
+    );
+
+    const readBack = readCaseKnowledgeBase(settings);
+    expect(readBack.text).toContain("BEVA Strangles consensus");
+    expect(readBack.documents).toHaveLength(1);
+    expect(readBack.documents[0].fileName).toBe("beva-strangles-guidelines.pdf");
+
+    const formatted = formatCaseKnowledgeBaseForPrompt(settings);
+    expect(formatted).toContain("Educator Reference Notes:");
+    expect(formatted).toContain("Reference Document (beva-strangles-guidelines.pdf):");
+
+    const mappedCase = mapDbCaseToCase({
+      id: "case-kb-1",
+      title: "Catalina",
+      species: "Equine",
+      settings,
+    });
+    expect(mappedCase.knowledgeBase).toContain("BEVA Strangles consensus");
+
+    // Tutor receives CASE KNOWLEDGE BASE; Nurse & Owner NEVER receive it; DISCLAIMER_SUPPRESSION stays intact
+    const stage: Stage = {
+      id: "st-2",
+      title: "Diagnostic Planning",
+      description: "Plan strangles diagnostics",
+      role: "veterinarian",
+      completed: false,
+      settings: { allow_physical: true, allow_diagnostics: true },
+    };
+    const caseItem: Case = {
+      ...mappedCase,
+      difficulty: "Medium",
+      selectedPersonaRoles: ["owner", "veterinarian", "veterinary-nurse"],
+    };
+
+    const tutorPrompt = buildPersonaSystemInstruction({
+      caseItem,
+      stage,
+      personaRoleKey: "veterinarian",
+      hasClinicalDataTeam: true,
+    }).systemInstruction;
+    const nursePrompt = buildPersonaSystemInstruction({
+      caseItem,
+      stage,
+      personaRoleKey: "veterinary-nurse",
+    }).systemInstruction;
+    const ownerPrompt = buildPersonaSystemInstruction({
+      caseItem,
+      stage,
+      personaRoleKey: "owner",
+    }).systemInstruction;
+
+    expect(tutorPrompt).toContain("CASE KNOWLEDGE BASE");
+    expect(tutorPrompt).toContain("guttural pouch endoscopy");
+    expect(tutorPrompt).toContain(DISCLAIMER_SUPPRESSION);
+    expect(nursePrompt).not.toContain("CASE KNOWLEDGE BASE");
+    expect(nursePrompt).not.toContain("BEVA Strangles consensus");
+    expect(ownerPrompt).not.toContain("CASE KNOWLEDGE BASE");
+    expect(ownerPrompt).not.toContain("BEVA Strangles consensus");
+
+    // Live Feedback & Overall Feedback both inject CASE KNOWLEDGE BASE into Gemini prompt
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = "test-key";
+    try {
+      const db = makeMockDb({
+        id: "case-kb-1",
+        title: "Catalina",
+        species: "equine",
+        settings,
+      });
+      mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
+
+      const { POST: postLiveFeedback } = await import("@/app/api/live/feedback/route");
+      const fbRes = await postLiveFeedback(
+        new Request("http://localhost/api/live/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            caseId: "case-kb-1",
+            attemptId: "att-1",
+            transcript: [
+              { speaker: "user", text: "Let's do a nasopharyngeal swab and isolate the mare.", timestamp: 1 },
+              { speaker: "persona", roleKey: "veterinarian", text: "Good thought — how would you screen carriers?", timestamp: 2 },
+            ],
+          }),
+        }),
+      );
+      expect(fbRes.status).toBe(200);
+      const livePromptArg = mockGenerateGeminiText.mock.calls[0]?.[0]?.prompt as string;
+      expect(livePromptArg).toContain("CASE KNOWLEDGE BASE");
+      expect(livePromptArg).toContain("beva-strangles-guidelines.pdf");
+
+      mockGenerateGeminiText.mockClear();
+      const { POST: postOverallFeedback } = await import("@/app/api/overall-feedback/route");
+      const overallRes = await postOverallFeedback(
+        new Request("http://localhost/api/overall-feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            caseId: "case-kb-1",
+            messages: [
+              { role: "user", content: "I will isolate the horse and test for S. equi." },
+              { role: "assistant", personaRoleKey: "veterinarian", content: "Explain your carrier protocol." },
+            ],
+          }),
+        }),
+      );
+      expect(overallRes.status).toBe(200);
+      const overallPromptArg = mockGenerateGeminiText.mock.calls[0]?.[0]?.prompt as string;
+      expect(overallPromptArg).toContain("CASE KNOWLEDGE BASE");
+      expect(overallPromptArg).toContain("BEVA Strangles consensus");
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
+
+    // CaseKnowledgeBaseEditor UI: pasting text + uploading external document + removing document
+    const mockFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          fileName: "equine-strangles-consensus.pdf",
+          text: "ACVIM consensus guidance on Streptococcus equi carrier clearance.",
+          charCount: 65,
+          truncated: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onRequestEdit = vi.fn();
+    let latestKb = createEmptyCaseKnowledgeBase();
+
+    function Wrapper() {
+      const [kb, setKb] = React.useState(createEmptyCaseKnowledgeBase());
+      latestKb = kb;
+      return (
+        <CaseKnowledgeBaseEditor
+          value={kb}
+          onChange={setKb}
+          readOnly={false}
+          onRequestEdit={onRequestEdit}
+          authHeaders={{ Authorization: "Bearer test" }}
+        />
+      );
+    }
+
+    act(() => {
+      root.render(<Wrapper />);
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("#case-knowledge-base-text");
+    expect(textarea).not.toBeNull();
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    act(() => {
+      nativeSetter?.call(textarea, "Always check biosecurity isolation.");
+      textarea?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(latestKb.text).toBe("Always check biosecurity isolation.");
+
+    // Simulate document upload
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    const fakePdf = new File(["pdf bytes"], "equine-strangles-consensus.pdf", { type: "application/pdf" });
+    Object.defineProperty(fileInput!, "files", { value: [fakePdf], configurable: true });
+    await act(async () => {
+      fileInput!.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/cases/extract-document",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(latestKb.documents).toHaveLength(1);
+    expect(latestKb.documents[0].fileName).toBe("equine-strangles-consensus.pdf");
+    expect(container.textContent).toContain("equine-strangles-consensus.pdf");
+
+    // Remove attached document
+    const removeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove document equine-strangles-consensus.pdf"]',
+    );
+    expect(removeBtn).not.toBeNull();
+    act(() => {
+      removeBtn!.click();
+    });
+    expect(latestKb.documents).toHaveLength(0);
+
+    // Clearing all knowledge base removes key cleanly
+    const clearedSettings = withCaseKnowledgeBase(settings, createEmptyCaseKnowledgeBase());
+    expect(clearedSettings).not.toHaveProperty("knowledge_base");
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+});

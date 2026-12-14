@@ -300,8 +300,9 @@ CANTER guidance on faecal egg counts: limitations for estimating worm burden, no
     const greetData = await greetRes.json();
     expect(greetData.items).toEqual([]);
 
-    // (c) Unknown requestedReportIds reports notRecorded cleanly without leaking details
-    const missingRes = await POST(
+    // (c) Unauthored thoracic_radiographs delivers the agreed WNL default without leaking details,
+    //     while a genuinely unknown custom report_id reports notRecorded cleanly
+    const radRes = await POST(
       new Request("http://localhost/api/live/findings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -317,9 +318,35 @@ CANTER guidance on faecal egg counts: limitations for estimating worm burden, no
         }),
       }),
     );
+    const radData = await radRes.json();
+    expect(radData.items).toHaveLength(1);
+    expect(radData.items[0]).toMatchObject({
+      label: "Radiography",
+      value: "WNL / no abnormality present",
+      panelId: "radiography",
+      simulated: true,
+    });
+    expect(radData.notRecorded).toEqual([]);
+
+    const missingRes = await POST(
+      new Request("http://localhost/api/live/findings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: "case-peggy-structured",
+          stageId: "stage-2",
+          stageType: "laboratory",
+          personaRoleKey: "veterinary-nurse",
+          isToolCall: true,
+          requestedReportIds: ["nonexistent_custom_assay"],
+          userText: "",
+          latestUserText: "",
+        }),
+      }),
+    );
     const missingData = await missingRes.json();
     expect(missingData.items).toEqual([]);
-    expect(missingData.notRecorded).toContain("Thoracic radiographs");
+    expect(missingData.notRecorded).toContain("Nonexistent custom assay");
   });
 
   it("matches structured blocks strictly by id via matchStructuredFindingsByIds", () => {

@@ -27,6 +27,8 @@ export type Case = {
     diagnosticFindings?: string
     /** Per-test diagnostic chunks from `cases.settings.structured_findings`. */
     structuredFindings?: StructuredFindingBlock[]
+    /** Formatted clinical knowledge base text from `cases.settings.knowledge_base` (Tutor & Feedback). */
+    knowledgeBase?: string
     details?: string
     patientName?: string
     patientBreed?: string

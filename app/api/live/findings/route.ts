@@ -323,10 +323,12 @@ import { sanitizeTeachingMetaRow } from "@/features/live/utils/lessonMetaText";
 import {
   isDeferredStructuredBlock,
   isGenericSingleFindingBlock,
+  isStructuredBlockAvailableAtStage,
   matchStructuredFindings,
   matchStructuredFindingsByIds,
   parseMarkdownPipeTableLines,
   readStructuredFindings,
+  selectRepeatStructuredBlocks,
   serializeStructuredFindingsToText,
   structuredFindingEntries,
   structuredFindingText,
@@ -340,6 +342,7 @@ import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPla
 import { matchFindingsSemantically } from "@/features/live/services/liveFindingsMatcher";
 import {
   detectLabCompartment,
+  detectSpecialisedModalityKey,
   findMatchingReferenceEntry,
   NON_BLOOD_FLUID_COMPARTMENTS,
   parseAuthorLabDirectives,
@@ -347,6 +350,7 @@ import {
   resolveUnrecordedWithNormalSimulation,
   type AuthorLabOverride,
   type NurseReferenceProfile,
+  type SpecialisedModalityKey,
 } from "@/features/live/services/normalRangeSimulator";
 import {
   CANONICAL_AUSCULTATION_AT_REST,
@@ -360,6 +364,7 @@ import {
   isResourceOrUrlEntry,
   normalizeResultRowLabelAndValue,
   splitInlineReferenceRange,
+  stripInitialQualifierForStudent,
   stripNonClinicalMetadataSections,
   stripUrlsAndCitations,
   type AbnormalFlag,
@@ -581,17 +586,30 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "bal fluid",
     "lung wash",
   ],
-  pcr_culture: [
-    "pcr",
-    "nasopharyngeal swab",
-    "nasal swab",
+  bacteriology: [
     "bacterial culture",
     "bacterial c&s",
     "bacterial c and s",
     "bacteriology",
     "culture and sensitivity",
+    "aerobic culture",
+    "anaerobic culture",
     "microbiology",
+    "culture",
   ],
+  pcr_serology: [
+    "pcr",
+    "serology",
+    "elisa",
+    "coggins",
+    "nasopharyngeal swab",
+    "nasal swab",
+    "virus isolation",
+  ],
+  mri: ["mri", "magnetic resonance", "magnetic resonance imaging"],
+  ct: ["ct", "ct scan", "computed tomography", "cat scan"],
+  scintigraphy: ["scintigraphy", "bone scan", "nuclear scintigraphy"],
+  biopsy: ["biopsy", "histopathology", "histology", "tissue biopsy"],
   peritoneal_fluid: [
     "peritoneal fluid",
     "peritoneal tap",
@@ -826,18 +844,49 @@ export function doesEntryBelongToPanel(
     }
     return normCat.includes("fluid") || normCat.includes("cytology") || normCat.includes("wash") || normCat.includes("lavage") || normCat.includes("csf") || normLabel.includes("cytology");
   }
-  if (panelKey === "pcr_culture") {
+  if (panelKey === "bacteriology") {
     if (isBloodCategory) return false;
     if (
-      /\b(?:cytolog\w*|fwec|ba?ermann|egg\s+count)\b/.test(normLabel) &&
-      !/\b(?:culture|microbiolog\w*|sensitivity|pcr|swab)\b/.test(normLabel)
+      /\b(?:cytolog\w*|fwec|ba?ermann|egg\s+count|pcr|serolog\w*|elisa|coggins)\b/.test(normLabel) &&
+      !/\b(?:culture|microbiolog\w*|bacteriolog\w*|sensitivity)\b/.test(normLabel)
     ) {
       return false;
     }
     return (
-      /\b(?:culture|microbiolog\w*|sensitivity|pcr|swab)\b/.test(normCat) ||
-      /\b(?:culture|microbiolog\w*|sensitivity|pcr|swab)\b/.test(normLabel)
+      /\b(?:culture|microbiolog\w*|bacteriolog\w*|sensitivity|antibiogram)\b/.test(normCat) ||
+      /\b(?:culture|microbiolog\w*|bacteriolog\w*|sensitivity|antibiogram)\b/.test(normLabel)
     );
+  }
+  if (panelKey === "pcr_serology") {
+    if (isBloodCategory) return false;
+    if (
+      /\b(?:cytolog\w*|fwec|ba?ermann|egg\s+count|culture|bacteriolog\w*)\b/.test(normLabel) &&
+      !/\b(?:pcr|serolog\w*|elisa|coggins|swab)\b/.test(normLabel)
+    ) {
+      return false;
+    }
+    return (
+      /\b(?:pcr|serolog\w*|elisa|coggins|swab)\b/.test(normCat) ||
+      /\b(?:pcr|serolog\w*|elisa|coggins|swab)\b/.test(normLabel)
+    );
+  }
+  if (panelKey === "endoscopy") {
+    return /\b(?:endoscop\w*|bronchoscop\w*|tracheoscop\w*|gastroscop\w*|rhinoscop\w*|laryngoscop\w*)\b/.test(`${normCat} ${normLabel}`);
+  }
+  if (panelKey === "ecg") {
+    return /\b(?:ecg|ekg|electrocardiogra\w*)\b/.test(`${normCat} ${normLabel}`);
+  }
+  if (panelKey === "mri") {
+    return /\b(?:mri|magnetic\s+resonance)\b/.test(`${normCat} ${normLabel}`);
+  }
+  if (panelKey === "ct") {
+    return /\b(?:ct|computed\s+tomograph\w*)\b/.test(`${normCat} ${normLabel}`);
+  }
+  if (panelKey === "scintigraphy") {
+    return /\b(?:scintigraph\w*|bone\s+scan)\b/.test(`${normCat} ${normLabel}`);
+  }
+  if (panelKey === "biopsy") {
+    return /\b(?:biops\w*|histopath\w*|histolog\w*)\b/.test(`${normCat} ${normLabel}`);
   }
   if (panelKey === "ultrasound") {
     if (normCat.includes("ultrasound") || normCat.includes("echo") || normLabel.includes("ultrasound")) return true;
@@ -2048,6 +2097,10 @@ const DIAG_DISPLAY_LABELS: Record<string, string> = {
   ultrasound: "Ultrasound",
   ecg: "ECG",
   endoscopy: "Endoscopy",
+  scintigraphy: "Scintigraphy",
+  mri: "MRI",
+  ct: "CT",
+  biopsy: "Biopsy / Histopathology",
   baermann: "Baermann test",
   fwec: "Faecal worm egg count (FWEC)",
   tracheal_wash: "Tracheal wash",
@@ -2057,7 +2110,8 @@ const DIAG_DISPLAY_LABELS: Record<string, string> = {
   synovial_fluid: "Synovial fluid analysis",
   csf: "Cerebrospinal fluid (CSF)",
   cytology: "Fluid cytology",
-  pcr_culture: "PCR / microbiology culture",
+  bacteriology: "Bacteriology",
+  pcr_serology: "PCR / Serology",
 };
 
 async function loadNurseReferenceProfile(
@@ -2206,7 +2260,12 @@ const PROSE_FALLBACK_DIAG_PATTERNS: Record<string, RegExp> = {
   tracheal_wash: /\b(?:trach(?:eal)?\s+(?:wash|aspirate)|transtracheal\s+(?:wash|aspirate)|\bttw\b|\btta\b)\b/i,
   bal: /\b(?:broncho[\s-]*alveolar\s+lavage|\bbal\b|\bbalf\b)\b/i,
   cytology: /\b(?:cytolog\w*)\b/i,
-  pcr_culture: /\b(?:bacterial\s+culture|culture\s+and\s+sensitivity|microbiolog\w*|nasopharyngeal\s+swab|\bpcr\b)\b/i,
+  bacteriology: /\b(?:bacterial\s+culture|bacterial\s+c\s*(?:&|and)\s*s|bacteriolog\w*|culture\s+and\s+sensitivity|microbiolog\w*)\b/i,
+  pcr_serology: /\b(?:nasopharyngeal\s+swab|nasal\s+swab|\bpcr\b|serolog\w*|\belisa\b|coggins)\b/i,
+  biopsy: /\b(?:biops\w*|histopath\w*)\b/i,
+  mri: /\b(?:mri|magnetic\s+resonance)\b/i,
+  ct: /\b(?:ct\s+scan|computed\s+tomograph\w*)\b/i,
+  scintigraphy: /\b(?:scintigraph\w*|bone\s+scan)\b/i,
   xray: /\b(?:radiograph\w*|x\s*-?\s*rays?)\b/i,
   ultrasound: /\b(?:ultrasound|sonogram|echocardiograph\w*)\b/i,
   endoscopy: /\b(?:endoscop\w*|bronchoscop\w*|tracheoscop\w*|guttural\s+pouch\s+endoscop\w*)\b/i,
@@ -2458,7 +2517,7 @@ export async function POST(request: Request) {
           .slice(0, 30)
           .map((s: string) => s.trim().slice(0, 160))
       : [];
-    const alreadyRevealed: WorkupFindingRef[] = Array.isArray(body?.revealedFindings)
+    const alreadyRevealed: Array<WorkupFindingRef & { category?: string; panelId?: string }> = Array.isArray(body?.revealedFindings)
       ? body.revealedFindings
           .filter(
             (r: unknown): r is Record<string, unknown> =>
@@ -2473,6 +2532,8 @@ export async function POST(request: Request) {
             key: typeof r.key === "string" ? r.key : undefined,
             label: String(r.label),
             source: r.source as "physical" | "diagnostic",
+            ...(typeof r.category === "string" ? { category: r.category } : {}),
+            ...(typeof r.panelId === "string" ? { panelId: r.panelId } : {}),
           }))
       : [];
     const overriddenWorkupKeys: string[] = Array.isArray(body?.overriddenWorkupKeys)
@@ -2633,7 +2694,15 @@ export async function POST(request: Request) {
     const structuredFindings = readStructuredFindings((caseRow as Record<string, unknown>).settings);
     const hasStructuredFindings =
       diagAllowed && structuredFindings.length > 0 && !isGenericSingleFindingBlock(structuredFindings);
+    const availableStructuredFindings = structuredFindings.filter((block) =>
+      isStructuredBlockAvailableAtStage(block, stageIndex),
+    );
+    const stageLockedStructuredFindings = structuredFindings.filter(
+      (block) => !isStructuredBlockAvailableAtStage(block, stageIndex),
+    );
     let structuredMatchedBlocks: StructuredFindingBlock[] = [];
+    const stageLockedMatchedBlocks: StructuredFindingBlock[] = [];
+    const deferredHandoverSkippedBlocks: StructuredFindingBlock[] = [];
     const isPhysicalOnlyToolCall =
       isToolCall &&
       requestedReportIds.length === 0 &&
@@ -2647,28 +2716,73 @@ export async function POST(request: Request) {
       !isLatestTurnBloodwork;
     if (hasStructuredFindings) {
       if (requestedReportIds.length > 0) {
-        structuredMatchedBlocks = matchStructuredFindingsByIds(structuredFindings, requestedReportIds);
+        structuredMatchedBlocks = matchStructuredFindingsByIds(availableStructuredFindings, requestedReportIds);
+        if (stageLockedStructuredFindings.length > 0) {
+          const lockedHits = matchStructuredFindingsByIds(stageLockedStructuredFindings, requestedReportIds);
+          stageLockedMatchedBlocks.push(...lockedHits);
+        }
       } else if (!isPureAvailability && !isPhysicalOnlyToolCall) {
         if (!isRetryFollowUp && positiveLatestTurn) {
-          structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveLatestTurn);
+          structuredMatchedBlocks = matchStructuredFindings(availableStructuredFindings, positiveLatestTurn);
         }
         if (structuredMatchedBlocks.length === 0 && positiveQuery && !isPurePhysicalLatestTurn) {
-          structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveQuery);
+          structuredMatchedBlocks = matchStructuredFindings(availableStructuredFindings, positiveQuery);
         }
         if (structuredMatchedBlocks.length === 0 && declarativeRelay) {
           const positiveRelay = stripNegatedClauses(declarativeRelay);
           if (positiveRelay) {
-            structuredMatchedBlocks = matchStructuredFindings(structuredFindings, positiveRelay);
+            structuredMatchedBlocks = matchStructuredFindings(availableStructuredFindings, positiveRelay);
           }
         }
+        // Check if the request specifically targeted a later-stage locked card that has
+        // no unlocked card matching the same test in the current stage.
+        if (stageLockedStructuredFindings.length > 0) {
+          const lockedQuery = (!isRetryFollowUp && positiveLatestTurn) || positiveQuery;
+          if (lockedQuery) {
+            const lockedHits = matchStructuredFindings(stageLockedStructuredFindings, lockedQuery);
+            const matchedBasePanels = new Set(
+              structuredMatchedBlocks.map((b) =>
+                classifyFindingPanel({ label: b.title, source: "diagnostic", category: b.title }).id.split("::")[0],
+              ),
+            );
+            for (const lb of lockedHits) {
+              const lockedPanel = classifyFindingPanel({
+                label: lb.title,
+                source: "diagnostic",
+                category: lb.title,
+              });
+              const reqQual = extractRepeatQualifier(lockedQuery);
+              const lbQual = extractRepeatQualifier(lb.title);
+              const explicitlyTargetedRepeat = Boolean(reqQual && lbQual && reqQual.slug === lbQual.slug);
+              if (explicitlyTargetedRepeat || !matchedBasePanels.has(lockedPanel.id.split("::")[0])) {
+                stageLockedMatchedBlocks.push(lb);
+              }
+            }
+          }
+        }
+      }
+      // For serial/repeat tests (e.g. "Initial nasopharyngeal swab" + "Nasopharyngeal swab #2"),
+      // release only the matching or next unrevealed card rather than dumping all repeats at once.
+      if (requestedReportIds.length === 0 && structuredMatchedBlocks.length > 1) {
+        structuredMatchedBlocks = selectRepeatStructuredBlocks({
+          matchedBlocks: structuredMatchedBlocks,
+          requestText: (!isRetryFollowUp && positiveLatestTurn) || positiveQuery,
+          alreadyRevealed,
+        });
       }
       // On automatic background Tutor->Nurse handover, never silently auto-release
       // a DEFERRED test card (e.g. Thoracic Radiography marked deferred) — a student
       // who genuinely wants a deferred test can ask the Nurse for it directly.
       if (isTutorHandover && structuredMatchedBlocks.length > 0) {
-        structuredMatchedBlocks = structuredMatchedBlocks.filter(
-          (block) => !isDeferredStructuredBlock(block),
-        );
+        const kept: StructuredFindingBlock[] = [];
+        for (const block of structuredMatchedBlocks) {
+          if (isDeferredStructuredBlock(block)) {
+            deferredHandoverSkippedBlocks.push(block);
+          } else {
+            kept.push(block);
+          }
+        }
+        structuredMatchedBlocks = kept;
       }
       diagText = serializeStructuredFindingsToText(structuredMatchedBlocks);
     }
@@ -2783,6 +2897,9 @@ export async function POST(request: Request) {
       "endoscopy",
       "radiography",
       "ultrasound",
+      "scintigraphy",
+      "mri",
+      "ct",
       "ecg",
       "microbiology",
       "pcr_serology",
@@ -3088,7 +3205,14 @@ export async function POST(request: Request) {
       }
     }
 
-    // ── Deterministic-First Fast Path + Fast Capped Semantic Fallback (<= 3 s) ──
+    if (!isTutorHandover && stageLockedMatchedBlocks.length > 0) {
+      for (const lb of stageLockedMatchedBlocks) {
+        const cleanLockedTitle = stripInitialQualifierForStudent(lb.title);
+        if (cleanLockedTitle && !blockedByStage.includes(cleanLockedTitle)) {
+          blockedByStage.push(cleanLockedTitle);
+        }
+      }
+    }
     // Run the LLM ONLY when deterministic matching missed a garbled ASR phrase or
     // an unlabelled prose finding whose keyword stem appears inside `detailsText`.
     // Otherwise return immediately (~1 ms match + normal-range simulation)!
@@ -3256,8 +3380,9 @@ export async function POST(request: Request) {
 
     if (diagAllowed && hasStructuredFindings && requestedReportIds.length > 0) {
       const matchedIdSet = new Set(structuredMatchedBlocks.map((b) => b.id));
+      const stageLockedIdSet = new Set(stageLockedMatchedBlocks.map((b) => b.id));
       for (const rid of requestedReportIds) {
-        if (!matchedIdSet.has(rid)) {
+        if (!matchedIdSet.has(rid) && !stageLockedIdSet.has(rid)) {
           const prettyId = capitalizeLabel(rid.replace(/_/g, " "));
           if (!notRecorded.some((n) => n.toLowerCase() === prettyId.toLowerCase())) {
             notRecorded.push(prettyId);
@@ -3424,19 +3549,53 @@ export async function POST(request: Request) {
     // 3) Simulate deterministic normal-range values from the species nurse's reference
     //    ranges ONLY for explicitly requested parameters absent from the case record
     //    (including auto-completing missing Haematology/Biochemistry analytes when a
-    //    partial structured card only specifies abnormal or notable parameters).
+    //    partial structured card only specifies abnormal or notable parameters, and
+    //    supplying agreed normal defaults for unauthored specialised tests).
+    //    Never simulate a normal default for a card locked to a later stage OR a
+    //    deferred card intentionally skipped during automatic Tutor->Nurse handover.
+    const suppressedSimBlocks = [...stageLockedMatchedBlocks, ...deferredHandoverSkippedBlocks];
+    const suppressedDiagKeys = new Set<string>();
+    const suppressedModalities = new Set<SpecialisedModalityKey>();
+    const suppressedCompartments = new Set<string>();
+    for (const sb of suppressedSimBlocks) {
+      for (const dk of findMatchingSynonymKeys(`${sb.title} ${sb.id.replace(/_/g, " ")}`, DIAG_SYNONYMS)) {
+        suppressedDiagKeys.add(dk);
+      }
+      const mod = detectSpecialisedModalityKey(sb.title);
+      if (mod) suppressedModalities.add(mod);
+      const comp = detectLabCompartment(sb.title);
+      if (comp !== "blood" && comp !== "imaging" && comp !== "microbiology") {
+        suppressedCompartments.add(comp);
+      }
+    }
+    const diagKeysForSim = Array.from(effectiveBloodPanelKeys).filter(
+      (dk) => !suppressedDiagKeys.has(dk),
+    );
+    const notRecordedForSim = notRecorded.filter((lbl) => {
+      const mod = detectSpecialisedModalityKey(lbl);
+      if (mod && suppressedModalities.has(mod)) return false;
+      const comp = detectLabCompartment(lbl);
+      if (suppressedCompartments.has(comp)) return false;
+      for (const dk of findMatchingSynonymKeys(lbl, DIAG_SYNONYMS)) {
+        if (suppressedDiagKeys.has(dk)) return false;
+      }
+      return true;
+    });
+
+    const diagSimulationAllowed =
+      diagAllowed && !isPurePhysicalLatestTurn && !isPhysicalOnlyToolCall;
     const { simulatedItems, remainingNotRecorded } = resolveUnrecordedWithNormalSimulation({
       caseId,
       speciesKey: caseSpeciesKey,
       nurse: nurseProfile,
       userText: positiveQuery,
       existingItems: items,
-      unrecordedLabels: notRecorded,
+      unrecordedLabels: notRecordedForSim,
       requestedPhysKeys: Array.from(requestedCanonical),
-      requestedDiagKeys: Array.from(effectiveBloodPanelKeys),
-      isGeneralBloodwork: isBloodwork,
+      requestedDiagKeys: diagSimulationAllowed ? diagKeysForSim : [],
+      isGeneralBloodwork: diagSimulationAllowed ? isBloodwork : false,
       physAllowed,
-      diagAllowed,
+      diagAllowed: diagSimulationAllowed,
     });
     for (const sim of simulatedItems) {
       if (seen.has(sim.key)) continue;

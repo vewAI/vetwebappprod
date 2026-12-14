@@ -5,6 +5,7 @@ import {
   type LiveFeedbackParticipants,
 } from "@/features/role-info/db-role-info";
 import { getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
+import { formatCaseKnowledgeBaseForPrompt } from "@/features/cases/models/caseKnowledgeBase";
 import { requireUser } from "@/app/api/_lib/auth";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
 import { consumeRateLimit } from "@/app/api/_lib/rateLimit";
@@ -270,10 +271,18 @@ export async function POST(request: Request) {
     const findingsAuditText = formatResultPanelAuditTrail(revealedFindings);
     const findingsAuditSection = findingsAuditText ? `\n\n${findingsAuditText}` : "";
 
+    const knowledgeBaseText = formatCaseKnowledgeBaseForPrompt(caseRow?.settings);
+    const knowledgeBaseSection = knowledgeBaseText
+      ? `\n\nCASE KNOWLEDGE BASE (authoritative disease background, clinical guidelines, and rubric reference — evaluate the student's clinical accuracy, diagnostic plan, and management against this material):\n${knowledgeBaseText}`
+      : "";
+
     const participants = detectLiveParticipants(cleanedEntries, caseRow);
     const isTutorOnlySession = Boolean(participants.hasTutor && !participants.hasOwner);
     const feedbackPrompt =
-      getLiveFeedbackPrompt(caseRow, context, participants) + findingsAuditSection + objectivesSection;
+      getLiveFeedbackPrompt(caseRow, context, participants) +
+      findingsAuditSection +
+      knowledgeBaseSection +
+      objectivesSection;
 
     // Fallback when Gemini is not configured
     if (!process.env.GEMINI_API_KEY) {

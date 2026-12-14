@@ -32,6 +32,13 @@ import {
   serializeStructuredFindingsToText,
   withStructuredFindings,
 } from "@/features/cases/models/structuredFindings";
+import {
+  CASE_KNOWLEDGE_BASE_SETTINGS_KEY,
+  hasCaseKnowledgeBaseContent,
+  normalizeCaseKnowledgeBase,
+  readCaseKnowledgeBase,
+  withCaseKnowledgeBase,
+} from "@/features/cases/models/caseKnowledgeBase";
 import { validatePersonaVoices, type PersonaVoiceEntry } from "@/features/personas/utils/personaVoiceValidation";
 
 let openaiInstance: OpenAi | null = null;
@@ -91,9 +98,23 @@ function moveStructuredFindingsFields(body: Record<string, unknown>): Record<str
   return next;
 }
 
+function moveCaseKnowledgeBaseFields(body: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...body };
+  const hasUnderscore = Object.prototype.hasOwnProperty.call(next, "_knowledgeBase");
+  const hasSnake = Object.prototype.hasOwnProperty.call(next, "knowledge_base");
+  const raw = hasUnderscore ? next["_knowledgeBase"] : next["knowledge_base"];
+  delete next["_knowledgeBase"];
+  delete next["knowledge_base"];
+  if (!hasUnderscore && !hasSnake) return next;
+  next["settings"] = withCaseKnowledgeBase(next["settings"], normalizeCaseKnowledgeBase(raw));
+  return next;
+}
+
 function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknown> {
-  const next = moveStructuredFindingsFields(
-    moveCasePersonaInstructionFields(moveCaseAuthorFields(body)),
+  const next = moveCaseKnowledgeBaseFields(
+    moveStructuredFindingsFields(
+      moveCasePersonaInstructionFields(moveCaseAuthorFields(body)),
+    ),
   );
 
   // Remove temporary UI-only fields that aren't database columns
@@ -300,6 +321,12 @@ export async function POST(req: Request) {
       : [];
     const rawExtractedStages = body["_extractedStages"] ?? body["extracted_stages"];
     const incomingExtractedStages = Array.isArray(rawExtractedStages) ? rawExtractedStages : [];
+    const explicitKnowledgeBaseSubmitted =
+      Object.prototype.hasOwnProperty.call(body, "_knowledgeBase") ||
+      Object.prototype.hasOwnProperty.call(body, "knowledge_base");
+    const explicitStructuredFindingsSubmitted =
+      Object.prototype.hasOwnProperty.call(body, "_structuredFindings") ||
+      Object.prototype.hasOwnProperty.call(body, "structured_findings");
 
     // Validate persona voices if supplied in payload: all selected personas must have distinct voices
     const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;
@@ -601,6 +628,12 @@ export async function PUT(req: Request) {
       : [];
     const rawExtractedStages = body["_extractedStages"] ?? body["extracted_stages"];
     const incomingExtractedStages = Array.isArray(rawExtractedStages) ? rawExtractedStages : [];
+    const explicitKnowledgeBaseSubmitted =
+      Object.prototype.hasOwnProperty.call(body, "_knowledgeBase") ||
+      Object.prototype.hasOwnProperty.call(body, "knowledge_base");
+    const explicitStructuredFindingsSubmitted =
+      Object.prototype.hasOwnProperty.call(body, "_structuredFindings") ||
+      Object.prototype.hasOwnProperty.call(body, "structured_findings");
 
     // Validate persona voices if supplied in payload: all selected personas must not share a voice
     const rawOwner = (body["_ownerPersonaConfig"] ?? body["owner_persona_config"]) as Record<string, unknown> | undefined;
@@ -668,7 +701,21 @@ export async function PUT(req: Request) {
       if (existingCaseError) {
         return NextResponse.json({ error: existingCaseError.message }, { status: 500 });
       }
-      body.settings = prepareCaseSettings(body.settings, existingCase?.settings, auth.user.id, false);
+      const submittedSettingsSnapshot = body.settings;
+      const mergedSettings = prepareCaseSettings(submittedSettingsSnapshot, existingCase?.settings, auth.user.id, false);
+      if (
+        explicitKnowledgeBaseSubmitted &&
+        !hasCaseKnowledgeBaseContent(readCaseKnowledgeBase(submittedSettingsSnapshot))
+      ) {
+        delete mergedSettings[CASE_KNOWLEDGE_BASE_SETTINGS_KEY];
+      }
+      if (
+        explicitStructuredFindingsSubmitted &&
+        readStructuredFindings(submittedSettingsSnapshot).length === 0
+      ) {
+        delete mergedSettings["structured_findings"];
+      }
+      body.settings = mergedSettings;
     }
 
     // Try to update the row

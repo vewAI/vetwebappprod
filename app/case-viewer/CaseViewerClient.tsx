@@ -35,7 +35,17 @@ import {
   isCaseFieldVisibleForPersonas,
 } from "@/features/cases/utils/casePersonaFields";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
-import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
+import {
+  StructuredFindingsEditor,
+  type StructuredFindingStageOption,
+} from "@/features/cases/components/structured-findings-editor";
+import { CaseKnowledgeBaseEditor } from "@/features/cases/components/case-knowledge-base-editor";
+import {
+  createEmptyCaseKnowledgeBase,
+  readCaseKnowledgeBase,
+  withCaseKnowledgeBase,
+  type CaseKnowledgeBase,
+} from "@/features/cases/models/caseKnowledgeBase";
 import {
   parseDiagnosticFindingsText,
   readStructuredFindings,
@@ -173,6 +183,11 @@ export default function CaseViewerClient() {
   const [mediaDraft, setMediaDraft] = useState<CaseMediaItem[]>([]);
   const [structuredFindingsDraft, setStructuredFindingsDraft] = useState<StructuredFindingBlock[]>([]);
   const [structuredFindingsDirty, setStructuredFindingsDirty] = useState(false);
+  const [caseStages, setCaseStages] = useState<StructuredFindingStageOption[]>([]);
+  const [knowledgeBaseDraft, setKnowledgeBaseDraft] = useState<CaseKnowledgeBase>(() =>
+    createEmptyCaseKnowledgeBase(),
+  );
+  const [knowledgeBaseDirty, setKnowledgeBaseDirty] = useState(false);
 
   const parseMedia = useCallback((raw: unknown): CaseMediaItem[] => {
     if (typeof raw === "string") {
@@ -193,6 +208,9 @@ export default function CaseViewerClient() {
         setMediaDraft([]);
         setStructuredFindingsDraft([]);
         setStructuredFindingsDirty(false);
+        setCaseStages([]);
+        setKnowledgeBaseDraft(createEmptyCaseKnowledgeBase());
+        setKnowledgeBaseDirty(false);
         return;
       }
       const media = parseMedia((record as Record<string, unknown>)["media"]);
@@ -205,6 +223,8 @@ export default function CaseViewerClient() {
         storedBlocks.length > 0 ? storedBlocks : parseDiagnosticFindingsText(rawDiagText);
       setStructuredFindingsDraft(initialBlocks);
       setStructuredFindingsDirty(false);
+      setKnowledgeBaseDraft(readCaseKnowledgeBase(record["settings"]));
+      setKnowledgeBaseDirty(false);
       setFormState({
         ...record,
         media,
@@ -368,12 +388,21 @@ export default function CaseViewerClient() {
         }
 
         // Filter personas based on stage roles configured for this case.
-        let stages = [] as Array<{ role?: string }>;
+        let stages = [] as Array<{ role?: string; title?: string }>;
         try {
           stages = await getActiveStagesForCase(caseId);
         } catch {
           stages = getStagesForCase(caseId);
         }
+        setCaseStages(
+          stages.map((st, idx) => ({
+            index: idx,
+            title:
+              typeof st.title === "string" && st.title.trim()
+                ? st.title.trim()
+                : `Stage ${idx + 1}`,
+          })),
+        );
         const allowedRoles = new Set<string>();
 
         // Always include owner
@@ -1151,6 +1180,7 @@ export default function CaseViewerClient() {
         ...formState,
         media: mediaDraft,
         ...(structuredFindingsDirty ? { _structuredFindings: structuredFindingsDraft } : {}),
+        ...(knowledgeBaseDirty ? { _knowledgeBase: knowledgeBaseDraft } : {}),
         _selectedPersonaRoles: selectedPersonaRoles,
         ...(customPersonas.length > 0 ? { _customPersonas: customPersonas } : {}),
         ...(selectedPersonaRoles.includes("owner") ? { _ownerPersonaConfig: ownerPersonaConfig } : {}),
@@ -1555,6 +1585,7 @@ export default function CaseViewerClient() {
                     blocks={structuredFindingsDraft}
                     onChange={updateStructuredFindings}
                     legacyText={formatValue(rawValue, true)}
+                    stages={caseStages}
                     readOnly={!editable}
                     onRequestEdit={() => setEditable(true)}
                     label={meta.label}
@@ -1677,6 +1708,27 @@ export default function CaseViewerClient() {
               </div>
             );
           })}
+
+        <div className="pt-4 border-t border-border/40">
+          <CaseKnowledgeBaseEditor
+            value={knowledgeBaseDraft}
+            onChange={(next) => {
+              setKnowledgeBaseDraft(next);
+              setKnowledgeBaseDirty(true);
+              setFormState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      settings: withCaseKnowledgeBase(prev["settings"], next),
+                    }
+                  : prev,
+              );
+            }}
+            readOnly={!editable}
+            onRequestEdit={() => setEditable(true)}
+            authHeaders={authHeaders ?? undefined}
+          />
+        </div>
 
         {extraEntries.length > 0 && (
           <div className="pt-4 border-t border-border/40 space-y-4">

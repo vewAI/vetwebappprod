@@ -640,10 +640,30 @@ export type RepeatQualifier = {
 };
 
 /**
+ * Strips author-only "Initial" / "First" / "1st" / "Baseline" prefixes or
+ * parenthetical tags from student-facing test headings and row labels so
+ * students are never tipped off that a follow-up / repeat test will be needed.
+ */
+export function stripInitialQualifierForStudent(text: string): string {
+  const raw = String(text || "").trim();
+  if (!raw) return "";
+  const stripped = raw
+    .replace(/\(\s*(?:initial|first|1st|baseline)\s*\)/gi, "")
+    .replace(/^(?:initial|first|1st|baseline)\s*[-–—:]?\s+/i, "")
+    .replace(/\s*[-–—:,]\s*(?:initial|first|1st|baseline)\s*$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g, "")
+    .trim();
+  if (!stripped) return raw;
+  if (stripped === raw) return raw;
+  return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+}
+
+/**
  * Extracts a repeat/timepoint qualifier from a test heading/category such as
  * "Day 1", "Day 2", "Day 1 #1", "Recheck", "Follow-up", "Admission", "#1", "#2",
- * or "Repeat 2" so multi-day or serial tests render as separate sheet tabs
- * instead of collapsing into a single table.
+ * "Second ...", "Third ...", or "Repeat ..." so multi-day or serial tests render
+ * as separate sheet tabs instead of collapsing into a single table.
  */
 export function extractRepeatQualifier(text: string): RepeatQualifier | null {
   const raw = String(text || "").trim();
@@ -719,6 +739,28 @@ export function extractRepeatQualifier(text: string): RepeatQualifier | null {
         sortKey += n;
       }
     }
+  } else if (parts.length === 0) {
+    const ordinalMatch = raw.match(/\b(second|2nd|third|3rd|fourth|4th|fifth|5th)\b/i);
+    if (ordinalMatch) {
+      const tok = ordinalMatch[1].toLowerCase();
+      const n =
+        tok === "second" || tok === "2nd"
+          ? 2
+          : tok === "third" || tok === "3rd"
+            ? 3
+            : tok === "fourth" || tok === "4th"
+              ? 4
+              : 5;
+      parts.push(`#${n}`);
+      slugs.push(`n${n}`);
+      isNumberedHash = true;
+      sortKey = 600 + n;
+    } else if (/^(?:repeat)\b|\(\s*repeat\s*\)|[-–—:,]\s*repeat\s*$/i.test(raw)) {
+      parts.push("#2");
+      slugs.push("n2");
+      isNumberedHash = true;
+      sortKey = 602;
+    }
   }
 
   if (parts.length === 0) return null;
@@ -731,12 +773,18 @@ export function extractRepeatQualifier(text: string): RepeatQualifier | null {
 }
 
 function stripRepeatQualifierText(text: string): string {
-  return String(text || "")
-    .replace(/\(\s*(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)\s*#?\s*\d+)(?:\s*[,/\-–—]?\s*(?:#\s*\d+|(?:repeat|sample)\s*#?\s*\d+))?\s*\)/gi, "")
-    .replace(/(?:[-–—:,]\s*|\s+)(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)\s*#?\s*\d+)\b/gi, "")
+  const cleaned = String(text || "")
+    .replace(/\(\s*(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)(?:\s*#?\s*\d+)?|second|2nd|third|3rd|fourth|4th|fifth|5th|initial|first|1st|baseline)(?:\s*[,/\-–—]?\s*(?:#\s*\d+|(?:repeat|sample)\s*#?\s*\d+))?\s*\)/gi, "")
+    .replace(/^(?:second|2nd|third|3rd|fourth|4th|fifth|5th|repeat|initial|first|1st|baseline)\s*[-–—:]?\s+/i, "")
+    .replace(/(?:[-–—:,]\s*|\s+)(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)\s*#?\s*\d+|repeat|second|2nd|third|3rd|fourth|4th|fifth|5th|initial|first|1st|baseline)\b/gi, "")
     .replace(/\s{2,}/g, " ")
     .replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g, "")
     .trim();
+  if (!cleaned) return "";
+  if (/^(?:p[hH]|p[av]?(?:O2|CO2)|aPTT|cTnI|[ft]T[34]|mRNA)\b/.test(cleaned)) {
+    return cleaned;
+  }
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
 const COMPACT_TAB_LABELS: Record<string, string> = {
@@ -758,6 +806,9 @@ const COMPACT_TAB_LABELS: Record<string, string> = {
   endoscopy: "Endoscopy",
   radiography: "Radiography",
   ultrasound: "Ultrasound",
+  scintigraphy: "Scintigraphy",
+  mri: "MRI",
+  ct: "CT",
   ecg: "ECG",
   microbiology: "Bacteriology",
   pcr_serology: "PCR / Serology",
@@ -825,6 +876,15 @@ function classifyBaseFindingPanel(item: {
   }
   if (/\b(?:ultrasound\w*|echocardiogra\w*|sonogra\w*)\b/.test(both)) {
     return { id: "ultrasound", title: "Ultrasound", order: 16 };
+  }
+  if (/\b(?:scintigraph\w*|bone\s+scan)\b/.test(both)) {
+    return { id: "scintigraphy", title: "Scintigraphy", order: 16.2 };
+  }
+  if (/\b(?:mri|magnetic\s+resonance)\b/.test(both)) {
+    return { id: "mri", title: "MRI", order: 16.4 };
+  }
+  if (/\b(?:ct\s+scan|computed\s+tomograph\w*|cat\s+scan|ct)\b/.test(both)) {
+    return { id: "ct", title: "CT", order: 16.6 };
   }
   if (/\b(?:ecg|ekg|electrocardiogra\w*)\b/.test(both)) {
     return { id: "ecg", title: "ECG", order: 17 };
@@ -911,8 +971,16 @@ export function classifyFindingPanel(item: {
     extractRepeatQualifier(item.panelTitle ?? "") ??
     (item.source === "diagnostic" ? extractRepeatQualifier(item.label) : null);
 
-  const cleanCategory = qualifier && item.category ? stripRepeatQualifierText(item.category) : item.category;
-  const cleanLabel = qualifier ? stripRepeatQualifierText(item.label) || item.label : item.label;
+  const cleanCategoryRaw = qualifier && item.category ? stripRepeatQualifierText(item.category) : item.category;
+  const cleanLabelRaw = qualifier ? stripRepeatQualifierText(item.label) || item.label : item.label;
+  const cleanCategory =
+    item.source === "diagnostic" && cleanCategoryRaw
+      ? stripInitialQualifierForStudent(cleanCategoryRaw)
+      : cleanCategoryRaw;
+  const cleanLabel =
+    item.source === "diagnostic"
+      ? stripInitialQualifierForStudent(cleanLabelRaw)
+      : cleanLabelRaw;
   const base = classifyBaseFindingPanel({
     label: cleanLabel,
     source: item.source,
@@ -1094,6 +1162,19 @@ export function normalizeResultRowLabelAndValue(
   }
 
   if (source === "diagnostic") {
+    // Strip author-only "Initial"/"First"/"Baseline" spoiler wording from student-facing labels
+    // and normalize ordinal/repeat labels (e.g. "Second nasopharyngeal swab" -> "Nasopharyngeal swab #2").
+    const repeatQual = extractRepeatQualifier(rawLabel);
+    const cleanedDiagLabel = repeatQual
+      ? (() => {
+          const baseLbl = stripRepeatQualifierText(rawLabel);
+          if (!baseLbl) return stripInitialQualifierForStudent(rawLabel);
+          return repeatQual.isNumberedHash
+            ? `${baseLbl} ${repeatQual.label}`
+            : `${baseLbl} (${repeatQual.label})`;
+        })()
+      : stripInitialQualifierForStudent(rawLabel);
+
     // Normalize verbose FWEC heading variations (e.g. "Faecal worm egg count (FWEC) or faecal egg count",
     // "Modified Wisconsin-McMaster faecal egg count", "FWEC") to one concise predefined parameter label.
     const fwecVariantAtom =
@@ -1102,9 +1183,10 @@ export function normalizeResultRowLabelAndValue(
       `^${fwecVariantAtom}(?:\\s*(?:[\\/|,–—-]\\s*(?:or\\s+)?|\\bor\\s+)${fwecVariantAtom})*$`,
       "i",
     );
-    if (fwecTitleOnlyRe.test(rawLabel)) {
+    if (fwecTitleOnlyRe.test(cleanedDiagLabel)) {
       return { label: "Faecal worm egg count", value: rawValue };
     }
+    return { label: cleanedDiagLabel, value: rawValue };
   }
 
   return { label: rawLabel, value: rawValue };
@@ -1134,7 +1216,10 @@ export function groupFindingsIntoPanels<T extends PanelFindingInput>(
       raw.panelId && raw.panelTitle
         ? {
             id: raw.panelId,
-            title: raw.panelTitle,
+            title:
+              raw.source === "diagnostic"
+                ? stripInitialQualifierForStudent(raw.panelTitle)
+                : raw.panelTitle,
             order: classifyFindingPanel({ ...raw, label: normalizedRow.label }).order,
           }
         : classifyFindingPanel({ ...raw, label: normalizedRow.label });

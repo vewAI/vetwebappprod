@@ -18,6 +18,12 @@ import {
 } from "@/features/cases/utils/casePersonaFields";
 import { CaseMediaEditor } from "@/features/cases/components/case-media-editor";
 import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
+import { CaseKnowledgeBaseEditor } from "@/features/cases/components/case-knowledge-base-editor";
+import {
+  createEmptyCaseKnowledgeBase,
+  hasCaseKnowledgeBaseContent,
+  type CaseKnowledgeBase,
+} from "@/features/cases/models/caseKnowledgeBase";
 import {
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
@@ -125,6 +131,9 @@ export default function CaseEntryForm() {
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [mediaItems, setMediaItems] = useState<CaseMediaItem[]>([]);
   const [structuredFindings, setStructuredFindings] = useState<StructuredFindingBlock[]>([]);
+  const [knowledgeBase, setKnowledgeBase] = useState<CaseKnowledgeBase>(() =>
+    createEmptyCaseKnowledgeBase(),
+  );
   const [savedCaseId, setSavedCaseId] = useState<string>("");
 
   const [verificationResult, setVerificationResult] = useState<CaseVerificationResult | null>(null);
@@ -788,6 +797,9 @@ export default function CaseEntryForm() {
         payload["_structuredFindings"] = blocksWithContent;
         payload["diagnostic_findings"] = serializeStructuredFindingsToText(blocksWithContent);
       }
+      if (hasCaseKnowledgeBaseContent(knowledgeBase)) {
+        payload["_knowledgeBase"] = knowledgeBase;
+      }
       payload["_selectedPersonaRoles"] = selectedPersonaRoles;
       if (saveExtractedStages && extractedStages.length > 0) {
         payload["_extractedStages"] = extractedStages;
@@ -1246,6 +1258,10 @@ Remain collaborative, use everyday language, and avoid offering your own medical
                   blocks={structuredFindings}
                   onChange={setStructuredFindings}
                   legacyText={form.diagnostic_findings ?? ""}
+                  stages={extractedStages.map((s, idx) => ({
+                    index: idx,
+                    title: s.title || `Stage ${idx + 1}`,
+                  }))}
                   label={meta.label}
                   help={meta.help}
                   helpId={helpId}
@@ -1387,6 +1403,13 @@ Remain collaborative, use everyday language, and avoid offering your own medical
             </div>
           );
         })}
+
+        <div className="pt-4">
+          <CaseKnowledgeBaseEditor
+            value={knowledgeBase}
+            onChange={setKnowledgeBase}
+          />
+        </div>
 
         {caseIdForMedia && (
           <div className="space-y-6 pt-4">

@@ -12,8 +12,11 @@
  */
 
 import {
+  classifyFindingPanel,
+  extractRepeatQualifier,
   isInstructionOrNarrativeProseChunk,
   isNonClinicalCommentaryOrMetadata,
+  stripInitialQualifierForStudent,
   stripNonClinicalMetadataSections,
 } from "@/features/live/utils/resultPanelGrouping";
 
@@ -53,6 +56,28 @@ export interface StructuredFindingBlock {
   compartment?: string;
   /** Summary status for the whole block. */
   status?: StructuredFindingStatus;
+  /**
+   * Optional 0-based stage index from which this test card unlocks for the student.
+   * When omitted, the card is available in any diagnostic-enabled stage.
+   */
+  availableFromStage?: number;
+}
+
+/**
+ * Returns true when a structured test card is unlocked at the given 0-based
+ * `stageIndex`. Cards without `availableFromStage` are always available.
+ */
+export function isStructuredBlockAvailableAtStage(
+  block: Pick<StructuredFindingBlock, "availableFromStage">,
+  stageIndex?: number,
+): boolean {
+  if (typeof block.availableFromStage !== "number" || !Number.isFinite(block.availableFromStage)) {
+    return true;
+  }
+  if (typeof stageIndex !== "number" || !Number.isFinite(stageIndex)) {
+    return true;
+  }
+  return Math.floor(stageIndex) >= Math.max(0, Math.floor(block.availableFromStage));
 }
 
 export const STRUCTURED_FINDINGS_SETTINGS_KEY = "structured_findings";
@@ -264,10 +289,16 @@ const TEST_ALIASES: ReadonlyArray<{ alias: RegExp; ids: readonly string[] }> = [
   },
   { alias: /cytolog/i, ids: ["cytology"] },
   { alias: /\bpcr\b/i, ids: ["pcr"] },
+  { alias: /serolog|\belisa\b|coggins/i, ids: ["serology", "elisa", "coggins"] },
+  { alias: /nasopharyngeal\s+swab|nasal\s+swab|\bswab\b/i, ids: ["nasopharyngeal_swab", "nasal_swab", "swab"] },
   {
     alias: /cultur|bacteriolog|bacterial\s+c\s*(?:&|and)\s*s\b/i,
     ids: ["culture", "bacterial_culture", "bacteriology"],
   },
+  { alias: /\bmri\b|magnetic\s+resonance/i, ids: ["mri", "magnetic_resonance"] },
+  { alias: /\bct\b(?:\s+scan)?|computed\s+tomograph/i, ids: ["ct", "ct_scan", "computed_tomography"] },
+  { alias: /scintigraph|bone\s+scan/i, ids: ["scintigraphy", "bone_scan"] },
+  { alias: /biops|histopath/i, ids: ["biopsy", "histopathology"] },
   { alias: /coagul|\bpt\b|\baptt\b/i, ids: ["coagulation"] },
   { alias: /blood\s+gas/i, ids: ["blood_gas"] },
   { alias: /\bsaa\b|serum\s+amyloid\s+a|amyloid\s+a/i, ids: ["saa", "serum_amyloid_a", "amyloid_a"] },
@@ -727,6 +758,11 @@ export function normalizeStructuredFindings(value: unknown): StructuredFindingBl
     seen.add(id);
     const compartment = normalizeCompartment(rec.compartment);
     const status = normalizeStatus(rec.status);
+    const rawStage = rec.availableFromStage;
+    const availableFromStage =
+      typeof rawStage === "number" && Number.isFinite(rawStage) && rawStage >= 0
+        ? Math.floor(rawStage)
+        : undefined;
     blocks.push({
       id,
       title: safeTitle,
@@ -734,6 +770,7 @@ export function normalizeStructuredFindings(value: unknown): StructuredFindingBl
       ...(rows.length > 0 ? { rows } : {}),
       ...(compartment ? { compartment } : {}),
       ...(status ? { status } : {}),
+      ...(availableFromStage !== undefined ? { availableFromStage } : {}),
     });
   }
 
@@ -816,8 +853,17 @@ export function isDeferredStructuredBlock(
   const rows = normalizeFindingRows(block.rows);
   if (rows.length > 1) return false;
   if (rows.length === 1 && rows[0].referenceRange) return false;
+  if (text.includes("|")) {
+    const parsedTable = parseMarkdownPipeTableLines(text);
+    if (
+      parsedTable.entries.length > 1 ||
+      parsedTable.entries.some((e) => /\d/.test(e.value) || Boolean(e.referenceRange))
+    ) {
+      return false;
+    }
+  }
   const hasClinicalMeasurement =
-    /\b\d+(?:\.\d+)?\s*(?:%|g\/l|mg\/dl|mmol\/l|umol\/l|µmol\/l|u\/l|iu\/l|epg|bpm|mmhg|l\/l|fl|pg|cm|mm|kg|x\s*10|×\s*10)/i.test(
+    /\b\d+(?:\.\d+)?(?:\s*\|\s*|\s*)(?:%|g\/l|mg\/dl|mmol\/l|umol\/l|µmol\/l|u\/l|iu\/l|epg|bpm|mmhg|l\/l|fl|pg|cm|mm|kg|x\s*10|×\s*10)/i.test(
       text,
     );
   return !hasClinicalMeasurement;
@@ -1343,4 +1389,150 @@ export function structuredFindingEntries(
 /** Titles only — used for the live prompt index (never the values). */
 export function structuredFindingTitles(blocks: readonly StructuredFindingBlock[]): string[] {
   return normalizeStructuredFindings(blocks).map((block) => block.title.trim()).filter(Boolean);
+}
+
+function normalizedRepeatSeriesBaseKey(title: string): string {
+  const withoutInitial = stripInitialQualifierForStudent(title);
+  const stripped = withoutInitial
+    .replace(
+      /\(\s*(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)(?:\s*#?\s*\d+)?|second|2nd|third|3rd|fourth|4th|fifth|5th)\s*\)/gi,
+      "",
+    )
+    .replace(/^(?:second|2nd|third|3rd|fourth|4th|fifth|5th|repeat)\s*[-–—:]?\s+/i, "")
+    .replace(
+      /(?:[-–—:,]\s*|\s+)(?:day\s*#?\s*\d+|week\s*#?\s*\d+|admission|recheck(?:\s*#?\s*\d+)?|follow[- ]?up(?:\s*#?\s*\d+)?|pre[- ]?treatment|post[- ]?treatment|discharge|#\s*\d+|(?:repeat|sample|no\.?)\s*#?\s*\d+|repeat|second|2nd|third|3rd|fourth|4th|fifth|5th)\b/gi,
+      "",
+    )
+    .trim();
+  return slugifyFindingId(stripped || withoutInitial || title);
+}
+
+/**
+ * When multiple unlocked structured cards represent serial repeats of the SAME
+ * test (e.g. "Initial nasopharyngeal swab" and "Nasopharyngeal swab #2", or
+ * "Haematology (Day 1)" and "Haematology (Day 2)"), prevents dumping all serial
+ * results at once:
+ * - If the student explicitly named a qualifier (e.g. "#2", "second", "Day 2",
+ *   "repeat"), returns the matching repeat card(s).
+ * - Otherwise releases ONLY the next unrevealed card in chronological order
+ *   (so the first request reveals "Initial ..." as "Nasopharyngeal swab", and a
+ *   subsequent request advances cleanly to "#2").
+ */
+export function selectRepeatStructuredBlocks(params: {
+  matchedBlocks: readonly StructuredFindingBlock[];
+  requestText: string;
+  alreadyRevealed?: ReadonlyArray<{
+    key?: string;
+    label: string;
+    source: "physical" | "diagnostic";
+    category?: string;
+    panelId?: string;
+  }>;
+}): StructuredFindingBlock[] {
+  const { matchedBlocks, requestText, alreadyRevealed = [] } = params;
+  if (matchedBlocks.length <= 1) return [...matchedBlocks];
+
+  const bySeries = new Map<string, StructuredFindingBlock[]>();
+  for (const block of matchedBlocks) {
+    const key = normalizedRepeatSeriesBaseKey(block.title);
+    const list = bySeries.get(key) ?? [];
+    list.push(block);
+    bySeries.set(key, list);
+  }
+
+  const revealedPanelIds = new Set<string>();
+  const revealedCategories = new Set<string>();
+  for (const r of alreadyRevealed) {
+    if (r.source !== "diagnostic") continue;
+    if (r.panelId) revealedPanelIds.add(r.panelId);
+    const classified = classifyFindingPanel({
+      label: r.label,
+      source: "diagnostic",
+      category: r.category,
+    });
+    revealedPanelIds.add(classified.id);
+    if (r.category) {
+      revealedCategories.add(slugifyFindingId(r.category));
+      revealedCategories.add(slugifyFindingId(stripInitialQualifierForStudent(r.category)));
+      const catPanel = classifyFindingPanel({
+        label: r.category,
+        source: "diagnostic",
+        category: r.category,
+      });
+      revealedPanelIds.add(catPanel.id);
+    }
+  }
+
+  const isBlockAlreadyRevealed = (block: StructuredFindingBlock): boolean => {
+    if (
+      revealedCategories.has(slugifyFindingId(block.title)) ||
+      revealedCategories.has(slugifyFindingId(stripInitialQualifierForStudent(block.title)))
+    ) {
+      return true;
+    }
+    const titlePanelId = classifyFindingPanel({
+      label: block.title,
+      source: "diagnostic",
+      category: block.title,
+    }).id;
+    if (revealedPanelIds.has(titlePanelId)) return true;
+
+    const entries = structuredFindingEntries([block]);
+    for (const entry of entries) {
+      const entryPanelId = classifyFindingPanel({
+        label: entry.label,
+        source: "diagnostic",
+        category: entry.category,
+      }).id;
+      if (revealedPanelIds.has(entryPanelId)) return true;
+    }
+    return false;
+  };
+
+  const explicitRequestQualifier = extractRepeatQualifier(requestText);
+  const asksBothOrAll = /\b(?:both|all)\b/i.test(requestText);
+  const keepIds = new Set<string>();
+
+  for (const group of bySeries.values()) {
+    const hasAnySeriesQualifier =
+      group.length > 1 &&
+      group.some(
+        (b) =>
+          extractRepeatQualifier(b.title) !== null ||
+          /^(?:initial|first|1st|baseline)\b|\(\s*(?:initial|first|1st|baseline)\s*\)/i.test(b.title),
+      );
+    if (!hasAnySeriesQualifier || asksBothOrAll) {
+      for (const b of group) keepIds.add(b.id);
+      continue;
+    }
+
+    if (explicitRequestQualifier) {
+      const exactQualMatches = group.filter(
+        (b) => extractRepeatQualifier(b.title)?.slug === explicitRequestQualifier.slug,
+      );
+      if (exactQualMatches.length > 0) {
+        for (const b of exactQualMatches) keepIds.add(b.id);
+        continue;
+      }
+    }
+
+    const sorted = [...group].sort((a, b) => {
+      const qa = extractRepeatQualifier(a.title);
+      const qb = extractRepeatQualifier(b.title);
+      const sa = qa ? qa.sortKey : 0;
+      const sb = qb ? qb.sortKey : 0;
+      if (sa !== sb) return sa - sb;
+      return (a.availableFromStage ?? 0) - (b.availableFromStage ?? 0);
+    });
+
+    const nextUnrevealed = sorted.find((b) => !isBlockAlreadyRevealed(b));
+
+    if (nextUnrevealed) {
+      keepIds.add(nextUnrevealed.id);
+    } else {
+      keepIds.add(sorted[sorted.length - 1].id);
+    }
+  }
+
+  return matchedBlocks.filter((b) => keepIds.has(b.id));
 }

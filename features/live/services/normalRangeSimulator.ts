@@ -364,9 +364,9 @@ function getQualitativePhysicalNormal(canonKey: string, speciesKey?: string | nu
   }
 }
 
-/** Specialised/imaging/invasive diagnostics that should NEVER be auto-fabricated as a generic number. */
+/** Specialised/imaging/invasive diagnostics that should NEVER be misclassified as physical exam parameters. */
 const NON_SIMULATABLE_DIAGNOSTIC_RE =
-  /\b(?:x\s*-?\s*rays?|radiograph\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|scintigraph\w*|fluoroscop\w*|myelogram\w*|angiogra\w*|ct|mri|endoscop\w*|bronchoscop\w*|tracheoscop\w*|rhinoscop\w*|laparoscop\w*|arthroscop\w*|cystoscop\w*|gastroscop\w*|guttural\s+pouch\s+(?:endoscop\w*|wash|lavage|sampling)|ecg|ekg|baermann|fa?ecal\s+(?:worm\s+)?egg\w*|fwec|fec|tracheal\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal|balf|pcr|cultures?|sensitivit(?:y|ies)|antibiogram\w*|biops(?:y|ies)|histopath\w*|cytolog\w*|serolog\w*|elisa|coggins|necrops\w*|abdominocentesis|peritoneal\s+(?:fluid|tap)|thoracocentesis|pleural\s+(?:fluid|tap)|arthrocentesis|synovial\s+(?:fluid|tap)|joint\s+(?:fluid|tap)|pericardiocentesis|centesis|csf|cerebrospinal|nasogastric|allergy\s+test\w*|skin\s+scrap\w*|fungal|bacterial|viral|microbiolog\w*|bacteriolog\w*|parasitolog\w*)\b/i;
+  /\b(?:x\s*-?\s*rays?|radiograph\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|scintigraph\w*|bone\s+scan|fluoroscop\w*|myelogram\w*|angiogra\w*|ct(?:\s+scan)?|computed\s+tomograph\w*|mri|magnetic\s+resonance|endoscop\w*|bronchoscop\w*|tracheoscop\w*|rhinoscop\w*|laryngoscop\w*|laparoscop\w*|arthroscop\w*|cystoscop\w*|gastroscop\w*|guttural\s+pouch\s+(?:endoscop\w*|wash|lavage|sampling)|ecg|ekg|baermann|bairmann?|bearmann?|fa?ecal\s+(?:worm\s+)?egg\w*|fwec|fec|tracheal\s+(?:wash|aspirate)|bronchoalveolar\s+lavage|bal|balf|pcr|cultures?|sensitivit(?:y|ies)|antibiogram\w*|biops(?:y|ies)|histopath\w*|cytolog\w*|serolog\w*|elisa|coggins|necrops\w*|abdominocentesis|peritoneal\s+(?:fluid|tap)|thoracocentesis|pleural\s+(?:fluid|tap)|arthrocentesis|synovial\s+(?:fluid|tap)|joint\s+(?:fluid|tap)|pericardiocentesis|centesis|csf|cerebrospinal|nasogastric|nasopharyngeal\s+swab|nasal\s+swab|allergy\s+test\w*|skin\s+scrap\w*|fungal|bacterial|viral|microbiolog\w*|bacteriolog\w*|parasitolog\w*)\b/i;
 
 export type LabCompartment =
   | "blood"
@@ -442,10 +442,14 @@ function detectCompartmentFromNormalized(norm: string): LabCompartment | null {
   if (/\b(?:baermann|baerman|lungworm\s+larv|dictyocaulus\s+larv)\b/.test(norm)) {
     return "baermann";
   }
-  if (/\b(?:radiograph\w*|x\s*ray\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|endoscop\w*|bronchoscop\w*|tracheoscop\w*|ecg|ekg)\b/.test(norm)) {
+  if (
+    /\b(?:radiograph\w*|x\s*ray\w*|ultrasound\w*|echocardiogra\w*|sonogra\w*|endoscop\w*|bronchoscop\w*|tracheoscop\w*|gastroscop\w*|rhinoscop\w*|laryngoscop\w*|arthroscop\w*|laparoscop\w*|cystoscop\w*|scintigraph\w*|bone\s+scan|mri|magnetic\s+resonance|ct\s+scan|computed\s+tomograph\w*|ct|fluoroscop\w*|myelogram\w*|angiogra\w*|ecg|ekg)\b/.test(
+      norm,
+    )
+  ) {
     return "imaging";
   }
-  if (/\b(?:culture|microbiolog\w*|bacteriolog\w*|antibiogram|pcr|serolog\w*|elisa|biops\w*|histopath\w*)\b/.test(norm)) {
+  if (/\b(?:culture|microbiolog\w*|bacteriolog\w*|bacterial\s+c\s*s|antibiogram|pcr|serolog\w*|elisa|coggins|nasopharyngeal\s+swab|nasal\s+swab|biops\w*|histopath\w*)\b/.test(norm)) {
     return "microbiology";
   }
   if (/\b(?:reproduction\s+female|progesterone|estrus|diestrus|estradiol|estrone\s+sulphate\s+(?:non\s+)?pregnant)\b/.test(norm)) {
@@ -727,18 +731,21 @@ export function simulateLabNormalFinding(params: {
 }): { label: string; value: string; referenceRange?: string } | null {
   const { requestedLabel, caseId, labReferenceRanges, contextCategory } = params;
   const clean = requestedLabel.trim();
-  if (!clean || NON_SIMULATABLE_DIAGNOSTIC_RE.test(clean)) return null;
+  const isDedicatedFluidCategory =
+    Boolean(contextCategory) &&
+    /^(?:tracheal\s+wash|broncho[\s-]*alveolar\s+lavage(?:\s*\(bal\))?|bal|balf|peritoneal\s+fluid|pleural\s+fluid|synovial\s+fluid|csf)$/i.test(
+      contextCategory!.trim(),
+    );
+  if (!clean || (!isDedicatedFluidCategory && NON_SIMULATABLE_DIAGNOSTIC_RE.test(clean))) return null;
 
-  const match = findMatchingReferenceEntry(clean, labReferenceRanges, [], contextCategory);
+  const lookupLabel = isDedicatedFluidCategory ? stripCompartmentPrefix(clean) || clean : clean;
+  const match = findMatchingReferenceEntry(lookupLabel, labReferenceRanges, [], contextCategory);
   if (!match) return null;
 
   const seed = `${caseId}:diag:${normalizeKey(match.label)}`;
   const value = simulateValueFromReferenceRange(match.range, seed);
   if (!value) return null;
 
-  const isDedicatedFluidCategory =
-    Boolean(contextCategory) &&
-    /^(?:peritoneal\s+fluid|pleural\s+fluid|synovial\s+fluid|csf)$/i.test(contextCategory!.trim());
   const cleanLabel = isDedicatedFluidCategory
     ? stripCompartmentPrefix(match.label) || match.label
     : match.label;
@@ -832,11 +839,400 @@ const DIAG_KEY_TO_BUNDLE_NAME: Record<string, string> = {
   urinalysis: "urinalysis",
   electrolytes: "electrolytes",
   blood_gas: "blood_gas",
+  tracheal_wash: "tracheal_wash",
+  bal: "bronchoalveolar_lavage",
   peritoneal_fluid: "peritoneal_fluid",
   pleural_fluid: "pleural_fluid",
   synovial_fluid: "synovial_fluid",
   csf: "cerebrospinal_fluid",
 };
+
+const FALLBACK_AIRWAY_CYTOLOGY_RANGES: Record<"tracheal_wash" | "bronchoalveolar_lavage", Record<string, string>> = {
+  tracheal_wash: {
+    "Tracheal Wash - Total nucleated cell count": "0.1–0.4 × 10⁹/L",
+    "Tracheal Wash - Neutrophil %": "0–20%",
+    "Tracheal Wash - Lymphocyte %": "10–40%",
+    "Tracheal Wash - Macrophage %": "10–60%",
+    "Tracheal Wash - Mast cell %": "0–2%",
+    "Tracheal Wash - Eosinophil %": "0–4%",
+    "Tracheal Wash - Epithelial cell %": "0–20%",
+  },
+  bronchoalveolar_lavage: {
+    "BALF - Total nucleated cell count": "0.2–0.8 × 10⁹/L",
+    "BALF - Neutrophil %": "0–10%",
+    "BALF - Lymphocyte %": "20–40%",
+    "BALF - Macrophage %": "30–60%",
+    "BALF - Mast cell %": "0–1%",
+    "BALF - Eosinophil %": "0–2%",
+    "BALF - Epithelial cell %": "0–2%",
+  },
+};
+
+export type SpecialisedModalityKey =
+  | "bacteriology"
+  | "pcr_serology"
+  | "fwec"
+  | "baermann"
+  | "biopsy"
+  | "xray"
+  | "ultrasound"
+  | "endoscopy"
+  | "scintigraphy"
+  | "mri"
+  | "ct"
+  | "ecg"
+  | "advanced_imaging";
+
+/**
+ * Classifies an unauthored specialised diagnostic request or existing finding
+ * into its fine-grained modality so e.g. an authored Radiography card never
+ * suppresses an unauthored Ultrasound or Endoscopy default, and Bacteriology
+ * stays cleanly separate from PCR / Serology.
+ */
+export function detectSpecialisedModalityKey(
+  label: string,
+  category?: string,
+): SpecialisedModalityKey | null {
+  const combined = normalizeKey(`${category ?? ""} ${label}`);
+  if (!combined) return null;
+
+  if (
+    /\b(?:fwec|fec|fecal\s+(?:worm\s+|warm\s+(?:up\s+)?)?egg|worm\s+egg|mcmaster|fecal\s+(?:flotation|parasitology|count|sample|analysis)|strongyle\s+egg)\b/.test(
+      combined,
+    )
+  ) {
+    return "fwec";
+  }
+  if (/\b(?:baermann|baerman|bairmann?|bearmann?|bermann?|barmann?|lungworm\s+(?:test|larv\w*)|dictyocaulus\s+larv)\b/.test(combined)) {
+    return "baermann";
+  }
+  if (/\b(?:biops\w*|histopath\w*|histolog\w*)\b/.test(combined)) {
+    return "biopsy";
+  }
+  if (
+    /\b(?:bacterial\s+culture|bacterial\s+c\s*(?:and\s*)?s|bacteriolog\w*|culture\s+and\s+sensitivity|aerobic\s+culture|anaerobic\s+culture|microbiolog\w*|antibiogram|culture)\b/.test(
+      combined,
+    ) &&
+    !/\b(?:pcr|serolog\w*|elisa|coggins)\b/.test(combined)
+  ) {
+    return "bacteriology";
+  }
+  if (/\b(?:pcr|serolog\w*|elisa|coggins|nasopharyngeal\s+swab|nasal\s+swab|virus\s+isolation)\b/.test(combined)) {
+    return "pcr_serology";
+  }
+  if (/\b(?:endoscop\w*|bronchoscop\w*|tracheoscop\w*|rhinoscop\w*|laryngoscop\w*|gastroscop\w*|arthroscop\w*|laparoscop\w*|cystoscop\w*|guttural\s+pouch\s+(?:scope|endoscop\w*))\b/.test(combined)) {
+    return "endoscopy";
+  }
+  if (/\b(?:radiograph\w*|x\s*ray\w*|rads)\b/.test(combined)) {
+    return "xray";
+  }
+  if (/\b(?:ultrasound\w*|echocardiogra\w*|sonogra\w*|echo)\b/.test(combined)) {
+    return "ultrasound";
+  }
+  if (/\b(?:scintigraph\w*|bone\s+scan)\b/.test(combined)) {
+    return "scintigraphy";
+  }
+  if (/\b(?:mri|magnetic\s+resonance)\b/.test(combined)) {
+    return "mri";
+  }
+  if (/\b(?:ct\s+scan|computed\s+tomograph\w*|cat\s+scan|ct)\b/.test(combined)) {
+    return "ct";
+  }
+  if (/\b(?:ecg|ekg|electrocardiogra\w*)\b/.test(combined)) {
+    return "ecg";
+  }
+  if (/\b(?:fluoroscop\w*|myelogram\w*|angiogra\w*)\b/.test(combined)) {
+    return "advanced_imaging";
+  }
+  return null;
+}
+
+function extractSpecificPcrOrSerologyLabel(requestedLabel?: string, userText?: string): string {
+  const cleanReq = String(requestedLabel || "").trim();
+  if (cleanReq && !/^(?:pcr\s*\/\s*serology|pcr\s*\/\s*microbiology\s+culture|pcr|serology)$/i.test(cleanReq)) {
+    return cleanReq;
+  }
+  const src = `${cleanReq} ${userText ?? ""}`.trim();
+  const specificMatch = src.match(
+    /\b((?:strangles|streptococcus\s+equi|s\.?\s*equi|ehv(?:\s*-?\s*[145](?:\/[145])?)?|equine\s+(?:herpes\s*virus|influenza|viral\s+arteritis)|influenza|rhodococcus|lawsonia|salmonella|coronavirus|rotavirus|west\s+nile|lyme|borrelia|anaplasma|leptospira|coggins|eia)\s+(?:pcr|serology|elisa|test|swab|assay)|nasopharyngeal\s+swab|nasal\s+swab)\b/i,
+  );
+  if (specificMatch?.[1]) {
+    const phrase = specificMatch[1].trim();
+    return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+  }
+  if (/\bserolog\w*\b/i.test(src) && !/\bpcr\b/i.test(src)) return "Serology";
+  if (/\belisa\b/i.test(src)) return "ELISA";
+  if (/\bcoggins\b/i.test(src)) return "Coggins test";
+  return "PCR";
+}
+
+/**
+ * Generates clean, educator-agreed default normal findings when a student
+ * explicitly requests an unauthored specialised diagnostic test:
+ * - Bacteriology / Culture: "No bacteria grown"
+ * - Endoscopy / Radiography / Ultrasound / Scintigraphy / MRI / CT / ECG / other advanced modalities: "WNL / no abnormality present"
+ * - Biopsy / Histopathology: "WNL / no abnormality present"
+ * - FWEC: "50 epg" (ref "< 200 epg")
+ * - PCR / Serology: "Negative"
+ * - Baermann: "Negative (no larvae detected)"
+ */
+export function simulateSpecialisedNormalFinding(params: {
+  diagKey?: string;
+  requestedLabel?: string;
+  userText?: string;
+}): {
+  modality: SpecialisedModalityKey;
+  label: string;
+  value: string;
+  category: string;
+  referenceRange?: string;
+} | null {
+  const { diagKey, requestedLabel, userText } = params;
+  let modality: SpecialisedModalityKey | null = null;
+  if (diagKey) {
+    if (
+      diagKey === "bacteriology" ||
+      diagKey === "pcr_serology" ||
+      diagKey === "fwec" ||
+      diagKey === "baermann" ||
+      diagKey === "biopsy" ||
+      diagKey === "xray" ||
+      diagKey === "ultrasound" ||
+      diagKey === "endoscopy" ||
+      diagKey === "scintigraphy" ||
+      diagKey === "mri" ||
+      diagKey === "ct" ||
+      diagKey === "ecg"
+    ) {
+      modality = diagKey;
+    } else if (diagKey === "pcr_culture") {
+      modality = detectSpecialisedModalityKey(requestedLabel || userText || "") ?? "bacteriology";
+    }
+  }
+  if (!modality && requestedLabel) {
+    modality = detectSpecialisedModalityKey(requestedLabel);
+  }
+  if (!modality) return null;
+
+  switch (modality) {
+    case "bacteriology":
+      return {
+        modality,
+        label: "Bacteriology",
+        value: "No bacteria grown",
+        category: "Bacteriology",
+      };
+    case "pcr_serology":
+      return {
+        modality,
+        label: extractSpecificPcrOrSerologyLabel(requestedLabel, userText),
+        value: "Negative",
+        category: "PCR / Serology",
+      };
+    case "fwec":
+      return {
+        modality,
+        label: "Faecal worm egg count",
+        value: "50 epg",
+        referenceRange: "< 200 epg",
+        category: "Faecal Worm Egg Count (FWEC)",
+      };
+    case "baermann":
+      return {
+        modality,
+        label: "Baermann test",
+        value: "Negative (no larvae detected)",
+        category: "Baermann Test",
+      };
+    case "biopsy":
+      return {
+        modality,
+        label: "Biopsy / Histopathology",
+        value: "WNL / no abnormality present",
+        category: "Biopsy / Histopathology",
+      };
+    case "xray":
+      return {
+        modality,
+        label: "Radiography",
+        value: "WNL / no abnormality present",
+        category: "Radiography",
+      };
+    case "ultrasound":
+      return {
+        modality,
+        label: "Ultrasound",
+        value: "WNL / no abnormality present",
+        category: "Ultrasound",
+      };
+    case "endoscopy":
+      return {
+        modality,
+        label: "Endoscopy",
+        value: "WNL / no abnormality present",
+        category: "Endoscopy",
+      };
+    case "scintigraphy":
+      return {
+        modality,
+        label: "Scintigraphy",
+        value: "WNL / no abnormality present",
+        category: "Scintigraphy",
+      };
+    case "mri":
+      return {
+        modality,
+        label: "MRI",
+        value: "WNL / no abnormality present",
+        category: "MRI",
+      };
+    case "ct":
+      return {
+        modality,
+        label: "CT",
+        value: "WNL / no abnormality present",
+        category: "CT",
+      };
+    case "ecg":
+      return {
+        modality,
+        label: "ECG",
+        value: "WNL / no abnormality present",
+        category: "ECG",
+      };
+    case "advanced_imaging": {
+      const cleanTitle = (requestedLabel || "Advanced Imaging").trim();
+      const pretty = cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
+      return {
+        modality,
+        label: pretty,
+        value: "WNL / no abnormality present",
+        category: pretty,
+      };
+    }
+  }
+}
+
+const FLUID_DIFFERENTIAL_COMPARTMENTS = new Set<LabCompartment>([
+  "tracheal_wash",
+  "balf",
+  "peritoneal_fluid",
+  "pleural_fluid",
+  "synovial_fluid",
+]);
+
+const FLUID_DIFFERENTIAL_CELL_LABEL_RE =
+  /\b(?:neutrophils?|lymphocytes?|monocytes?|mononuclear\s+cells?|large\s+mononuclear\s+cells?|macrophages?|mast\s+cells?|eosinophils?|basophils?|epithelial\s+cells?)\b/i;
+
+function parseBoundedPercentRange(rangeText?: string): { min: number; max: number; primary: string } | null {
+  if (!rangeText) return null;
+  const primary = extractPrimaryRangeClause(rangeText);
+  const m = primary.match(/^(\d+(?:\.\d+)?)\s*(?:[–—-]|\bto\b)\s*(\d+(?:\.\d+)?)\s*%$/i);
+  if (!m) return null;
+  const min = Math.ceil(Number(m[1]));
+  const max = Math.floor(Number(m[2]));
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) return null;
+  return { min, max, primary };
+}
+
+/**
+ * Ensures simulated cytology differential cell percentages within any fluid
+ * compartment (Tracheal Wash, BALF, Peritoneal, Pleural, Synovial) each stay
+ * strictly inside their species reference range while summing to exactly 100%.
+ * Never modifies authored (non-simulated) rows.
+ */
+export function reconcileFluidDifferentialPercentagesTo100<
+  T extends {
+    label: string;
+    value: string;
+    source: "physical" | "diagnostic";
+    category?: string;
+    referenceRange?: string;
+    simulated?: boolean;
+  },
+>(items: T[]): void {
+  const byCompartment = new Map<LabCompartment, T[]>();
+  for (const item of items) {
+    if (item.source !== "diagnostic") continue;
+    const comp = detectLabCompartment(item.label, item.category);
+    if (!FLUID_DIFFERENTIAL_COMPARTMENTS.has(comp)) continue;
+    const list = byCompartment.get(comp) ?? [];
+    list.push(item);
+    byCompartment.set(comp, list);
+  }
+
+  for (const compItems of byCompartment.values()) {
+    type DiffEntry = { item: T; min: number; max: number; primary: string; value: number };
+    const entries: DiffEntry[] = [];
+    let hasAuthoredDiff = false;
+
+    for (const item of compItems) {
+      if (!FLUID_DIFFERENTIAL_CELL_LABEL_RE.test(item.label)) continue;
+      if (!/%/.test(`${item.label} ${item.value} ${item.referenceRange ?? ""}`)) continue;
+      if (item.simulated !== true) {
+        hasAuthoredDiff = true;
+        continue;
+      }
+      const bounds = parseBoundedPercentRange(item.referenceRange);
+      if (!bounds) continue;
+      const numMatch = String(item.value || "").match(/^(\d+(?:\.\d+)?)\s*%/);
+      const initial = numMatch ? Math.round(Number(numMatch[1])) : Math.round((bounds.min + bounds.max) / 2);
+      const clamped = Math.min(bounds.max, Math.max(bounds.min, initial));
+      entries.push({ item, min: bounds.min, max: bounds.max, primary: bounds.primary, value: clamped });
+    }
+
+    if (hasAuthoredDiff || entries.length < 2) continue;
+
+    const minSum = entries.reduce((acc, e) => acc + e.min, 0);
+    const maxSum = entries.reduce((acc, e) => acc + e.max, 0);
+    if (minSum > 100 || maxSum < 100) continue;
+
+    let total = entries.reduce((acc, e) => acc + e.value, 0);
+    let safety = 0;
+    while (total !== 100 && safety < 500) {
+      safety += 1;
+      if (total < 100) {
+        let bestIdx = -1;
+        let bestScore = -1;
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const headroom = e.max - e.value;
+          if (headroom <= 0) continue;
+          const span = Math.max(1, e.max - e.min);
+          const score = headroom / span + headroom * 0.001;
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx === -1) break;
+        entries[bestIdx].value += 1;
+        total += 1;
+      } else {
+        let bestIdx = -1;
+        let bestScore = -1;
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const room = e.value - e.min;
+          if (room <= 0) continue;
+          const span = Math.max(1, e.max - e.min);
+          const score = room / span + room * 0.001;
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx === -1) break;
+        entries[bestIdx].value -= 1;
+        total -= 1;
+      }
+    }
+
+    for (const e of entries) {
+      e.item.value = `${e.value}% (ref ${e.primary})`;
+    }
+  }
+}
 
 const CORE_ELECTROLYTE_ANALYTES = ["Sodium", "Potassium", "Chloride", "Calcium", "Phosphorus", "Magnesium"];
 const CORE_BLOOD_GAS_ANALYTES = ["pH (venous)", "pCO2 (venous)", "Lactate", "Bicarbonate"];
@@ -952,13 +1348,58 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     remainingNotRecorded.push(clean);
   };
 
+  const isSpecialisedModalityCovered = (modality: SpecialisedModalityKey): boolean =>
+    allItems.some(
+      (it) =>
+        it.source === "diagnostic" &&
+        detectSpecialisedModalityKey(it.label, it.category) === modality,
+    );
+
+  const extraDiagKeysFromUnrecorded = new Set<string>();
+
   // 1. Resolve explicit unrecorded labels (from Layer 2 semantic matcher OR Layer 1 deterministic)
   for (const rawLabel of unrecordedLabels) {
     const clean = String(rawLabel || "").trim();
     if (!clean) continue;
 
-    // Never fabricate imaging / invasive / parasitology / PCR reports
+    // Specialised diagnostic modalities (imaging, endoscopy, biopsy, bacteriology, PCR,
+    // FWEC, Baermann, TW, BAL) deliver clean normal defaults when diagnostics are unlocked
+    // and no authored result (including Deferred) already exists for that modality.
     if (NON_SIMULATABLE_DIAGNOSTIC_RE.test(clean)) {
+      if (diagAllowed) {
+        const comp = detectLabCompartment(clean);
+        if (comp === "tracheal_wash") {
+          extraDiagKeysFromUnrecorded.add("tracheal_wash");
+          continue;
+        }
+        if (comp === "balf") {
+          extraDiagKeysFromUnrecorded.add("bal");
+          continue;
+        }
+        if (comp === "peritoneal_fluid") {
+          extraDiagKeysFromUnrecorded.add("peritoneal_fluid");
+          continue;
+        }
+        if (comp === "pleural_fluid") {
+          extraDiagKeysFromUnrecorded.add("pleural_fluid");
+          continue;
+        }
+        if (comp === "synovial_fluid") {
+          extraDiagKeysFromUnrecorded.add("synovial_fluid");
+          continue;
+        }
+        if (comp === "csf") {
+          extraDiagKeysFromUnrecorded.add("csf");
+          continue;
+        }
+        const spec = simulateSpecialisedNormalFinding({ requestedLabel: clean, userText });
+        if (spec) {
+          if (!isSpecialisedModalityCovered(spec.modality)) {
+            pushSimulated(spec.label, spec.value, "diagnostic", undefined, spec.referenceRange, spec.category);
+          }
+          continue;
+        }
+      }
       pushUnrecorded(clean);
       continue;
     }
@@ -997,9 +1438,9 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     }
 
     // Universal within-normal-limits fallback for any other explicitly requested
-    // routine physical examination maneuver or non-specialised routine lab analyte
-    // (never invent species-specific numeric HR/RR/Temp/BP when no species range exists,
-    // and never fabricate specialised imaging/endoscopy/invasive/PCR reports caught above).
+    // routine physical examination maneuver (never invent species-specific numeric
+    // HR/RR/Temp/BP when no species range exists, and keep genuinely unrecognized
+    // custom diagnostic IDs transparently in notRecorded).
     const isCoreNumericVital =
       physCanon === "heart_rate" ||
       physCanon === "respiratory_rate" ||
@@ -1016,12 +1457,8 @@ export function resolveUnrecordedWithNormalSimulation(params: {
       continue;
     }
 
-    if (diagAllowed && !isCoreNumericVital && !looksLikePhysicalCheck) {
-      pushSimulated(clean, "Within normal limits", "diagnostic");
-      continue;
-    }
-
-    // If neither physical baseline nor species lab range exists, keep transparently in notRecorded
+    // If neither physical baseline, species lab range, nor recognised specialised modality matched,
+    // keep transparently in notRecorded.
     pushUnrecorded(clean);
   }
 
@@ -1120,9 +1557,9 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     }
   }
 
-  // 3. Explicit diagnostic analyte & panel simulation from species nurse's `labReferenceRanges`
-  if (diagAllowed && hasLabRanges) {
-    const diagKeys = new Set(requestedDiagKeys);
+  // 3. Explicit diagnostic analyte, panel, airway/fluid cytology, and specialised modality defaults
+  if (diagAllowed) {
+    const diagKeys = new Set([...requestedDiagKeys, ...extraDiagKeysFromUnrecorded]);
     if (isGeneralBloodwork) {
       diagKeys.add("cbc");
       diagKeys.add("chem");
@@ -1135,8 +1572,25 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     const bundleSets = getPanelAnalytesFromBundles(bundleSource);
 
     for (const dk of diagKeys) {
+      // Unauthored specialised modalities (Bacteriology, PCR/Serology, FWEC, Baermann,
+      // Biopsy, Radiography, Ultrasound, Endoscopy, Scintigraphy, MRI, CT, ECG)
+      const specialised = simulateSpecialisedNormalFinding({ diagKey: dk, userText });
+      if (specialised) {
+        if (!isSpecialisedModalityCovered(specialised.modality)) {
+          pushSimulated(
+            specialised.label,
+            specialised.value,
+            "diagnostic",
+            undefined,
+            specialised.referenceRange,
+            specialised.category,
+          );
+        }
+        continue;
+      }
+
       // Single-analyte diagnostic keys (e.g. fibrinogen, saa, albumin, glucose, ck, urea)
-      if (dk === "pcv_tpp") {
+      if (hasLabRanges && dk === "pcv_tpp") {
         const wantsPcv = /\b(?:pcv|hct|ha?ematocrit|packed\s+cell\s+volume)\b/i.test(userText);
         const wantsTp = /\b(?:tpp|total\s+(?:plasma\s+)?protein|\btp\b)\b/i.test(userText);
         const targets = [
@@ -1151,7 +1605,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         continue;
       }
 
-      if (dk === "liver_enzymes") {
+      if (hasLabRanges && dk === "liver_enzymes") {
         const wantsWholeLiver = /\b(?:liver\s+(?:enzymes?|panel|function|profile)|hepatic\s+(?:enzymes?|panel))\b/i.test(userText);
         const targets = wantsWholeLiver
           ? ["AST", "GGT", "GLDH", "ALP", "ALT", "SDH"]
@@ -1171,7 +1625,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         continue;
       }
 
-      if (dk === "electrolytes") {
+      if (hasLabRanges && dk === "electrolytes") {
         const wantsWholeLytes = /\b(?:electrolytes?|lytes)\b/i.test(userText);
         const targets = wantsWholeLytes
           ? CORE_ELECTROLYTE_ANALYTES
@@ -1190,6 +1644,7 @@ export function resolveUnrecordedWithNormalSimulation(params: {
 
       const singleLabels = SINGLE_DIAG_KEY_TO_LABELS[dk];
       if (singleLabels) {
+        if (!hasLabRanges) continue;
         for (const sl of singleLabels) {
           if (isFindingAlreadyCovered(sl, "diagnostic", allItems)) continue;
           const sim = simulateLabNormalFinding({
@@ -1202,9 +1657,24 @@ export function resolveUnrecordedWithNormalSimulation(params: {
         continue;
       }
 
-      // Panel diagnostic keys (e.g. cbc / haematology, chem / biochemistry, electrolytes, blood_gas)
+      // Panel diagnostic keys (e.g. cbc, chem, electrolytes, blood_gas, tracheal_wash, bal, fluid panels)
       const bundleName = DIAG_KEY_TO_BUNDLE_NAME[dk];
       if (!bundleName) continue;
+
+      const isAirwayCytologyBundle =
+        bundleName === "tracheal_wash" || bundleName === "bronchoalveolar_lavage";
+      if (!hasLabRanges && !isAirwayCytologyBundle) continue;
+
+      // Never append fake normal airway cytology rows onto an already-authored TW or BAL card
+      if (isAirwayCytologyBundle) {
+        const targetComp: LabCompartment = bundleName === "tracheal_wash" ? "tracheal_wash" : "balf";
+        const hasAuthoredInComp = existingItems.some(
+          (it) =>
+            it.source === "diagnostic" &&
+            detectLabCompartment(it.label, it.category) === targetComp,
+        );
+        if (hasAuthoredInComp) continue;
+      }
 
       // Skip expanding a panel if an authored summary line explicitly marks the entire panel WNL
       const hasWholePanelWnl = existingItems.some((it) => {
@@ -1234,22 +1704,37 @@ export function resolveUnrecordedWithNormalSimulation(params: {
             ? "Coagulation"
             : bundleName === "blood_gas"
               ? "VBG"
-              : bundleName === "peritoneal_fluid"
-                ? "Peritoneal Fluid"
-                : bundleName === "pleural_fluid"
-                  ? "Pleural Fluid"
-                  : bundleName === "synovial_fluid"
-                    ? "Synovial Fluid"
-                    : bundleName === "cerebrospinal_fluid"
-                      ? "CSF"
-                      : undefined;
+              : bundleName === "tracheal_wash"
+                ? "Tracheal Wash"
+                : bundleName === "bronchoalveolar_lavage"
+                  ? "Bronchoalveolar Lavage (BAL)"
+                  : bundleName === "peritoneal_fluid"
+                    ? "Peritoneal Fluid"
+                    : bundleName === "pleural_fluid"
+                      ? "Pleural Fluid"
+                      : bundleName === "synovial_fluid"
+                        ? "Synovial Fluid"
+                        : bundleName === "cerebrospinal_fluid"
+                          ? "CSF"
+                          : undefined;
+
+      const effectiveRangesForBundle =
+        isAirwayCytologyBundle &&
+        (!hasLabRanges ||
+          !Object.keys(labRanges ?? {}).some(
+            (k) =>
+              detectLabCompartment(k) ===
+              (bundleName === "tracheal_wash" ? "tracheal_wash" : "balf"),
+          ))
+          ? FALLBACK_AIRWAY_CYTOLOGY_RANGES[bundleName]
+          : labRanges;
 
       for (const analyte of candidateAnalytes) {
         if (isFindingAlreadyCovered(analyte, "diagnostic", allItems, undefined, bundleCategory)) continue;
         const sim = simulateLabNormalFinding({
           requestedLabel: analyte,
           caseId,
-          labReferenceRanges: labRanges,
+          labReferenceRanges: effectiveRangesForBundle,
           contextCategory: bundleCategory,
         });
         if (sim) {
@@ -1259,17 +1744,30 @@ export function resolveUnrecordedWithNormalSimulation(params: {
     }
   }
 
-  // Drop any unrecorded notice whose analyte or fluid compartment was resolved
-  // into `allItems` (for example Peritoneal Fluid simulated from equine nurse
-  // reference ranges, or standalone Fibrinogen / SAA simulated in Step 3).
+  // Ensure simulated fluid/airway cytology differential percentages stay inside their
+  // species reference ranges AND add up to exactly 100%.
+  reconcileFluidDifferentialPercentagesTo100(simulatedItems);
+
+  // Drop any unrecorded notice whose analyte, fluid compartment, or specialised modality
+  // was resolved into `allItems`.
   const resolvedCompartments = new Set<LabCompartment>(
     allItems
       .filter((it) => it.source === "diagnostic")
       .map((it) => detectLabCompartment(it.label, it.category)),
   );
+  const resolvedModalities = new Set<SpecialisedModalityKey>(
+    allItems
+      .filter((it) => it.source === "diagnostic")
+      .map((it) => detectSpecialisedModalityKey(it.label, it.category))
+      .filter((m): m is SpecialisedModalityKey => m !== null),
+  );
   const filteredNotRecorded = remainingNotRecorded.filter((lbl) => {
+    const mod = detectSpecialisedModalityKey(lbl);
+    if (mod && resolvedModalities.has(mod)) return false;
     const comp = detectLabCompartment(lbl);
-    if (comp !== "blood" && resolvedCompartments.has(comp)) return false;
+    if (comp !== "blood" && comp !== "imaging" && comp !== "microbiology" && resolvedCompartments.has(comp)) {
+      return false;
+    }
     if (isFindingAlreadyCovered(lbl, "diagnostic", allItems)) return false;
     return true;
   });

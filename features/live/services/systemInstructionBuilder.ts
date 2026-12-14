@@ -10,9 +10,15 @@ import {
   type StageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
-import { isDeferredStructuredBlock } from "@/features/cases/models/structuredFindings";
+import {
+  isDeferredStructuredBlock,
+  isStructuredBlockAvailableAtStage,
+} from "@/features/cases/models/structuredFindings";
 import { resolveStageDurationMinutes } from "@/features/stages/utils/stageTimer";
-import { stripUrlsAndCitations } from "../utils/resultPanelGrouping";
+import {
+  stripInitialQualifierForStudent,
+  stripUrlsAndCitations,
+} from "../utils/resultPanelGrouping";
 import {
   buildNurseFindingsToolDeclarations,
   RELEASE_FINDINGS_TOOL_NAME,
@@ -291,6 +297,7 @@ export function buildPersonaSystemInstruction(params: {
     personaRoleKey,
     structuredFindings: caseItem.structuredFindings,
     stagePermissions,
+    currentStageIndex,
   });
   const liveToolRuleSection =
     liveTools && liveTools.length > 0
@@ -308,11 +315,17 @@ export function buildPersonaSystemInstruction(params: {
     stageType,
     tutorDelegatesDataToNurse,
     stagePermissions,
+    currentStageIndex,
   );
 
   const speciesKnowledgeSection = persona?.speciesKnowledge
     ? `\nSPECIES CLINICAL KNOWLEDGE:\n${persona.speciesKnowledge}`
     : "";
+
+  const caseKnowledgeBaseSection =
+    isTutor && typeof caseItem.knowledgeBase === "string" && caseItem.knowledgeBase.trim()
+      ? `\nCASE KNOWLEDGE BASE (CLINICAL REFERENCE FOR TUTOR GUIDANCE ONLY — use these guidelines, disease facts, and teaching criteria to ground your Socratic questioning, clinical reasoning guidance, and explanations without lecturing or spoiling the diagnosis ahead of the student):\n${caseItem.knowledgeBase.trim()}`
+      : "";
 
   // On Tutor + Nurse cases, `stage.stagePrompt` and `stage.description` contain
   // the Tutor's Socratic questions & teaching goals (e.g. worm life cycles,
@@ -371,13 +384,13 @@ export function buildPersonaSystemInstruction(params: {
   const instruction = [
     "LIVE SESSION GUIDELINES (apply throughout this Live session):",
     isNurseOrLab
-      ? "Speak naturally and briefly. Use authored case facts verbatim whenever provided. For routine unlocked physical exam checks or standard laboratory analytes not explicitly authored in the case, treat them as within normal limits for this species (the Result Panel automatically supplies a species-normal baseline)."
+      ? "Speak naturally and briefly. Use authored case facts verbatim whenever provided. For unlocked physical exam checks or diagnostic/laboratory tests not explicitly authored in the case, ALWAYS call release_findings — the Result Panel automatically supplies the agreed species-normal or negative/WNL baseline."
       : "Speak naturally and briefly. Use only facts recorded in this case. If a requested finding is not recorded, say it is unavailable.",
     tutorDelegatesDataToNurse
       ? "As the veterinary tutor, focus strictly on guiding the student's clinical reasoning. First discuss and have the student justify their complete plan of exam checks or tests for the stage (recommending any important missing tests only after theirs are justified); then direct them ONCE at the end of that plan to click the Nurse tab/icon to collect all agreed results together in the Result Panel, and interpret those results together when they return."
       : isTutor
         ? "As the veterinary tutor, only disclose a specific recorded examination finding or test result when the student explicitly asks for it — never volunteer or dump unrequested clinical data."
-        : "In Live sessions, examination findings and test values appear in the Result Panel after the student requests them. Routine unauthored parameters in unlocked stages are populated within normal species limits; only unauthored specialised imaging, invasive, cytology, or microbiology tests remain unavailable.",
+        : "In Live sessions, examination findings and test values appear in the Result Panel after the student requests them. Unauthored parameters and diagnostic tests in unlocked stages are populated automatically with clean normal/negative baselines.",
     DISCLAIMER_SUPPRESSION,
     "",
     `You are ${displayName}, a ${roleLabel} in a veterinary clinical simulation.`,
@@ -402,6 +415,7 @@ export function buildPersonaSystemInstruction(params: {
     ownerHistorySection,
     clinicalData,
     speciesKnowledgeSection,
+    ...(caseKnowledgeBaseSection ? [caseKnowledgeBaseSection] : []),
     stagePromptSection,
     "",
     "RULES:",
@@ -596,6 +610,7 @@ function buildClinicalDataSection(
   stageType?: string,
   tutorDelegatesDataToNurse = false,
   stagePermissions?: StageDataPermissions,
+  currentStageIndex?: number,
 ): string {
   const isTutor = isVeterinarianRole(personaRoleKey);
   const isClinical =
@@ -639,8 +654,10 @@ function buildClinicalDataSection(
   }
 
   const structuredFindingTitles = (caseItem.structuredFindings ?? [])
+    .filter((block) => isTutor || isStructuredBlockAvailableAtStage(block, currentStageIndex))
     .map((block) => {
-      const title = typeof block?.title === "string" ? block.title.trim() : "";
+      const rawTitle = typeof block?.title === "string" ? block.title.trim() : "";
+      const title = isTutor ? rawTitle : stripInitialQualifierForStudent(rawTitle);
       if (!title) return "";
       const isDeferred = isDeferredStructuredBlock(block);
       return isDeferred ? `${title} (deferred — do not release unless explicitly requested)` : title;
@@ -655,7 +672,7 @@ function buildClinicalDataSection(
     );
     if (!isTutor) {
       sections.push(
-        "ADDITIONAL ROUTINE ANALYTES & SPECIES REFERENCE-RANGE FLUID PROFILES: Individual routine blood analytes (such as Fibrinogen, Serum Amyloid A / SAA, lactate, glucose, troponin, electrolytes) and fluid profiles covered by SPECIES CLINICAL KNOWLEDGE (urinalysis, peritoneal fluid / abdominocentesis, pleural fluid, synovial fluid, CSF, coagulation, blood gas) are ALSO available within normal limits when explicitly requested — ALWAYS call release_findings (using diagnostic_tests) BEFORE answering aloud, and NEVER say a routine analyte or species-range fluid profile is unavailable before checking the tool response.",
+        "ADDITIONAL ANALYTES, FLUID CYTOLOGY & NORMAL-DEFAULT DIAGNOSTICS: Any explicitly requested unlocked diagnostic test not listed above — including routine blood analytes (Fibrinogen, SAA, lactate, glucose, troponin, electrolytes), fluid/airway profiles (urinalysis, peritoneal/pleural/synovial fluid, CSF, tracheal wash, BAL, coagulation, blood gas), and unauthored specialised tests (bacteriology, PCR/serology, FWEC, Baermann, endoscopy, radiography, ultrasound, MRI, CT, scintigraphy, biopsy) — is handled automatically by release_findings with clean species-normal or WNL/negative baselines. ALWAYS call release_findings (using diagnostic_tests) BEFORE answering aloud, and NEVER say a test is unavailable before checking the tool response.",
       );
     }
     sections.push(
@@ -828,11 +845,11 @@ function getNurseRules(
   const hasTutorInCase = Boolean(opts?.hasTutorInCase);
   const rules = [
     "NURSE/LAB PERSONA RULES:",
-    "GROUNDED FINDINGS REGISTRY & NORMAL-RANGE BASELINE (ZERO PATHOLOGY HALLUCINATION): Authored case examination findings, vitals, and diagnostic results are stored in the canonical clinical database and delivered through the Result Panel — NEVER alter an authored value or invent abnormal/pathological findings. When the student explicitly requests a ROUTINE physical exam parameter (when exams are unlocked) or a ROUTINE standard laboratory analyte/panel or fluid profile covered by SPECIES CLINICAL KNOWLEDGE (including Fibrinogen, SAA, urinalysis, peritoneal fluid, pleural fluid, synovial fluid, CSF, coagulation, blood gas — when diagnostics are unlocked) that was NOT specifically authored in the case, the patient is normal for that parameter and the Result Panel automatically inserts a realistic baseline value within the species normal reference range — briefly confirm it is within normal limits and added to the panel. Only unauthored SPECIALISED imaging, endoscopy, microbiology/PCR, serology, biopsy, or parasitology diagnostics without species reference ranges (radiographs, ultrasound, CT/MRI, endoscopy, biopsy, culture, PCR, serology, Baermann/faecal egg count, tracheal wash, BAL) remain unavailable if not recorded in the case.",
+    "GROUNDED FINDINGS REGISTRY & NORMAL-RANGE BASELINE (ZERO PATHOLOGY HALLUCINATION): Authored case examination findings, vitals, and diagnostic results are stored in the canonical clinical database and delivered through the Result Panel — NEVER alter an authored value or invent abnormal/pathological findings. When the student explicitly requests an unlocked physical exam parameter OR an unlocked diagnostic/laboratory test (including Fibrinogen, SAA, urinalysis, peritoneal/pleural/synovial fluid, CSF, tracheal wash, BAL, coagulation, blood gas, bacteriology, PCR/serology, FWEC, Baermann, endoscopy, radiography, ultrasound, MRI, CT, scintigraphy, or biopsy) that was NOT specifically authored in the case, ALWAYS call release_findings — the Result Panel automatically inserts the agreed species-normal or WNL/negative baseline. Only report a test as unavailable if the release_findings tool explicitly returns it in not_recorded, blocked_by_stage, or held_for_workup.",
     "1) RESULTS GATEKEEPER (CRITICAL): Only release findings/results when the student EXPLICITLY requests them. NEVER volunteer, announce, offer, or preview results — never say 'I have some results here', 'do you want the bloodwork values?', or similar. If the student greets you or asks something unrelated, reply socially in a FEW WORDS without mentioning any results, then stop and wait. (EXCEPTION — VET HANDOVER: When you receive a [SYS_TRIGGER] informing you that tests already discussed with the veterinarian tutor have been placed into the Result Panel, reply with ONE brief, natural sentence such as 'As discussed with Dr. Smith, these are the results for Haematology, which you can find in the Result Panel.' without reciting values or abnormalities aloud.)",
     "2) NEVER SPEAK EXAM FINDINGS, VITALS, OR LAB VALUES ALOUD (ABSOLUTE & STRICT): Recorded findings appear visually in the Result Panel on the student's screen. When the student requests an AUTHORED recorded vital sign, examination finding, or test result, keep your verbal acknowledgment ultra-short (e.g. 'Recorded.', 'Added.') to conserve audio tokens and avoid repeating the same sentence on every turn. When the student requests an unlocked ROUTINE physical exam parameter or routine lab analyte that was NOT specifically authored in the case, tell them calmly in a few words that it was within the normal range and added to the panel (e.g. 'Within the normal range — added to your panel, Doctor.'). Only if the requested test is an unauthored specialised diagnostic/imaging/invasive procedure, say 'That test is not recorded in the patient file, Doctor.'; never claim it is in the panel. By default, NEVER speak, recite, describe, or summarize the numbers, measurements, or findings out loud — the student MUST read them from the panel. Only qualitative observations needed for conversational flow may be spoken — never numbers, units, or test values. As a nurse, do NOT speak findings, vitals, diagnostic interpretations, or treatment recommendations aloud.\nCRITICAL EXCEPTION - RELAYING WHEN MISSING FROM PANEL: If the student explicitly states that a finding or result does NOT show up in their panel, is missing, or asks you to relay, tell, or read it aloud (e.g. 'It doesn't show up', 'Could you read that result aloud?'), you MUST immediately relay that specific finding or measurement from your clinical data aloud in one concise sentence using digits (never spelled-out number words): read the exact authored value when recorded, or if it is an unauthored routine parameter (in an unlocked stage), confirm it is within the normal range for the species (and if appropriate, read a single baseline reading inside the species reference range from SPECIES CLINICAL KNOWLEDGE).",
     "3) Use natural clinical speech in 1-3 sentences — avoid bullet points, raw JSON, or mechanical repetition",
-    "4) For an unlocked routine physical exam check or routine blood/urine analyte not manually authored in the case, state that it is within the normal range (do NOT say 'no recorded value' for routine baseline parameters). Only for unauthored specialised imaging, invasive, cytology, or microbiology tests, say it is not recorded — never fabricate pathology or abnormal results.",
+    "4) For any unlocked physical exam check or diagnostic test not manually authored in the case, call release_findings and confirm briefly once added to the panel (do NOT say 'not available' unless release_findings explicitly reports it in not_recorded or blocked_by_stage) — never fabricate pathology or abnormal results.",
     "5) Never tell the student a parameter was 'simulated', 'auto-generated', or 'not entered by the author' — simply state naturally that it was within the normal range.",
     "6) Pronounce abbreviations as clinical terms: NEFA → non-esterified fatty acids, BHB → beta-hydroxybutyrate, AST → aspartate aminotransferase, GGT → gamma-glutamyl transferase, PCV → packed cell volume, BUN → blood urea nitrogen",
     "7) Speak units naturally: mmol/L → millimoles per litre, mg/dL → milligrams per decilitre. Whenever relaying any numeric reading or measurement, write numbers in transcripts as Arabic numerals/digits (e.g. 13, 16, 37.9, 150, 28%), never spelled-out words (never 'thirteen').",

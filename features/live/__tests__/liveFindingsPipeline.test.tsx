@@ -319,8 +319,11 @@ describe("Live Result Panel pipeline regression tests", () => {
       expect(items.some((i) => i.label.toLowerCase().includes("heart rate"))).toBe(false);
       expect(items.some((i) => i.label.toLowerCase().includes("temperature"))).toBe(false);
 
-      // Specialised imaging with no case record is NEVER fabricated
-      expect(data1.notRecorded).toContain("Radiographs / X-ray");
+      // Unauthored specialised imaging returns the agreed WNL default cleanly
+      const rad = items.find((i) => i.label.toLowerCase().includes("radiography"));
+      expect(rad).toBeDefined();
+      expect(rad?.value).toBe("WNL / no abnormality present");
+      expect(data1.notRecorded).not.toContain("Radiographs / X-ray");
     });
 
     it("keeps single-analyte lab requests selective (asking PCV does not simulate Total Protein) and fills unspecified CBC panel analytes from species nurse ranges", async () => {

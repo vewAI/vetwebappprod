@@ -1,13 +1,14 @@
 import {
   isDeferredStructuredBlock,
   isGenericSingleFindingBlock,
+  isStructuredBlockAvailableAtStage,
   normalizeStructuredFindings,
   slugifyFindingId,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
 import { PHYSICAL_PARAMETER_KEYS } from "@/features/chat/services/physFinder";
 import type { StageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
-import { classifyFindingPanel } from "../utils/resultPanelGrouping";
+import { classifyFindingPanel, stripInitialQualifierForStudent } from "../utils/resultPanelGrouping";
 
 export const RELEASE_FINDINGS_TOOL_NAME = "release_findings";
 
@@ -172,16 +173,20 @@ export function buildNurseFindingsToolDeclarations(params: {
   personaRoleKey: string;
   structuredFindings?: readonly StructuredFindingBlock[];
   stagePermissions: Pick<StageDataPermissions, "allowPhysical" | "allowDiagnostics">;
+  currentStageIndex?: number;
 }): LiveToolBundle[] | undefined {
-  const { personaRoleKey, stagePermissions } = params;
+  const { personaRoleKey, stagePermissions, currentStageIndex } = params;
   if (!isClinicalStaffRole(personaRoleKey)) return undefined;
   if (!stagePermissions.allowPhysical && !stagePermissions.allowDiagnostics) return undefined;
 
-  const cleanBlocks = normalizeStructuredFindings(params.structuredFindings ?? []);
+  const allCleanBlocks = normalizeStructuredFindings(params.structuredFindings ?? []);
+  const cleanBlocks = allCleanBlocks.filter((block) =>
+    isStructuredBlockAvailableAtStage(block, currentStageIndex),
+  );
   const hasStructured =
     stagePermissions.allowDiagnostics &&
     cleanBlocks.length > 0 &&
-    !isGenericSingleFindingBlock(cleanBlocks);
+    !isGenericSingleFindingBlock(allCleanBlocks);
 
   const properties: Record<string, OpenApiSchema> = {};
   const descParts: string[] = [
@@ -195,11 +200,12 @@ export function buildNurseFindingsToolDeclarations(params: {
   if (hasStructured) {
     const blockIds = cleanBlocks.map((b) => b.id);
     const catalog = cleanBlocks
-      .map((b) =>
-        isDeferredStructuredBlock(b)
-          ? `${b.id} (${b.title} — DEFERRED; do NOT select unless student explicitly asks for ${b.title})`
-          : `${b.id} (${b.title})`,
-      )
+      .map((b) => {
+        const displayTitle = stripInitialQualifierForStudent(b.title);
+        return isDeferredStructuredBlock(b)
+          ? `${b.id} (${displayTitle} — DEFERRED; do NOT select unless student explicitly asks for ${displayTitle})`
+          : `${b.id} (${displayTitle})`;
+      })
       .join(", ");
     descParts.push(`Available structured diagnostic report_ids: ${catalog}.`);
     properties.report_ids = {
@@ -217,7 +223,7 @@ export function buildNurseFindingsToolDeclarations(params: {
     properties.diagnostic_tests = {
       type: "ARRAY",
       description:
-        "Specific diagnostic or laboratory test names requested by the student — including individual routine analytes and reference-range fluid profiles even when not listed in report_ids (e.g. 'haematology', 'biochemistry', 'fibrinogen', 'SAA', 'peritoneal fluid', 'urinalysis', 'FWEC', 'Baermann', 'tracheal wash', 'BAL', 'bacteriology', 'radiography'). Leave empty if none requested.",
+        "Specific diagnostic or laboratory test names requested by the student — including individual routine analytes, fluid/airway cytology profiles, imaging, biopsy, microbiology, PCR/serology, and parasitology even when not listed in report_ids (e.g. 'haematology', 'biochemistry', 'fibrinogen', 'SAA', 'peritoneal fluid', 'urinalysis', 'FWEC', 'Baermann', 'tracheal wash', 'BAL', 'bacteriology', 'PCR', 'radiography', 'ultrasound', 'endoscopy', 'MRI', 'CT', 'scintigraphy', 'biopsy'). Leave empty if none requested.",
       items: { type: "STRING" },
     };
   }
