@@ -1,3 +1,4 @@
+import { LYMPH_NODE_PHRASE } from "@/features/chat/services/physFinder";
 import {
   getDefaultBundledTests,
   getPanelAnalytesFromBundles,
@@ -257,7 +258,7 @@ const LABEL_PHRASE_TO_PHYS_CANON: Array<{ re: RegExp; key: string }> = [
   { re: /\bcapillary\s+refill|\bcrt\b/i, key: "capillary_refill_time" },
   { re: /\bhydration\b|\bskin\s+(?:tent|turgor)\b/i, key: "hydration" },
   { re: /\bnasal\s+(?:discharge|airflow)|nostrils?|nares\b/i, key: "nasal_discharge" },
-  { re: /\blymph\s+nodes?\b/i, key: "lymph_nodes" },
+  { re: LYMPH_NODE_PHRASE, key: "lymph_nodes" },
   { re: /\bdemeanou?r\b|\bmentation\b|\battitude\b/i, key: "demeanour" },
   { re: /\b(?:gut|abdominal|intestinal|bowel|gi|gastrointestinal|rumen)\s+(?:sounds?|motility|turnover|auscultation)\b|\b(?:borborygmi|peristalsis)\b/i, key: "gut_sounds" },
   { re: /\babdom(?:en|inal)\b/i, key: "abdomen" },

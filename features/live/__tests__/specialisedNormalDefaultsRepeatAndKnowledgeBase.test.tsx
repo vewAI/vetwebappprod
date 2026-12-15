@@ -271,6 +271,41 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
     }
   });
 
+  it("shows only the authored submandibular lymphnodes finding in the Result Panel", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { TestResultsPanel } = await import("@/features/live/components/test-results-panel");
+    const label = "Palpation of submandibular lymphnodes";
+    const value = "~1-2 inches in size";
+    const { items } = await lookup([], [], [], `- ${label}: ${value}`, ["submandibular lymph nodes"]);
+    const findings = items.map(item => ({ ...item, revealedAt: 1, stageIndex: 1 }));
+    const el = document.createElement("div");
+    el.innerHTML = renderToStaticMarkup(<TestResultsPanel findings={findings} defaultOpen />);
+    expect([...el.querySelectorAll("tbody tr")].map(row => [
+      row.querySelector("th")?.textContent, row.querySelector("td span")?.textContent,
+    ])).toEqual([[label, value]]);
+    expect(items[0].simulated).not.toBe(true);
+  });
+
+  it.each(["Lymphnodes", "Lymph node", "Lymph-node", "Submandibular nodes", "Retropharyngeal lymphnode"])(
+    "keeps the authored %s while still supplying a different missing parameter",
+    async label => {
+      const { items } = await lookup([], [], [], `- ${label}: Enlarged`, ["lymph_nodes", "gut_sounds"]);
+      expect(items.filter(i => !i.simulated).map(i => i.value)).toEqual(["Enlarged"]);
+      expect(items.filter(i => i.simulated).map(i => i.label)).toEqual(["Gut sounds"]);
+    },
+  );
+
+  it("keeps a submandibular pulse separate from the requested lymph nodes", async () => {
+    const exam = "- Submandibular pulse: Strong\n- Submandibular lymphnodes: Enlarged";
+    const { items } = await lookup([], [], [], exam, ["lymph_nodes"]);
+    expect(items.map(item => item.value)).toEqual(["Enlarged"]);
+  });
+
+  it("still supplies the normal lymph node fallback when no nodes were recorded", async () => {
+    const { items } = await lookup([], [], [], "- Heart rate: 44 bpm", ["lymph_nodes"]);
+    expect(items).toMatchObject([{ label: "Lymph nodes", simulated: true }]);
+  });
+
   it("isolates gut sounds from palpation and avoids a contradictory simulated normal", async () => {
     const exam = "- Gut sounds: Absent in all quadrants\n- Abdominal palpation: Unremarkable";
     const gut = await lookup([], [], [], exam, ["gut_sounds"]);

@@ -307,7 +307,7 @@ function isLegacyGenericLine(line: string): boolean {
 }
 
 import { NextResponse } from "next/server";
-import { parseRequestedKeys, PHYS_SYNONYMS } from "@/features/chat/services/physFinder";
+import { LYMPH_NODE_PHRASE, parseRequestedKeys, PHYS_SYNONYMS } from "@/features/chat/services/physFinder";
 import { normalizeCaseMedia, resultMediaFile, type ResultMedia } from "@/features/cases/models/caseMedia";
 import { capitalizeLabel, extractFindingsEntries, type FindingsEntry } from "@/features/cases/utils/physicalExamFindings";
 export { capitalizeLabel, extractFindingsEntries, extractLabelledPairs, splitCompoundEntries, type FindingsEntry } from "@/features/cases/utils/physicalExamFindings";
@@ -960,7 +960,7 @@ function escapeRegExp(value: string): string {
 function maskNonDiagnosticCollidingPhrases(rawText: string): string {
   return String(rawText || "")
     // Physical exam phrases that otherwise collide with diagnostic test keywords
-    .replace(/\b(?:submandibular|mandibular|prescapular|retropharyngeal|popliteal)?\s*lymph\s+nodes?\b/gi, " ")
+    .replace(/\b(?:submandibular|mandibular|prescapular|retropharyngeal|popliteal)?\s*lymph[\s-]*nodes?\b/gi, " ")
     .replace(/\bguttural\s+pouch\s+palpat\w*\b/gi, " ")
     .replace(/\burine\s+output\b/gi, " ")
     .replace(/\btrachea(?:l)?\s+(?:auscultat\w*|pinch|reflex|palpat\w*|sounds?)\b/gi, " ")
@@ -1116,6 +1116,14 @@ export function canonicalKeysForLabel(label: string): string[] {
   const normalizedLabel = normalizeForMatch(label);
   const keys: string[] = [];
   for (const [canon, aliases] of Object.entries(PHYS_SYNONYMS)) {
+    if (canon === "lymph_nodes") {
+      if (LYMPH_NODE_PHRASE.test(normalizedLabel)) {
+        keys.push(canon);
+        continue;
+      }
+      // The bare location is also an alias for nodes, but a pulse there is a separate finding.
+      if (/\bsubmandibular\s+pulses?\b/.test(normalizedLabel)) continue;
+    }
     // Match a whole alias at the start, end, or surrounded by delimiters
     if (
       aliases.some((alias) => {

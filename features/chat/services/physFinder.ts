@@ -13,6 +13,10 @@ export type PhysMatchResult = {
   lines: string[];
 };
 
+// Use the same node terminology for requests, authored labels and missing-result checks.
+export const LYMPH_NODE_PHRASE =
+  /\b(?:lymph[\s-]*|(?:mandibular|submandibular|retropharyngeal|prescapular|popliteal)[\s-]+)nodes?\b/i;
+
 const ALIAS_MAP: Record<string, string[]> = {
   heart_rate: ["hr", "heart rate", "heartbreak", "how great", "age aaron", "h r", "h.r.", "hrr", "heartrate", "cardiac rate", "heart rhythm"],
   pulse: [
@@ -518,13 +522,7 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     if (!canonical.includes("mucous_membranes")) canonical.push("mucous_membranes");
   }
 
-  if (
-    /\b(?:lymph|mandibular|submandibular|retropharyngeal|prescapular|popliteal)\s+nodes?\b/i.test(
-      normText,
-    )
-  ) {
-    if (!canonical.includes("lymph_nodes")) canonical.push("lymph_nodes");
-  }
+  if (LYMPH_NODE_PHRASE.test(normText)) pushUnique("lymph_nodes");
 
   if (
     /\b(?:gut|bowel|intestinal|gi|gastrointestinal|abdominal)\s+(?:sounds?|motility)\b|\bborborygmi\b|\b(?:listen(?:ing)?\s+to|auscultat\w*)\s+(?:the\s+|her\s+|his\s+|its\s+)?(?:gut|abdomen|belly|bowels?|flanks?)\b|\bskin\s+(?:tent|turgor)\b/i.test(
