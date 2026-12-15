@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   computeFindingStatus,
+  formatFindingRow,
   matchStructuredFindings,
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
@@ -131,18 +132,28 @@ export function StructuredFindingsEditor({
   const applyRows = (index: number, rows: StructuredFindingRow[]) => {
     const block = draftBlocks[index];
     if (!block) return;
-    if (rows.length === 0) {
-      update(index, { rows: undefined, status: undefined });
-      return;
-    }
-    const status = statusFromFindingRows(rows);
-    onChange(
-      draftBlocks.map((item, i) =>
-        i === index
-          ? { ...item, rows, status, content: structuredFindingText({ content: item.content, rows }) }
-          : item,
-      ),
-    );
+    // Imported tables can include independent prose. Replace only the old
+    // table/row text, including when the final row is removed.
+    const previous = block.rows ?? [];
+    const formatted = new Set(previous.map(formatFindingRow));
+    const labels = new Set(previous.map(row => row.label.trim().toLowerCase()));
+    const narrative = block.content.split(/\r?\n/).filter(line => {
+      const clean = line.trim().replace(/^[•·*-]\s*/, "");
+      if (formatted.has(clean)) return false;
+      if (/^[|\s:-]+$/.test(clean) && clean.includes("|")) return false;
+      const [first, second] = clean.replace(/^\|\s*/, "").split(/[:\t|]/);
+      if (second === undefined) return true;
+      const name = first.trim().toLowerCase();
+      if (labels.has(name) || labels.has(name + " min")) return false;
+      return !/^(?:parameters?|analytes?|tests?|items?|measurements?|time|duration)$/i.test(name)
+        || !/[\t|]/.test(line);
+    }).join("\n").trim();
+    const table = structuredFindingText({ content: "", rows });
+    update(index, {
+      content: [table, narrative].filter(Boolean).join("\n"),
+      rows: rows.length ? rows : undefined,
+      status: rows.length ? statusFromFindingRows(rows) : undefined,
+    });
   };
 
   const updateRow = (index: number, rowIndex: number, patch: Partial<StructuredFindingRow>) => {

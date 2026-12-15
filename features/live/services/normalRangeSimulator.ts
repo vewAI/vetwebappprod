@@ -189,7 +189,7 @@ const VITAL_CANONICAL_TO_NURSE_KEYS: Record<string, string[]> = {
   digital_pulse: ["digital pulses", "digital pulse"],
   hydration: ["hydration status", "hydration", "skin turgor"],
   gut_sounds: ["gut sounds", "borborygmi", "gi sounds", "rumen motility"],
-  abdomen: ["gut sounds", "borborygmi", "rumen motility", "abdomen"],
+  abdomen: ["abdominal palpation", "abdominal contour"],
   blood_pressure: ["mean arterial pressure", "blood pressure", "map", "systolic blood pressure"],
   body_condition: ["body condition score", "bcs", "body condition"],
   jugular_refill: ["jugular refill", "jugular fill"],
@@ -215,7 +215,7 @@ const PHYSICAL_DISPLAY_LABELS: Record<string, string> = {
   lymph_nodes: "Lymph nodes",
   demeanour: "Demeanour",
   gut_sounds: "Gut sounds",
-  abdomen: "Abdomen & GI",
+  abdomen: "Abdominal palpation",
   musculoskeletal: "Musculoskeletal / Muscle palpation",
   rectal_palpation: "Rectal examination",
   neurological: "Neurological examination",
@@ -259,7 +259,7 @@ const LABEL_PHRASE_TO_PHYS_CANON: Array<{ re: RegExp; key: string }> = [
   { re: /\bnasal\s+(?:discharge|airflow)|nostrils?|nares\b/i, key: "nasal_discharge" },
   { re: /\blymph\s+nodes?\b/i, key: "lymph_nodes" },
   { re: /\bdemeanou?r\b|\bmentation\b|\battitude\b/i, key: "demeanour" },
-  { re: /\bgut\s+sounds?\b|\bborborygmi\b|\brumen\s+motility\b/i, key: "gut_sounds" },
+  { re: /\b(?:gut|abdominal|intestinal|bowel|gi|gastrointestinal|rumen)\s+(?:sounds?|motility|turnover|auscultation)\b|\b(?:borborygmi|peristalsis)\b/i, key: "gut_sounds" },
   { re: /\babdom(?:en|inal)\b/i, key: "abdomen" },
   { re: /\bmusculoskeletal\b|\bmuscle\s+(?:palpation|tone)\b/i, key: "musculoskeletal" },
   { re: /\brectal\b/i, key: "rectal_palpation" },
@@ -315,10 +315,10 @@ function getQualitativePhysicalNormal(canonKey: string, speciesKey?: string | nu
         : "Present in all 4 quadrants (normal borborygmi every 10–20 seconds)";
     case "abdomen":
       if (isEquine) {
-        return "Normal abdominal contour, non-painful; borborygmi present in all 4 quadrants every 10–20 seconds";
+        return "Normal abdominal contour, non-painful";
       }
       if (isBovine) {
-        return "Normal rumen motility (1–2 strong contractions per minute); no pings on percussion/auscultation";
+        return "No pings on percussion/auscultation";
       }
       return "Soft, comfortable, non-painful on abdominal palpation; no palpable masses or distension";
     case "musculoskeletal":

@@ -1282,6 +1282,7 @@ export function LiveSession({
               caseId: requestCaseId,
               isToolCall: true,
               requestedReportIds: query.requestedReportIds,
+              requestedDiagnosticTests: query.requestedDiagnosticTests,
               userText: query.userText,
               latestUserText: query.latestUserText,
               stageType: resolveLiveStageType(stageSnapshot),

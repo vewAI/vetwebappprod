@@ -20,7 +20,8 @@ import {
   withStructuredFindings,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
-import { buildNurseFindingsToolDeclarations } from "@/features/live/services/liveFindingsTool";
+import { buildFindingsQueryFromToolArgs, buildNurseFindingsToolDeclarations } from "@/features/live/services/liveFindingsTool";
+import type { FindingItem } from "@/app/api/live/findings/route";
 import { buildPersonaSystemInstruction } from "@/features/live/services/systemInstructionBuilder";
 import { DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
 import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
@@ -110,6 +111,118 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  async function lookup(
+    blocks: StructuredFindingBlock[], tests: string[], reportIds: string[] = [],
+    physical = "", physicalParameters: string[] = [],
+  ): Promise<{ items: FindingItem[]; blockedByStage: string[] }> {
+    const db = makeMockDb({
+      id: "case-kb-1", species: "equine", difficulty: "Hard",
+      physical_exam_findings: physical, settings: withStructuredFindings({}, blocks),
+    });
+    mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
+    const { POST } = await import("@/app/api/live/findings/route");
+    const query = buildFindingsQueryFromToolArgs({ reportIds, diagnosticTests: tests, physicalParameters }, blocks);
+    const res = await POST(new Request("http://localhost/api/live/findings", {
+      method: "POST",
+      body: JSON.stringify({
+        caseId: "case-kb-1", stageId: "s", stageIndex: 1, isToolCall: true,
+        stageType: physical ? "physical" : "laboratory", personaRoleKey: "veterinary-nurse", ...query,
+      }),
+    }));
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+
+  const faecal = [
+    { id: "fwec", title: "FWEC", content: "FWEC: 150 strongyle epg" },
+    { id: "baermann", title: "Baermann", content: "Lab report: larvae detected" },
+  ];
+
+  it.each([["fwec", "Baermann"], ["baermann", "FWEC"]])("keeps authored results for mixed %s and %s", async (id, name) => {
+    const { items } = await lookup(faecal, [name], [id]);
+    expect(items.map(i => i.value).sort()).toEqual(["150 strongyle epg", "larvae detected"]);
+    expect(items.some(i => i.simulated)).toBe(false);
+  });
+
+  it("does not simulate a locked named test alongside an unlocked ID", async () => {
+    const result = await lookup([faecal[0], { ...faecal[1], availableFromStage: 3 }], ["Baermann"], ["fwec"]);
+    expect(result.blockedByStage).toContain("Baermann");
+    expect(result.items.map(i => i.value)).toEqual(["150 strongyle epg"]);
+  });
+
+  const cbc = { id: "cbc", title: "Haematology", content: "", rows: [
+    { label: "WBC", value: "10.8 × 10⁹/L", referenceRange: "5.0–10.0 × 10⁹/L" },
+  ] };
+
+  it("honours a panel lock even for general bloodwork", async () => {
+    const result = await lookup([{ ...cbc, availableFromStage: 3 }], ["Bloodwork"]);
+    expect(result.blockedByStage).toContain("Haematology");
+    expect(result.items.some(i => i.panelId === "haematology")).toBe(false);
+    expect(result.items.some(i => i.panelId === "biochemistry")).toBe(true);
+  });
+
+  it("keeps the actual structured range and abnormal flag", async () => {
+    const { items } = await lookup([cbc], [], ["cbc"]);
+    expect(items.find(i => i.label === "WBC")).toMatchObject({ ...cbc.rows[0], abnormalFlag: "high" });
+  });
+
+  it("keeps PCR reports distinct with stable identities across requests", async () => {
+    const cards = [
+      { id: "strangles_pcr", title: "Strangles PCR", content: "Result: Positive" },
+      { id: "ehv_pcr", title: "EHV-1/4 PCR", content: "Result: Negative" },
+    ];
+    const { items } = await lookup(cards, [], cards.map(c => c.id));
+    expect(items.map(i => [i.label, i.value])).toEqual([["Strangles PCR", "Positive"], ["EHV-1/4 PCR", "Negative"]]);
+    for (const [index, card] of cards.entries()) {
+      const single = await lookup(cards, [], [card.id]);
+      expect(single.items.map(i => i.key)).toEqual([items[index].key]);
+    }
+  });
+
+  it("isolates gut sounds from palpation and avoids a contradictory simulated normal", async () => {
+    const exam = "- Gut sounds: Absent in all quadrants\n- Abdominal palpation: Unremarkable";
+    const gut = await lookup([], [], [], exam, ["gut_sounds"]);
+    expect(gut.items.map(i => i.value)).toEqual(["Absent in all quadrants"]);
+    const palpation = await lookup([], [], [], exam, ["abdomen"]);
+    expect(palpation.items.map(i => i.value)).toEqual(["Unremarkable"]);
+    const missing = await lookup([], [], [], "Heart rate: 44 bpm", ["gut_sounds"]);
+    expect(missing.items).toMatchObject([{ label: "Gut sounds", simulated: true }]);
+  });
+
+  it("preserves punctuation in strict lines and splits legacy values once", async () => {
+    const value = "Pink - slightly tacky; timing: 12:30, pulse: unchanged";
+    const exam = "- Mucous membranes: " + value + "\nHeart rate 48 bpm";
+    const { items } = await lookup([], [], [], exam, ["mucous_membranes", "heart_rate"]);
+    expect(items.map(i => [i.label, i.value])).toEqual([["Mucous membranes", value], ["Heart rate", "48 bpm"]]);
+  });
+
+  it("renders separate parameter and result cells with no unrequested rows", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { TestResultsPanel } = await import("@/features/live/components/test-results-panel");
+    const exam = "Heart rate 48 bpm\nMucous membranes pink and moist\n- Temperature: 38.4 °C";
+    const { items } = await lookup([], [], [], exam, ["heart_rate", "mucous_membranes"]);
+    const findings = items.map(item => ({ ...item, revealedAt: 1, stageIndex: 1 }));
+    const el = document.createElement("div");
+    el.innerHTML = renderToStaticMarkup(<TestResultsPanel findings={findings} defaultOpen />);
+    const rows = [...el.querySelectorAll("tbody tr")];
+    expect(rows.map(row => row.querySelector("th")?.textContent)).toEqual(["Heart rate", "Mucous membranes"]);
+    expect(rows[0].querySelector("td span")?.textContent).toBe("48 bpm");
+    expect(rows[1].querySelector("td span")?.textContent).toBe("pink and moist");
+  });
+
+  it("does not introduce a normal gut finding from the old abdomen tool argument", async () => {
+    const exam = JSON.stringify({ "Gut sounds": "Absent in all quadrants" });
+    const gut = await lookup([], [], [], exam, ["gut_sounds"]);
+    expect(gut.items.map(i => i.value)).toEqual(["Absent in all quadrants"]);
+    const palpation = await lookup([], [], [], exam, ["abdomen"]);
+    expect(palpation.items.some(i => /borborygmi|present in all/i.test(i.value))).toBe(false);
+  });
+
+  it("removes a repeated FWEC prefix in the value only", async () => {
+    const { items } = await lookup([{ ...faecal[0], rows: [{ label: "FWEC", value: "FWEC: 150 strongyle epg" }] }], [], ["fwec"]);
+    expect(items.map(i => i.value)).toEqual(["150 strongyle epg"]);
   });
 
   it("1. Generates educator-agreed normal defaults for unauthored specialised tests and 100%-summed TW/BAL/Peritoneal cytology differentials", async () => {
@@ -400,7 +513,7 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
       blockedByStage: string[];
     };
     expect(dataLocked.blockedByStage).toContain("Nasopharyngeal swab #2");
-    expect(dataLocked.items.some((i) => /negative/i.test(i.value))).toBe(false);
+    expect(dataLocked.items).toHaveLength(0);
 
     // Stage 4 (stageIndex 3) with first swab already revealed: asking for nasopharyngeal swab advances cleanly to #2!
     const resStage4 = await POST(

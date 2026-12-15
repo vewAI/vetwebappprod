@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
 import { Badge } from "@/components/ui/badge";
 import { CaseHeroImage, uploadCaseHeroImageFile } from "@/features/cases/components/CaseHeroImage";
 import axios from "axios";
@@ -1734,6 +1735,7 @@ export default function CaseViewerClient() {
                       ) : null}
                     </div>
                   </div>
+                  {key === "physical_exam_findings" && <PhysicalExamPreview text={formatValue(rawValue, true)} />}
                   {meta.help && (
                     <p id={helpId} className="mt-1 text-sm text-muted-foreground">
                       {meta.help}
@@ -1858,7 +1860,7 @@ export default function CaseViewerClient() {
           const expandedMeta = getCaseFieldDisplayMeta(expandedField, selectedPersonaRoles);
           return (
             <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-              <div className="bg-background text-foreground rounded-lg shadow-lg max-w-2xl w-full p-6">
+              <div className="bg-background text-foreground rounded-lg shadow-lg max-h-[90vh] overflow-y-auto max-w-2xl w-full p-6">
                 <h2 className="text-lg font-bold mb-2">{expandedMeta?.label ?? expandedField}</h2>
                 <textarea
                   value={formatValue(formState?.[expandedField], true)}
@@ -1870,6 +1872,7 @@ export default function CaseViewerClient() {
                   className={`${textareaFieldClass} h-64`}
                   rows={expandedMeta?.rows ?? 12}
                 />
+                {expandedField === "physical_exam_findings" && <PhysicalExamPreview text={formatValue(formState?.[expandedField], true)} />}
                 {expandedMeta?.help && <p className="mt-2 text-sm text-muted-foreground">{expandedMeta.help}</p>}
                 <div className="flex justify-end mt-4">
                   <Button type="button" onClick={() => setExpandedField(null)}>

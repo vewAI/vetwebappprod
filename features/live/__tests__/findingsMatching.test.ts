@@ -35,9 +35,9 @@ describe("live findings matching & stage gating", () => {
       expect(physicalEntryMatchesUserText("Respiratory auscultation", request)).toBe(false);
       expect(physicalEntryMatchesUserText("Respiratory rate", request)).toBe(true);
       expect(parseRequestedKeys("Please check CRT").canonical).toContain("capillary_refill_time");
-      expect(canonicalKeysForLabel("Gut sounds (gastrointestinal borborygmi)")).toContain("abdomen");
-      expect(parseRequestedKeys("Please check gut sounds").canonical).toContain("abdomen");
-      expect(canonicalKeysForLabel("Gastrointestinal borborygmi")).toContain("abdomen");
+      expect(canonicalKeysForLabel("Gut sounds (gastrointestinal borborygmi)")).toContain("gut_sounds");
+      expect(parseRequestedKeys("Please check gut sounds").canonical).toContain("gut_sounds");
+      expect(canonicalKeysForLabel("Gastrointestinal borborygmi")).toContain("gut_sounds");
     });
 
     it("does not match temperature, coronary band, or hoof testers when asking about respiratory and heart rate", () => {
@@ -80,7 +80,7 @@ describe("live findings matching & stage gating", () => {
 
       expect(requested.canonical).toContain("heart_rate");
       expect(requested.canonical).toContain("respiratory_rate");
-      expect(requested.canonical).toContain("abdomen");
+      expect(requested.canonical).toContain("gut_sounds");
       expect(requested.canonical).toContain("temperature");
       expect(requested.canonical).toContain("musculoskeletal");
 
@@ -622,8 +622,8 @@ Final diagnosis: Larval cyathostominosis
 
       const entries = extractFindingsEntries(tableText);
       expect(entries).toEqual([
-        { label: "Respiratory rate", value: "16 breaths/min" },
-        { label: "Heart rate", value: "36 bpm" },
+        { label: "Respiratory rate", value: "16 breaths/min", referenceRange: "8-16 breaths/min" },
+        { label: "Heart rate", value: "36 bpm", referenceRange: "28-44 bpm" },
       ]);
     });
 

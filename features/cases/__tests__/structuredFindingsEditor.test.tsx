@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
+import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
 import {
   matchStructuredFindings,
   parseDiagnosticFindingsText,
@@ -58,7 +59,36 @@ afterEach(() => {
   container.remove();
 });
 
+it("previews a bulk physical exam, warns by line and updates without submitting", () => {
+  const text = "- Heart rate: 48 bpm\n- Rectal: 38.4 °C\n- Mucous membranes pink\n- Unlisted parameter: Sample";
+  act(() => root.render(<PhysicalExamPreview text={text} />));
+  expect(container.querySelector("table")).toBeNull();
+  expect(container.querySelector("button")?.type).toBe("button");
+  clickByText("Preview Results");
+  expect(container.querySelector("tbody th")?.textContent).toBe("Heart rate");
+  expect(container.querySelector("tbody td")?.textContent).toBe("48 bpm");
+  expect(container.textContent).toContain("Line 2");
+  expect(container.textContent).toContain("Line 3");
+  expect(container.textContent).toContain("Line 4");
+  act(() => root.render(<PhysicalExamPreview text="- Heart rate: 42 bpm" />));
+  expect(container.querySelector("tbody td")?.textContent).toBe("42 bpm");
+  expect(container.querySelector("li")).toBeNull();
+  clickByText("Hide Preview");
+  expect(container.querySelector("table")).toBeNull();
+});
+
 describe("StructuredFindingsEditor rows", () => {
+  it("removes the last measurement from the saved content and preserves narrative", () => {
+    for (const note of ["", "Independent narrative"]) {
+      const block = { ...BLOCKS[0], content: [BLOCKS[0].content, note].filter(Boolean).join("\n") };
+      let next = [block];
+      renderEditor((blocks) => { next = blocks; }, [block]);
+      clickRemoveRow(1);
+      expect(next[0].content).toBe(note);
+      expect(JSON.stringify(withStructuredFindings({}, next))).not.toContain("8.3");
+    }
+  });
+
   it("shows the imported table as editable rows", () => {
     renderEditor(() => {});
 

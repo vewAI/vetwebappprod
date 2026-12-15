@@ -177,7 +177,7 @@ describe("TPR & exam shorthand parsing, inputTranscription merging, and multi-it
         "capillary_refill_time",
         "thoracic_auscultation",
         "oral",
-        "abdomen",
+        "gut_sounds",
         "digital_pulse",
       ]),
     );

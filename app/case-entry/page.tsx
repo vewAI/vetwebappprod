@@ -3,6 +3,7 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -1413,6 +1414,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
                     Expand
                   </Button>
                 </div>
+                {key === "physical_exam_findings" && <PhysicalExamPreview text={form[key] ?? ""} />}
                 {meta.help && (
                   <p id={helpId} className="mt-1 text-sm text-muted-foreground">
                     {meta.help}
@@ -1559,7 +1561,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
         const expandedMeta = getCaseFieldDisplayMeta(expandedField, selectedPersonaRoles);
         return (
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg max-w-2xl w-full p-6">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg max-h-[90vh] overflow-y-auto max-w-2xl w-full p-6">
               <h2 className="text-lg font-bold mb-2">{expandedMeta?.label ?? expandedField}</h2>
               <Textarea
                 value={form[expandedField] ?? ""}
@@ -1571,6 +1573,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
                 aria-describedby={expandedMeta?.help ? `${expandedField}-help` : undefined}
                 rows={expandedMeta?.rows ?? 12}
               />
+              {expandedField === "physical_exam_findings" && <PhysicalExamPreview text={form[expandedField] ?? ""} />}
               {expandedMeta?.help && (
                 <p id={`${expandedField}-help`} className="mt-2 text-sm text-muted-foreground">
                   {expandedMeta.help}

@@ -1391,7 +1391,7 @@ export function structuredFindingTitles(blocks: readonly StructuredFindingBlock[
   return normalizeStructuredFindings(blocks).map((block) => block.title.trim()).filter(Boolean);
 }
 
-function normalizedRepeatSeriesBaseKey(title: string): string {
+export function normalizedRepeatSeriesBaseKey(title: string): string {
   const withoutInitial = stripInitialQualifierForStudent(title);
   const stripped = withoutInitial
     .replace(

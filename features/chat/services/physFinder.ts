@@ -53,25 +53,12 @@ const ALIAS_MAP: Record<string, string[]> = {
     "gum colour",
   ],
   capillary_refill_time: ["crt", "c r t", "capillary refill", "capillary refill time", "capillary refuel", "capillary refuel time", "cap refill", "refill time"],
-  abdomen: [
-    "abdomen",
-    "abdominal",
-    "abdominal sounds",
-    "gastrointestinal borborygmi",
-    "rumen",
-    "rumen fill",
-    "rumen motility",
-    "rumen turnover",
-    "percussion",
-    "ping",
-    "ballottement",
-    "borborygmi",
-    "gut sounds",
-    "gut motility",
-    "bowel sounds",
-    "intestinal sounds",
-    "gi sounds",
-    "peristalsis",
+  abdomen: ["abdomen", "abdominal", "rumen", "rumen fill", "percussion", "ping", "ballottement"],
+  gut_sounds: [
+    "abdominal sounds", "abdominal auscultation", "gastrointestinal borborygmi",
+    "rumen motility", "rumen turnover", "borborygmi", "gut sounds", "gut motility",
+    "bowel sounds", "intestinal sounds", "intestinal motility", "bowel motility",
+    "gi sounds", "gastrointestinal sounds", "peristalsis",
   ],
   lymph_nodes: ["lymph nodes", "lymph node", "submandibular", "prescapular", "retropharyngeal", "popliteal"],
   demeanour: ["demeanour", "demeanor", "mentation", "attitude", "mental status", "posture"],
@@ -320,6 +307,7 @@ const GROUP_MAP: Record<string, string[]> = {
     "capillary_refill_time",
     "hydration",
     "abdomen",
+    "gut_sounds",
     "musculoskeletal",
     "digital_pulse",
   ],
@@ -547,9 +535,9 @@ export function parseRequestedKeys(text: string): RequestedKeys {
       /\b(?:gut|bowel|intestinal|gi|gastrointestinal|abdominal)\s+(?:sounds?|motility)\b|\bborborygmi\b|\b(?:listen(?:ing)?\s+to|auscultat\w*)\s+(?:the\s+|her\s+|his\s+|its\s+)?(?:gut|abdomen|belly|bowels?|flanks?)\b/i.test(
         normText,
       ) &&
-      !canonical.includes("abdomen")
+      !canonical.includes("gut_sounds")
     ) {
-      canonical.push("abdomen");
+      canonical.push("gut_sounds");
     }
     if (/\bskin\s+(?:tent|turgor)\b/i.test(normText) && !canonical.includes("hydration")) canonical.push("hydration");
   }
@@ -726,6 +714,14 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     }
   }
 
+  if (/\b(?:abdominal auscultation|rumen (?:motility|turnover)|peristalsis)\b/.test(normText) &&
+      !canonical.includes("gut_sounds")) canonical.push("gut_sounds");
+  if (canonical.includes("gut_sounds") && !/\b(?:palpat\w*|contour|distension|ballottement|ping|percussion|rumen fill)\b/.test(normText)
+      && !/\b(?:full|complete|entire|whole|all)\s+(?:physical\s+)?exam\b/.test(normText)) {
+    const idx = canonical.indexOf("abdomen");
+    if (idx !== -1) canonical.splice(idx, 1);
+  }
+
   // Disambiguate digital_pulse vs heart_rate: if digital pulses was asked, don't leak heart rate unless asked
   if (
     canonical.includes("digital_pulse") &&
@@ -741,7 +737,8 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     (canonical.includes("thoracic_auscultation") ||
       canonical.includes("cardiac_auscultation") ||
       canonical.includes("tracheal_auscultation") ||
-      canonical.includes("rebreathing"))
+      canonical.includes("rebreathing") ||
+      /\babdominal auscultation\b/.test(normText))
   ) {
     const idx = canonical.indexOf("auscultation");
     if (idx !== -1) canonical.splice(idx, 1);
@@ -870,26 +867,8 @@ export const PHYS_SYNONYMS: Record<string, string[]> = {
   ],
   capillary_refill_time: ["crt", "c r t", "capillary refill", "capillary refill time", "capillary refuel", "cap refill", "refill time"],
   hydration: ["hydration", "hydration status", "dehydration", "dehydrated", "hydrated", "skin tent", "skin turgor", "turgor"],
-  abdomen: [
-    "abdomen",
-    "abdominal",
-    "abdominal sounds",
-    "gastrointestinal borborygmi",
-    "rumen",
-    "rumen fill",
-    "rumen motility",
-    "rumen turnover",
-    "percussion",
-    "ping",
-    "ballottement",
-    "borborygmi",
-    "gut sounds",
-    "gut motility",
-    "bowel sounds",
-    "intestinal sounds",
-    "gi sounds",
-    "peristalsis",
-  ],
+  abdomen: ALIAS_MAP.abdomen,
+  gut_sounds: ALIAS_MAP.gut_sounds,
   lymph_nodes: ["lymph nodes", "lymph node", "submandibular", "prescapular", "retropharyngeal"],
   demeanour: ["demeanour", "demeanor", "mentation", "attitude", "mental status"],
   thoracic_auscultation: [

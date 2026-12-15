@@ -24,6 +24,7 @@ export const PHYSICAL_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   mucous_membranes: "mucous membranes",
   capillary_refill_time: "capillary refill time",
   abdomen: "abdominal palpation",
+  gut_sounds: "gut sounds",
   lymph_nodes: "lymph nodes",
   demeanour: "demeanour",
   thoracic_auscultation: "respiratory auscultation",
@@ -320,6 +321,7 @@ export function buildFindingsQueryFromToolArgs(
   structuredFindings?: readonly StructuredFindingBlock[],
 ): {
   requestedReportIds: string[];
+  requestedDiagnosticTests: string[];
   userText: string;
   latestUserText: string;
   hasAnyRequest: boolean;
@@ -349,6 +351,7 @@ export function buildFindingsQueryFromToolArgs(
 
   return {
     requestedReportIds: parsed.reportIds,
+    requestedDiagnosticTests: parsed.diagnosticTests,
     userText: combined,
     latestUserText: combined,
     hasAnyRequest,

@@ -308,6 +308,8 @@ function isLegacyGenericLine(line: string): boolean {
 
 import { NextResponse } from "next/server";
 import { parseRequestedKeys, PHYS_SYNONYMS } from "@/features/chat/services/physFinder";
+import { capitalizeLabel, extractFindingsEntries, type FindingsEntry } from "@/features/cases/utils/physicalExamFindings";
+export { capitalizeLabel, extractFindingsEntries, extractLabelledPairs, splitCompoundEntries, type FindingsEntry } from "@/features/cases/utils/physicalExamFindings";
 import { normalizeStageType } from "@/features/live/utils/normalizeStageType";
 import { requireUser } from "@/app/api/_lib/auth";
 import { consumeRateLimit } from "@/app/api/_lib/rateLimit";
@@ -326,6 +328,7 @@ import {
   isStructuredBlockAvailableAtStage,
   matchStructuredFindings,
   matchStructuredFindingsByIds,
+  normalizedRepeatSeriesBaseKey,
   parseMarkdownPipeTableLines,
   readStructuredFindings,
   selectRepeatStructuredBlocks,
@@ -936,12 +939,6 @@ export type FindingItem = {
   simulated?: boolean;
 };
 
-export type FindingsEntry = {
-  label: string;
-  value: string;
-  category?: string;
-  referenceRange?: string;
-};
 
 export function normalizeForMatch(s: string): string {
   return String(s || "")
@@ -1148,6 +1145,9 @@ export function canonicalKeysForLabel(label: string): string[] {
   // Never let generic "auscultation" cross-match specific organ auscultation labels
   // (e.g. "Respiratory auscultation" vs "Cardiac auscultation" vs "Tracheal auscultation").
   let filtered = keys;
+  if (keys.includes("gut_sounds")) {
+    filtered = filtered.filter(k => k !== "abdomen" && k !== "auscultation");
+  }
   if (
     filtered.includes("auscultation") &&
     (filtered.includes("thoracic_auscultation") ||
@@ -1423,192 +1423,6 @@ export function physicalEntryMatchesUserText(
   return false;
 }
 
-// Extract labelled pairs from JSON-as-text records ("glucose": "3.8 ...").
-export function extractLabelledPairs(text: string): FindingsEntry[] {
-  const pairs: FindingsEntry[] = [];
-  const jsonRe = /["']([a-z0-9_\- ]{2,48})["']\s*:\s*["']([^"']*)["']/gi;
-  let m: RegExpExecArray | null;
-  while ((m = jsonRe.exec(text))) {
-    const label = m[1].replace(/_/g, " ").trim();
-    const value = m[2].trim();
-    if (label) pairs.push({ label, value });
-  }
-  return pairs;
-}
-
-export function splitCompoundEntries(entries: FindingsEntry[]): FindingsEntry[] {
-  const result: FindingsEntry[] = [];
-
-  for (const entry of entries) {
-    let val = entry.value;
-
-    // 1. Check if an entry embeds digital pulse
-    const digitalPulseMatch = val.match(/,\s*(?:(palmar|plantar)\s+)?digital\s+pulses?[:\s]+([^,;]+)/i);
-    let digitalPulseEntry: FindingsEntry | null = null;
-    if (digitalPulseMatch) {
-      digitalPulseEntry = {
-        label: "Digital pulse",
-        value: digitalPulseMatch[2].trim(),
-      };
-      val = val.replace(digitalPulseMatch[0], "").trim();
-    }
-
-    // 2. Check if an entry (e.g. Heart rate) embeds peripheral pulse
-    // Patterns:
-    // ", pulses strong and synchronous"
-    // ", peripheral pulse: strong"
-    // ", pulses: strong, regular"
-    // ", pulse strong and regular"
-    const pulseMatch = val.match(/,\s*(?:(peripheral|arterial|facial)\s+)?pulses?[:\s]+([^,;]+(?:,\s*(?:regular|synchronous|equal|strong|weak|bounding))?)/i);
-    let pulseEntry: FindingsEntry | null = null;
-    if (pulseMatch) {
-      pulseEntry = {
-        label: pulseMatch[1] ? `${capitalizeLabel(pulseMatch[1])} pulse` : "Pulse",
-        value: pulseMatch[2].trim(),
-      };
-      val = val.replace(pulseMatch[0], "").trim();
-    }
-
-    // 3. Check if an entry embeds respiratory rate
-    const rrMatch = val.match(/,\s*(?:respiratory\s+rate|respiration|rr)[:\s]+([^,;]+)/i);
-    let rrEntry: FindingsEntry | null = null;
-    if (rrMatch) {
-      rrEntry = {
-        label: "Respiratory rate",
-        value: rrMatch[1].trim(),
-      };
-      val = val.replace(rrMatch[0], "").trim();
-    }
-
-    // 4. Check if an entry embeds temperature
-    const tempMatch = val.match(/,\s*(?:rectal\s+)?temp(?:erature)?[:\s]+([^,;]+)/i);
-    let tempEntry: FindingsEntry | null = null;
-    if (tempMatch) {
-      tempEntry = {
-        label: "Temperature",
-        value: tempMatch[1].trim(),
-      };
-      val = val.replace(tempMatch[0], "").trim();
-    }
-
-    // Push the cleaned original entry
-    result.push({
-      label: entry.label,
-      value: val.replace(/^[,\s;]+|[,\s;]+$/g, "").trim(),
-    });
-
-    if (pulseEntry) result.push(pulseEntry);
-    if (digitalPulseEntry) result.push(digitalPulseEntry);
-    if (rrEntry) result.push(rrEntry);
-    if (tempEntry) result.push(tempEntry);
-  }
-
-  return result;
-}
-
-// Findings are stored as "Label: value" entries separated by newlines and/or
-// " - " bullets — often ALL inside a single line, or as JSON-as-text. Split
-// into granular entries so revealing one match never exposes the whole dataset.
-export function extractFindingsEntries(findingsText: string): FindingsEntry[] {
-  const text = String(findingsText || "").trim();
-  if (!text) return [];
-  // JSON-shaped records first (quoted keys are the giveaway).
-  if (text.startsWith("{") || /["'][a-z0-9_\- ]{2,48}["']\s*:/.test(text)) {
-    const jsonPairs = extractLabelledPairs(text);
-    if (jsonPairs.length > 0) return splitCompoundEntries(jsonPairs);
-  }
-  const entries: FindingsEntry[] = [];
-  const rawLines = text.split(/\r?\n/);
-  const nonTableLines: string[] = [];
-
-  // Extract markdown pipe-table rows first (taking measured patient value col, never reference range col)
-  for (const line of rawLines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (trimmed.includes("|")) {
-      const cols = trimmed.split("|").map((c) => c.trim()).filter(Boolean);
-      if (cols.length >= 2) {
-        if (/^[-:\s|]+$/.test(trimmed)) continue;
-        if (/^(?:parameter|finding|system|test|vital|exam(?:ination)?)\b/i.test(cols[0]) && /\b(?:value|result|finding|measured|patient)\b/i.test(cols[1])) {
-          continue;
-        }
-        entries.push({
-          label: cols[0],
-          value: cols[1],
-          ...(cols.length >= 3 && cols[2] ? { referenceRange: cols[2] } : {}),
-        });
-        continue;
-      }
-    }
-    nonTableLines.push(trimmed);
-  }
-
-  const remainingText = nonTableLines.join("\n").trim();
-  if (!remainingText) {
-    return splitCompoundEntries(entries);
-  }
-
-  // Split on semicolons ONLY when followed by a new "Label:" pair — never split
-  // prose clauses inside a single finding value (e.g. "Resting lungs normal; rebreathing induces cough").
-  const preprocessed = remainingText
-    .replace(/;\s*(?=[A-Za-z][^;:\n]{1,60}:)/g, "\n")
-    .replace(/,\s*(?=(?:HR|Heart rate|RR|Resp(?:iratory)? rate|Temp(?:erature)?|Pulses?|Peripheral pulses?|Digital pulses?|Mucous membranes?|CRT|MM|Gut sounds?|Borborygmi|Muscles?|Musculoskeletal|Tracheal auscultation|Rebreathing(?: bag| exam(?:ination)?)?)\s*:)/gi, "\n");
-  // Split on newlines and bullet separators (" - "), but NEVER split numeric ranges like "8 - 16 breaths/min".
-  const parts = preprocessed
-    .split(/\r?\n/)
-    .flatMap((line) => line.split(/(?<!\d)\s+-\s+(?!\d)/));
-
-  let pendingHeading: string | null = null;
-  for (const partRaw of parts) {
-    const part = partRaw.trim().replace(/^[-*•]\s*/, "");
-    if (!part) continue;
-    const colonIdx = part.indexOf(":");
-    if (colonIdx > 0 && colonIdx <= 100) {
-      const label = part.slice(0, colonIdx).trim();
-      const value = part.slice(colonIdx + 1).trim();
-      if (!value && isBareClinicalHeading(label)) {
-        pendingHeading = label;
-        continue;
-      }
-      pendingHeading = null;
-      entries.push({ label, value });
-    } else {
-      const pulseHead = part.match(/^(?:(peripheral|arterial|facial)\s+)?pulses?\s+(.+)$/i);
-      const digHead = part.match(/^(?:(palmar|plantar)\s+)?digital\s+pulses?\s+(.+)$/i);
-      if (digHead) {
-        pendingHeading = null;
-        entries.push({ label: "Digital pulse", value: digHead[2].trim() });
-      } else if (pulseHead) {
-        pendingHeading = null;
-        entries.push({ label: pulseHead[1] ? `${capitalizeLabel(pulseHead[1])} pulse` : "Pulse", value: pulseHead[2].trim() });
-      } else if (isBareClinicalHeading(part)) {
-        // Hold bare heading (e.g. "Rebreathing examination", "Auscultation at rest") to pair
-        // with the next line's finding value — never emit a duplicate `label === label` row.
-        pendingHeading = part;
-      } else if (pendingHeading) {
-        entries.push({ label: pendingHeading, value: part });
-        pendingHeading = null;
-      } else if (/\brebreath/i.test(part)) {
-        entries.push({ label: CANONICAL_AUSCULTATION_REBREATHING, value: part });
-      } else if (
-        /\b(?:bronchovesicular|vesicular|lung\s+sounds?|breath\s+sounds?|audible\s+at\s+rest|crackles?|wheezes?|pleural\s+friction)\b/i.test(
-          part,
-        ) &&
-        !/\b(?:trachea|cardiac|heart|murmur|s1|s2)\b/i.test(part)
-      ) {
-        entries.push({ label: CANONICAL_AUSCULTATION_AT_REST, value: part });
-      } else {
-        entries.push({ label: part, value: "" });
-      }
-    }
-  }
-  return splitCompoundEntries(entries);
-}
-
-export function capitalizeLabel(label: string): string {
-  const clean = label.trim();
-  return clean.charAt(0).toUpperCase() + clean.slice(1);
-}
 
 export function extractDiagPairs(diagText: string): FindingsEntry[] {
   const sanitized = sanitizeDiagnosticText(diagText);
@@ -2072,7 +1886,8 @@ const CANONICAL_DISPLAY_LABELS: Record<string, string> = {
   nasal_discharge: "Nasal discharge",
   lymph_nodes: "Lymph nodes",
   demeanour: "Demeanour",
-  abdomen: "Abdomen & GI",
+  abdomen: "Abdominal palpation",
+  gut_sounds: "Gut sounds",
   musculoskeletal: "Musculoskeletal / muscle palpation",
   rectal_palpation: "Rectal examination",
   nasogastric_intubation: "Nasogastric intubation",
@@ -2244,14 +2059,10 @@ function diagEntryIdentityKey(label: string, category?: string): string {
   const repeatQ = extractRepeatQualifier(category ?? "") ?? extractRepeatQualifier(label);
   const repeatSuffix = repeatQ ? `@${repeatQ.slug}` : "";
   const comp = detectLabCompartment(label, category);
-  if (comp !== "blood") {
-    return `${comp}:${labelNorm}${repeatSuffix}`;
-  }
-  const catNorm = normalizeForMatch(category ?? "");
-  if (catNorm && GENERIC_RESULT_SUBLABEL_RE.test(labelNorm)) {
-    return `${catNorm}:${labelNorm}${repeatSuffix}`;
-  }
-  return `${labelNorm}${repeatSuffix}`;
+  const compartment = comp === "blood" ? "" : comp + ":";
+  const categoryKey = category && GENERIC_RESULT_SUBLABEL_RE.test(labelNorm)
+    ? normalizeForMatch(category) + ":" : "";
+  return `${compartment}${categoryKey}${labelNorm}${repeatSuffix}`;
 }
 
 const PROSE_FALLBACK_DIAG_PATTERNS: Record<string, RegExp> = {
@@ -2506,6 +2317,11 @@ export async function POST(request: Request) {
           .slice(0, 20)
           .map((s: string) => s.trim().slice(0, 80))
       : [];
+    const requestedDiagnosticTests: string[] = isToolCall && Array.isArray(body?.requestedDiagnosticTests)
+      ? body.requestedDiagnosticTests.slice(0, 20)
+          .filter((s: unknown): s is string => typeof s === "string" && Boolean(s.trim()))
+          .map((s: string) => s.trim().slice(0, 200))
+      : [];
     const stageIndex =
       typeof body?.stageIndex === "number" && Number.isFinite(body.stageIndex)
         ? Math.max(0, Math.floor(body.stageIndex))
@@ -2715,11 +2531,36 @@ export async function POST(request: Request) {
       semanticDiagKeys.size === 0 &&
       !isLatestTurnBloodwork;
     if (hasStructuredFindings) {
+      // A request for a locked repeat must not return an earlier specimen.
+      const applyStageLocks = (query: string, matches: StructuredFindingBlock[]) => {
+        if (!query || !stageLockedStructuredFindings.length) return matches;
+        const qualifier = extractRepeatQualifier(query);
+        const series = (b: StructuredFindingBlock) => normalizedRepeatSeriesBaseKey(b.title);
+        const excluded = new Set<string>();
+        for (const locked of matchStructuredFindings(stageLockedStructuredFindings, query)) {
+          const targeted = qualifier && extractRepeatQualifier(locked.title)?.slug === qualifier.slug;
+          if (targeted) excluded.add(series(locked));
+          if (targeted || !matches.some(b => series(b) === series(locked))) {
+            if (!stageLockedMatchedBlocks.some(b => b.id === locked.id)) stageLockedMatchedBlocks.push(locked);
+          }
+        }
+        return matches.filter(b => !excluded.has(series(b)));
+      };
+
       if (requestedReportIds.length > 0) {
         structuredMatchedBlocks = matchStructuredFindingsByIds(availableStructuredFindings, requestedReportIds);
         if (stageLockedStructuredFindings.length > 0) {
           const lockedHits = matchStructuredFindingsByIds(stageLockedStructuredFindings, requestedReportIds);
           stageLockedMatchedBlocks.push(...lockedHits);
+        }
+        // Match additional names individually. Never broaden a precise ID by
+        // re-matching the combined query, which also contains the ID titles.
+        for (const name of requestedDiagnosticTests) {
+          const matches = applyStageLocks(name, matchStructuredFindings(availableStructuredFindings, name));
+          const extra = selectRepeatStructuredBlocks({ matchedBlocks: matches, requestText: name, alreadyRevealed });
+          for (const block of extra) {
+            if (!structuredMatchedBlocks.some(b => b.id === block.id)) structuredMatchedBlocks.push(block);
+          }
         }
       } else if (!isPureAvailability && !isPhysicalOnlyToolCall) {
         if (!isRetryFollowUp && positiveLatestTurn) {
@@ -2734,32 +2575,9 @@ export async function POST(request: Request) {
             structuredMatchedBlocks = matchStructuredFindings(availableStructuredFindings, positiveRelay);
           }
         }
-        // Check if the request specifically targeted a later-stage locked card that has
-        // no unlocked card matching the same test in the current stage.
-        if (stageLockedStructuredFindings.length > 0) {
-          const lockedQuery = (!isRetryFollowUp && positiveLatestTurn) || positiveQuery;
-          if (lockedQuery) {
-            const lockedHits = matchStructuredFindings(stageLockedStructuredFindings, lockedQuery);
-            const matchedBasePanels = new Set(
-              structuredMatchedBlocks.map((b) =>
-                classifyFindingPanel({ label: b.title, source: "diagnostic", category: b.title }).id.split("::")[0],
-              ),
-            );
-            for (const lb of lockedHits) {
-              const lockedPanel = classifyFindingPanel({
-                label: lb.title,
-                source: "diagnostic",
-                category: lb.title,
-              });
-              const reqQual = extractRepeatQualifier(lockedQuery);
-              const lbQual = extractRepeatQualifier(lb.title);
-              const explicitlyTargetedRepeat = Boolean(reqQual && lbQual && reqQual.slug === lbQual.slug);
-              if (explicitlyTargetedRepeat || !matchedBasePanels.has(lockedPanel.id.split("::")[0])) {
-                stageLockedMatchedBlocks.push(lb);
-              }
-            }
-          }
-        }
+        structuredMatchedBlocks = applyStageLocks(
+          (!isRetryFollowUp && positiveLatestTurn) || positiveQuery, structuredMatchedBlocks,
+        );
       }
       // For serial/repeat tests (e.g. "Initial nasopharyngeal swab" + "Nasopharyngeal swab #2"),
       // release only the matching or next unrevealed card rather than dumping all repeats at once.
@@ -2905,6 +2723,7 @@ export async function POST(request: Request) {
       "pcr_serology",
       "biopsy",
     ]);
+    const authoredMeasurements = new Set<string>();
     const diagEntries: FindingsEntry[] = (() => {
       if (!diagAllowed) return [];
       if (hasStructuredFindings) {
@@ -2930,6 +2749,9 @@ export async function POST(request: Request) {
               ) {
                 continue;
               }
+            }
+            if (block.rows?.length && /\d/.test(entry.value)) {
+              authoredMeasurements.add("diag:" + diagEntryIdentityKey(entry.label, entry.category));
             }
             out.push(entry);
           }
@@ -3006,6 +2828,7 @@ export async function POST(request: Request) {
     const effectiveAuthoredDiagKeys = new Set([...userDiagKeys, ...assistantRelayDiagKeys]);
     const effectiveAuthoredPhysKeys = new Set([...requestedCanonical, ...assistantRelayPhysKeys]);
 
+    const strictPhysicalKeys = new Set<string>();
     const runDeterministicMatch = (): { detItems: FindingItem[]; detNotRecorded: string[] } => {
       const detItems: FindingItem[] = [];
       const detNotRecorded: string[] = [];
@@ -3026,15 +2849,17 @@ export async function POST(request: Request) {
               ? physicalEntryMatchesUserText(entry.label, positiveQuery, entry.value)
               : false;
           if (!canonicalHit && !vocabHit) continue;
-          const cleanedEntryVal = cleanValue(entry.value);
+          const cleanedEntryVal = entry.strict ? entry.value : cleanValue(entry.value);
           if (!cleanedEntryVal && isBareClinicalHeading(entry.label)) continue;
           const dedupeKey = `phys:${normalizeForMatch(entry.label)}`;
           if (detSeen.has(dedupeKey)) continue;
           detSeen.add(dedupeKey);
-          const formattedVal = normalizeSpokenNumbersToDigits(cleanedEntryVal || prettifyLabel(entry.label));
+          if (entry.strict) strictPhysicalKeys.add(dedupeKey);
+          const formattedVal = entry.strict ? entry.value : normalizeSpokenNumbersToDigits(cleanedEntryVal || entry.label);
+          const inferredLabel = entryKeys.map(k => CANONICAL_DISPLAY_LABELS[k]).find(Boolean);
           detItems.push({
             key: dedupeKey,
-            label: prettifyLabel(entry.label),
+            label: cleanedEntryVal ? prettifyLabel(entry.label) : inferredLabel || "Physical examination",
             value: formattedVal,
             source: "physical",
             ...(entry.referenceRange ? { referenceRange: entry.referenceRange } : {}),
@@ -3071,6 +2896,7 @@ export async function POST(request: Request) {
               "capillary_refill_time",
               "hydration",
               "abdomen",
+              "gut_sounds",
               "musculoskeletal",
               "digital_pulse",
             ]).has(canonKey)
@@ -3125,12 +2951,16 @@ export async function POST(request: Request) {
             const dedupeKey = `diag:${entryIdentity}`;
             if (detSeen.has(dedupeKey)) continue;
             detSeen.add(dedupeKey);
-            const cleanedDiagVal = stripUrlsAndCitations(cleanValue(entry.value));
+            const cleanedDiagVal = stripUrlsAndCitations(
+              authoredMeasurements.has(dedupeKey) ? entry.value : cleanValue(entry.value),
+            );
             if (!cleanedDiagVal) continue;
-            const formattedVal = normalizeSpokenNumbersToDigits(cleanedDiagVal);
+            const formattedVal = authoredMeasurements.has(dedupeKey) ? cleanedDiagVal : normalizeSpokenNumbersToDigits(cleanedDiagVal);
             detItems.push({
               key: dedupeKey,
-              label: capitalizeLabel(entry.label),
+              label: entry.category && /^(?:results?|findings?)$/i.test(entry.label) && hasStructuredFindings
+                ? stripInitialQualifierForStudent(entry.category)
+                : capitalizeLabel(entry.label),
               value: formattedVal,
               source: "diagnostic",
               ...(entry.category ? { category: entry.category } : {}),
@@ -3312,7 +3142,12 @@ export async function POST(request: Request) {
         usedMatcher = "semantic";
         for (const it of semantic.items) {
           const key = `${it.source === "physical" ? "phys" : "diag"}:${normalizeForMatch(it.label)}`;
-          if (seen.has(key)) continue;
+          if (seen.has(key) || strictPhysicalKeys.has(key)) continue;
+          if (it.source === "physical" && strictPhysicalKeys.size) {
+            const keys = canonicalKeysForLabel(it.label);
+            if (detItems.some(di => strictPhysicalKeys.has(di.key) &&
+              canonicalKeysForLabel(di.label).some(k => keys.includes(k)))) continue;
+          }
           seen.add(key);
           items.push({
             key,
@@ -3340,7 +3175,7 @@ export async function POST(request: Request) {
             const eDiag = findMatchingSynonymKeys(existing.label, DIAG_SYNONYMS);
             return dDiag.size > 0 && [...dDiag].some((k) => eDiag.has(k));
           });
-          if (!alreadyCovered) {
+          if (!alreadyCovered || strictPhysicalKeys.has(di.key)) {
             seen.add(di.key);
             items.push(di);
           }
@@ -3426,7 +3261,10 @@ export async function POST(request: Request) {
         if (/\b(?:urinalys\w*|urine)\b/i.test(tag)) {
           matchedStructuredPanelKeys.add("urinalysis");
         }
-        const blockText = structuredFindingText(b);
+        // Numeric rows have already been read, with the author's units and interval.
+        const blockText = b.rows?.length
+          ? structuredFindingText({ content: "", rows: b.rows.filter(row => !/\d/.test(row.value)) })
+          : structuredFindingText(b);
         if (isBloodBlock && blockText) {
           matchedBloodBlockTexts.push(`${b.title}\n${blockText}`);
         }
@@ -3513,6 +3351,7 @@ export async function POST(request: Request) {
         );
         const formattedVal = normalizeSpokenNumbersToDigits(ov.value);
         if (existingIdx !== -1) {
+          if (authoredMeasurements.has(items[existingIdx].key)) continue;
           const existingHasNoNumber = !/\d/.test(items[existingIdx].value);
           const existingIsInstructionBlob = isLabGenerationInstructionRow(
             items[existingIdx].label,
@@ -3527,7 +3366,7 @@ export async function POST(request: Request) {
             items[existingIdx] = {
               ...items[existingIdx],
               value: formattedVal,
-              ...(ov.referenceRange ? { referenceRange: ov.referenceRange } : {}),
+              referenceRange: items[existingIdx].referenceRange || ov.referenceRange,
               simulated: ov.isNormalDirective,
             };
           }
@@ -3568,6 +3407,11 @@ export async function POST(request: Request) {
         suppressedCompartments.add(comp);
       }
     }
+    // Expand before exclusion so the simulator cannot add back a locked panel.
+    if (isBloodwork) {
+      effectiveBloodPanelKeys.add("cbc");
+      effectiveBloodPanelKeys.add("chem");
+    }
     const diagKeysForSim = Array.from(effectiveBloodPanelKeys).filter(
       (dk) => !suppressedDiagKeys.has(dk),
     );
@@ -3593,7 +3437,7 @@ export async function POST(request: Request) {
       unrecordedLabels: notRecordedForSim,
       requestedPhysKeys: Array.from(requestedCanonical),
       requestedDiagKeys: diagSimulationAllowed ? diagKeysForSim : [],
-      isGeneralBloodwork: diagSimulationAllowed ? isBloodwork : false,
+      isGeneralBloodwork: false,
       physAllowed,
       diagAllowed: diagSimulationAllowed,
     });

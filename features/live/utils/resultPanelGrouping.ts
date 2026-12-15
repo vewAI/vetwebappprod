@@ -1183,10 +1183,14 @@ export function normalizeResultRowLabelAndValue(
       `^${fwecVariantAtom}(?:\\s*(?:[\\/|,–—-]\\s*(?:or\\s+)?|\\bor\\s+)${fwecVariantAtom})*$`,
       "i",
     );
-    if (fwecTitleOnlyRe.test(cleanedDiagLabel)) {
-      return { label: "Faecal worm egg count", value: rawValue };
-    }
-    return { label: cleanedDiagLabel, value: rawValue };
+    const isFwec = fwecTitleOnlyRe.test(cleanedDiagLabel);
+    const prefix = rawValue.match(/^([^:\n]+):\s*([\s\S]+)$/);
+    const repeatsLabel = prefix && (normToken(prefix[1]) === normLbl ||
+      (isFwec && fwecTitleOnlyRe.test(prefix[1].trim())));
+    return {
+      label: isFwec ? "Faecal worm egg count" : cleanedDiagLabel,
+      value: repeatsLabel ? prefix[2].trim() : rawValue,
+    };
   }
 
   return { label: rawLabel, value: rawValue };
