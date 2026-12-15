@@ -28,7 +28,7 @@ import {
 import {
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
-  structuredFindingText,
+  hasFindingContent,
   type StructuredFindingBlock,
 } from "@/features/cases/models/structuredFindings";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
@@ -134,6 +134,7 @@ export default function CaseEntryForm() {
   const [error, setError] = useState("");
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [mediaItems, setMediaItems] = useState<CaseMediaItem[]>([]);
+  const [uploadingResult, setUploadingResult] = useState(false);
   const [structuredFindings, setStructuredFindings] = useState<StructuredFindingBlock[]>([]);
   const [knowledgeBase, setKnowledgeBase] = useState<CaseKnowledgeBase>(() =>
     createEmptyCaseKnowledgeBase(),
@@ -312,7 +313,7 @@ export default function CaseEntryForm() {
     if (structuredFindingsSourceRef.current === text) return;
     structuredFindingsSourceRef.current = text;
     setStructuredFindings((prev) =>
-      prev.some((block) => structuredFindingText(block)) ? prev : parseDiagnosticFindingsText(text),
+      prev.some(hasFindingContent) ? prev : parseDiagnosticFindingsText(text),
     );
   }, [form.diagnostic_findings]);
 
@@ -778,6 +779,7 @@ export default function CaseEntryForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (uploadingResult) return;
     setSuccess("");
     setError("");
 
@@ -817,7 +819,7 @@ export default function CaseEntryForm() {
     try {
       const payload: Record<string, unknown> = { ...form };
       payload["media"] = mediaItems;
-      const blocksWithContent = structuredFindings.filter((block) => structuredFindingText(block).length > 0);
+      const blocksWithContent = structuredFindings.filter(hasFindingContent);
       if (blocksWithContent.length > 0) {
         payload["_structuredFindings"] = blocksWithContent;
         payload["diagnostic_findings"] = serializeStructuredFindingsToText(blocksWithContent);
@@ -1298,6 +1300,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
             return (
               <div key={key}>
                 <StructuredFindingsEditor
+                  library={{ caseId: caseIdForMedia, items: mediaItems, onChange: setMediaItems, uploading: uploadingResult, setUploading: setUploadingResult }}
                   blocks={structuredFindings}
                   onChange={setStructuredFindings}
                   legacyText={form.diagnostic_findings ?? ""}
@@ -1459,7 +1462,8 @@ Remain collaborative, use everyday language, and avoid offering your own medical
           <div className="space-y-6 pt-4">
             <div className="border border-dashed border-muted-foreground/40 rounded-lg p-4">
               <h3 className="text-lg font-medium mb-4">Case Media</h3>
-              <CaseMediaEditor caseId={caseIdForMedia} value={mediaItems} onChange={setMediaItems} />
+              <CaseMediaEditor caseId={caseIdForMedia} value={mediaItems} onChange={setMediaItems}
+                results={structuredFindings} readOnly={uploadingResult} />
             </div>
           </div>
         )}
@@ -1529,7 +1533,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
           </div>
         )}
 
-        <Button type="submit" disabled={loading} className="w-full">
+        <Button type="submit" disabled={loading || uploadingResult} className="w-full">
           {loading ? "Saving..." : "Save Case"}
         </Button>
 

@@ -116,9 +116,10 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
   async function lookup(
     blocks: StructuredFindingBlock[], tests: string[], reportIds: string[] = [],
     physical = "", physicalParameters: string[] = [],
-  ): Promise<{ items: FindingItem[]; blockedByStage: string[] }> {
+    options: { media?: unknown[]; stageIndex?: number; workup?: boolean; revealedFindings?: FindingItem[] } = {},
+  ): Promise<{ items: FindingItem[]; blockedByStage: string[]; heldForWorkup: unknown[] }> {
     const db = makeMockDb({
-      id: "case-kb-1", species: "equine", difficulty: "Hard",
+      id: "case-kb-1", species: "equine", difficulty: options.workup ? "Easy" : "Hard", media: options.media,
       physical_exam_findings: physical, settings: withStructuredFindings({}, blocks),
     });
     mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
@@ -127,13 +128,102 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
     const res = await POST(new Request("http://localhost/api/live/findings", {
       method: "POST",
       body: JSON.stringify({
-        caseId: "case-kb-1", stageId: "s", stageIndex: 1, isToolCall: true,
+        caseId: "case-kb-1", stageId: "s", stageIndex: options.stageIndex ?? 1, isToolCall: true,
+        enforceWorkupOrder: options.workup, revealedFindings: options.revealedFindings,
         stageType: physical ? "physical" : "laboratory", personaRoleKey: "veterinary-nurse", ...query,
       }),
     }));
     expect(res.status).toBe(200);
     return res.json();
   }
+
+  describe("Result Panel media", () => {
+    const media = [
+      { id: "still", type: "image", trigger: "result", url: "https://example.org/one.jpg", caption: "Author interpretation" },
+      { id: "clip", type: "video", trigger: "result", url: "https://example.org/two.mp4", transcript: "Private note" },
+      { id: "poster", type: "image", trigger: "result", url: "https://example.org/three.jpg" },
+      { id: "other", type: "image", trigger: "auto", url: "https://example.org/unrelated.jpg" },
+    ];
+    const cards = [
+      { id: "scope1", title: "Initial endoscopy", content: "", mediaIds: ["still", "still"] },
+      { id: "scope2", title: "Endoscopy #2", content: "Observation: Follow-up view", availableFromStage: 3, mediaIds: ["clip", "poster"] },
+    ];
+
+    it("releases only the selected occurrence, keeps media-only results and renders both kinds", async () => {
+      const first = await lookup(cards, [], ["scope1"], "", [], { media });
+      expect(first.items).toHaveLength(1);
+      expect(first.items[0].media).toEqual([{ id: "still", type: "image", url: media[0].url }]);
+      expect(first.items[0].simulated).not.toBe(true);
+      expect(JSON.stringify(first)).not.toMatch(/two\.mp4|unrelated|Author interpretation/);
+      const locked = await lookup(cards, ["Endoscopy #2"], [], "", [], { media });
+      expect(locked.items).toEqual([]);
+      expect(locked.blockedByStage).toContain("Endoscopy #2");
+      const second = await lookup(cards, [], ["scope2"], "", [], { media, stageIndex: 3 });
+      expect(second.items.some(i => i.value === "Follow-up view")).toBe(true);
+      expect(second.items.flatMap(i => i.media?.map(m => m.id) ?? [])).toEqual(["clip", "poster"]);
+      expect(JSON.stringify(second)).not.toMatch(/one\.jpg|Private note|unrelated/);
+      expect(second.items.some(i => i.simulated)).toBe(false);
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { TestResultsPanel } = await import("@/features/live/components/test-results-panel");
+      const findings = [...first.items, ...second.items].map(item => ({ ...item, revealedAt: 1 }));
+      const el = document.createElement("div");
+      el.innerHTML = renderToStaticMarkup(<TestResultsPanel findings={findings} defaultOpen />);
+      expect(el.querySelectorAll("img")).toHaveLength(2);
+      expect(el.querySelector("video[controls]")?.getAttribute("src")).toBe(media[1].url);
+      expect(el.querySelector("video")?.closest("section")).not.toBe(el.querySelector("img")?.closest("section"));
+    });
+
+    it("keeps an ultrasound image available for interpretation without generating a written normal", async () => {
+      const scan = { id: "ultrasound", title: "Ultrasound", content: "", mediaIds: ["still"] };
+      const result = await lookup([scan], ["Ultrasound"], [], "", [], { media });
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0].value).toBe("Review the attached media.");
+      expect(result.items[0].media?.[0].id).toBe("still");
+      expect(result.items[0].simulated).not.toBe(true);
+    });
+
+    it("does not add the next endoscopy when the tool supplies the same request by ID and name", async () => {
+      const first = await lookup(cards, [], ["scope1"], "", [], { media, stageIndex: 3 });
+      const again = await lookup(cards, ["Endoscopy"], ["scope1"], "", [],
+        { media, stageIndex: 3, revealedFindings: first.items });
+      expect(again.items.flatMap(i => i.media?.map(m => m.id) ?? [])).toEqual(["still"]);
+      const next = await lookup(cards, ["Endoscopy"], [], "", [],
+        { media, stageIndex: 3, revealedFindings: first.items });
+      expect(next.items.flatMap(i => i.media?.map(m => m.id) ?? [])).toEqual(["clip", "poster"]);
+    });
+
+    it("holds written findings and the clip together when the procedure is premature", async () => {
+      const held = await lookup(cards, [], ["scope2"], "", [], { media, workup: true, stageIndex: 3 });
+      expect(held.items).toHaveLength(0);
+      expect(held.heldForWorkup).toHaveLength(1);
+      expect(JSON.stringify(held)).not.toContain("two.mp4");
+    });
+
+    it("keeps unreleased assets out of workup holds, unrelated requests and the general library", async () => {
+      const held = await lookup(cards, [], ["scope1"], "", [], { media, workup: true });
+      expect(held.heldForWorkup).toHaveLength(1);
+      expect(held.items).toHaveLength(0);
+      expect(JSON.stringify(held)).not.toContain("one.jpg");
+      const different = await lookup(cards, ["FWEC"], [], "", [], { media });
+      expect(JSON.stringify(different)).not.toContain("example.org");
+      const mapped = mapDbCaseToCase({ id: "example", media, settings: withStructuredFindings({}, cards) });
+      expect(mapped.media?.map(item => item.id)).toEqual(["other"]);
+      expect(mapped.structuredFindings?.[1].mediaIds).toEqual(["clip", "poster"]);
+    });
+
+    it("does not send a missing, restricted, unsafe or unrelated file or replace it with a simulated normal", async () => {
+      const result = await lookup([cards[0]], [], ["scope1"], "", [], { media: [
+        { ...media[0], url: "javascript:invalid" }, media[3],
+      ] });
+      expect(result.items).toMatchObject([{ value: "Attachment unavailable." }]);
+      expect(JSON.stringify(result)).not.toMatch(/javascript|unrelated/);
+      expect(result.items[0].simulated).not.toBe(true);
+      const restricted = await lookup([cards[0]], [], ["scope1"], "", [], { media: [
+        { ...media[0], stage: { roleKey: "owner" } },
+      ] });
+      expect(restricted.items[0].media).toBeUndefined();
+    });
+  });
 
   const faecal = [
     { id: "fwec", title: "FWEC", content: "FWEC: 150 strongyle epg" },

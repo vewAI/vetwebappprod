@@ -4,6 +4,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ClipboardList, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { ResultMedia } from "@/features/cases/models/caseMedia";
+import { ResultAttachments } from "./result-attachments";
 
 import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
 import {
@@ -25,6 +27,7 @@ export type RevealedFinding = {
   referenceRange?: string;
   abnormalFlag?: AbnormalFlag;
   simulated?: boolean;
+  media?: ResultMedia[];
 };
 
 type TestResultsPanelProps = {
@@ -584,8 +587,7 @@ export function TestResultsPanel({
                 style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.5 }}
                 className="text-muted-foreground"
               >
-                Results appear here as written text once you request each test or
-                exam value.
+                Request a test or examination finding to see its results, images and videos here.
               </p>
             </div>
           ) : (
@@ -659,6 +661,16 @@ export function TestResultsPanel({
                             </thead>
                             <tbody>
                               {panel.items.map((f) => {
+                                if (f.media?.length) {
+                                  if (!isPanelVisible) return null;
+                                  return (
+                                    <tr key={f.key} className="border-b border-border/50 last:border-b-0">
+                                      <td colSpan={3} className="p-2">
+                                        <ResultAttachments label={f.label} files={f.media} />
+                                      </td>
+                                    </tr>
+                                  );
+                                }
                                 const isAbnormal =
                                   f.abnormalFlag === "high" ||
                                   f.abnormalFlag === "low" ||

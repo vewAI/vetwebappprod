@@ -308,6 +308,7 @@ function isLegacyGenericLine(line: string): boolean {
 
 import { NextResponse } from "next/server";
 import { parseRequestedKeys, PHYS_SYNONYMS } from "@/features/chat/services/physFinder";
+import { normalizeCaseMedia, resultMediaFile, type ResultMedia } from "@/features/cases/models/caseMedia";
 import { capitalizeLabel, extractFindingsEntries, type FindingsEntry } from "@/features/cases/utils/physicalExamFindings";
 export { capitalizeLabel, extractFindingsEntries, extractLabelledPairs, splitCompoundEntries, type FindingsEntry } from "@/features/cases/utils/physicalExamFindings";
 import { normalizeStageType } from "@/features/live/utils/normalizeStageType";
@@ -937,6 +938,7 @@ export type FindingItem = {
   referenceRange?: string;
   abnormalFlag?: AbnormalFlag;
   simulated?: boolean;
+  media?: ResultMedia[];
 };
 
 
@@ -2368,7 +2370,7 @@ export async function POST(request: Request) {
     const caseDb = auth.role === "admin" ? adminReadDb : supabase;
     const { data: caseRow, error } = await caseDb
       .from("cases")
-      .select("id, title, difficulty, physical_exam_findings, diagnostic_findings, details, description, condition, species, settings")
+      .select("id, title, difficulty, physical_exam_findings, diagnostic_findings, details, description, condition, species, settings, media")
       .eq("id", caseId)
       .maybeSingle();
     if (error || !caseRow) {
@@ -2548,15 +2550,22 @@ export async function POST(request: Request) {
       };
 
       if (requestedReportIds.length > 0) {
-        structuredMatchedBlocks = matchStructuredFindingsByIds(availableStructuredFindings, requestedReportIds);
-        if (stageLockedStructuredFindings.length > 0) {
-          const lockedHits = matchStructuredFindingsByIds(stageLockedStructuredFindings, requestedReportIds);
-          stageLockedMatchedBlocks.push(...lockedHits);
+        const explicitReports = matchStructuredFindingsByIds(structuredFindings, requestedReportIds);
+        for (const block of explicitReports) {
+          if (isStructuredBlockAvailableAtStage(block, stageIndex)) structuredMatchedBlocks.push(block);
+          else stageLockedMatchedBlocks.push(block);
         }
         // Match additional names individually. Never broaden a precise ID by
         // re-matching the combined query, which also contains the ID titles.
         for (const name of requestedDiagnosticTests) {
-          const matches = applyStageLocks(name, matchStructuredFindings(availableStructuredFindings, name));
+          // Gemini may also echo an exact ID as a generic name. Do not
+          // advance that series twice or substitute a locked occurrence.
+          const qualifier = extractRepeatQualifier(name);
+          const matches = applyStageLocks(name, matchStructuredFindings(availableStructuredFindings, name))
+            .filter(candidate => !explicitReports.some(explicit =>
+              normalizedRepeatSeriesBaseKey(explicit.title) === normalizedRepeatSeriesBaseKey(candidate.title) &&
+              (!qualifier || extractRepeatQualifier(explicit.title)?.slug === qualifier.slug)
+            ));
           const extra = selectRepeatStructuredBlocks({ matchedBlocks: matches, requestText: name, alreadyRevealed });
           for (const block of extra) {
             if (!structuredMatchedBlocks.some(b => b.id === block.id)) structuredMatchedBlocks.push(block);
@@ -3194,6 +3203,26 @@ export async function POST(request: Request) {
       notRecorded.push(...detNotRecorded);
     }
 
+    // A media-only report is an authored finding too. Give it a stable card key
+    // before simulation, then attach URLs only to rows released by the workup guard.
+    const filesByKey = new Map<string, ResultMedia[]>();
+    if (structuredMatchedBlocks.some(block => block.mediaIds?.length)) {
+      const library = new Map(normalizeCaseMedia(caseRow.media)
+        .filter(file => file.trigger === "result")
+        .map(file => [file.id, resultMediaFile(file)]));
+      for (const block of structuredMatchedBlocks) {
+        if (!block.mediaIds?.length || isDeferredStructuredBlock(block)) continue;
+        const files = block.mediaIds.map(id => library.get(id)).filter((file): file is ResultMedia => !!file);
+        const key = "diag:media:" + block.id;
+        if (files.length) filesByKey.set(key, files);
+        items.push({
+          key, source: "diagnostic", category: block.title,
+          label: stripInitialQualifierForStudent(block.title),
+          value: files.length ? "Review the attached media." : "Attachment unavailable.",
+        });
+      }
+    }
+
     // Track explicitly requested specialised diagnostics (e.g. radiographs, endoscopy, Baermann)
     // that had no authored match so they surface cleanly under "Not recorded in case file".
     if (diagAllowed && userDiagKeys.size > 0) {
@@ -3572,6 +3601,11 @@ export async function POST(request: Request) {
       });
       finalItems = partitioned.releasedItems;
       heldForWorkup = partitioned.heldItems;
+    }
+
+    for (const finding of finalItems) {
+      const files = filesByKey.get(finding.key);
+      if (files) finding.media = files;
     }
 
     console.log("[live/findings]", { stageType: normalizeStageType(stageType), revealed: finalItems.length });

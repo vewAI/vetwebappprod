@@ -18,7 +18,23 @@ export interface CaseMediaItem {
   thumbnailUrl?: string;
   loop?: boolean;
   metadata?: Record<string, unknown> | null;
-  trigger?: "auto" | "on_demand";
+  trigger?: "auto" | "on_demand" | "result";
+}
+
+/** Only these fields go to students. Author notes and captions can contain answers. */
+export type ResultMedia = { id: string; type: "image" | "video"; url: string };
+
+export function resultMediaFile(item: CaseMediaItem): ResultMedia | null {
+  if (item.type !== "image" && item.type !== "video") return null;
+  if (item.stage?.stageId || item.stage?.stageKey || item.stage?.roleKey) return null;
+  try {
+    const url = new URL(item.url);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (url.username || url.password) return null;
+    return { id: item.id, type: item.type, url: url.href };
+  } catch {
+    return null;
+  }
 }
 
 export function isCaseMediaItem(value: unknown): value is CaseMediaItem {
@@ -111,7 +127,7 @@ export function normalizeCaseMedia(input: unknown): CaseMediaItem[] {
       if (loop !== undefined) {
         item.loop = loop;
       }
-      if (value.trigger === "auto" || value.trigger === "on_demand") {
+      if (value.trigger === "auto" || value.trigger === "on_demand" || value.trigger === "result") {
         item.trigger = value.trigger;
       }
       const metadata = coerceJsonRecord(value.metadata);

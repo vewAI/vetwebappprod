@@ -99,7 +99,7 @@ export async function POST(request: NextRequest) {
           } else if (caseRow) {
             dbRecord = caseRow as Record<string, unknown>;
             const rawMedia = (caseRow as { media?: unknown }).media;
-            mediaItems = normalizeCaseMedia(rawMedia);
+            mediaItems = normalizeCaseMedia(rawMedia).filter(item => item.trigger !== "result");
 
             if (caseRow.owner_background) {
               ownerInfo = String(caseRow.owner_background);

@@ -2,11 +2,13 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ResultMediaPicker, type ResultLibrary } from "./result-media-picker";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   computeFindingStatus,
   formatFindingRow,
+  hasFindingContent,
   matchStructuredFindings,
   parseDiagnosticFindingsText,
   serializeStructuredFindingsToText,
@@ -24,6 +26,7 @@ export type StructuredFindingStageOption = {
 };
 
 type StructuredFindingsEditorProps = {
+  library?: ResultLibrary;
   blocks: StructuredFindingBlock[];
   onChange: (blocks: StructuredFindingBlock[]) => void;
   /** Legacy concatenated text, shown in the split panel as a starting point. */
@@ -53,6 +56,7 @@ type StructuredFindingsEditorProps = {
 export function StructuredFindingsEditor({
   blocks,
   onChange,
+  library,
   legacyText = "",
   stages = [],
   readOnly = false,
@@ -176,9 +180,12 @@ export function StructuredFindingsEditor({
     applyRows(index, [...(draftBlocks[index]?.rows ?? []), { label: "New value", value: "" }]);
   };
 
+  const canReplaceCards = () => !draftBlocks.some(block => block.mediaIds?.length) ||
+    window.confirm("Replacing all test cards will unlink their images and videos. The files will stay in the Media Library. Continue?");
+
   const split = (text: string) => {
     const parsed = parseDiagnosticFindingsText(text);
-    if (parsed.length === 0) return;
+    if (parsed.length === 0 || !canReplaceCards()) return;
     onChange(parsed);
     setSplitOpen(false);
   };
@@ -188,7 +195,7 @@ export function StructuredFindingsEditor({
     : 0;
 
   return (
-    <div className="space-y-3">
+    <fieldset disabled={library?.uploading} className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="block font-medium" htmlFor="structured-findings-first-title">
           {label}
@@ -201,7 +208,7 @@ export function StructuredFindingsEditor({
                 type="button"
                 size="sm"
                 variant="secondary"
-                onClick={onAutoImport}
+                onClick={() => { if (canReplaceCards()) onAutoImport(); }}
                 disabled={autoImportDisabled || autoImportLoading}
               >
                 {autoImportLoading ? "Importing..." : "Import from Case Record"}
@@ -256,6 +263,12 @@ export function StructuredFindingsEditor({
         </p>
       )}
 
+      {library && !readOnly && draftBlocks.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          For repeat tests, use separate headings such as “Initial endoscopy” and “Endoscopy #2”.
+          Attach each file to its own test and set the earliest stage for the repeat.
+        </p>
+      )}
       {draftBlocks.map((block, index) => {
         const studentFacingTitle = block.title.trim()
           ? stripInitialQualifierForStudent(block.title)
@@ -437,7 +450,11 @@ export function StructuredFindingsEditor({
               </p>
             </div>
           ) : null}
-          {structuredFindingText(block) ? (
+          {library && (
+            <ResultMediaPicker library={library} title={block.title} ids={block.mediaIds ?? []}
+              readOnly={readOnly} onLink={mediaIds => update(index, { mediaIds })} />
+          )}
+          {hasFindingContent(block) ? (
             <p className="text-[11px] text-muted-foreground">
               Stored as{" "}
               <code>
@@ -472,7 +489,7 @@ export function StructuredFindingsEditor({
           {help}
         </p>
       )}
-    </div>
+    </fieldset>
   );
 }
 

@@ -289,7 +289,7 @@ export function mapDbCaseToCase(dbCase: DbCase): Case {
     createdAt: dbCase.created_at ?? undefined,
     creatorUserId: getCaseCreatorUserId(dbCase.settings) ?? undefined,
     ...getCaseAuthorDetails(dbCase.settings, dbCase.details),
-    media: normalizeCaseMedia(dbCase.media),
+    media: normalizeCaseMedia(dbCase.media).filter(item => item.trigger !== "result"),
     ownerBackground: dbCase.owner_background ?? undefined,
     physicalExamFindings: dbCase.physical_exam_findings ?? undefined,
     learningObjectives: dbCase.learning_objectives ?? undefined,

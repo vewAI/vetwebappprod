@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeCaseMedia, type CaseMediaItem } from "@/features/cases/models/caseMedia";
+
+vi.mock("@/features/cases/components/case-media-editor", () => ({
+  uploadFile: vi.fn(async () => ({ url: "https://example.org/clip.mp4", path: "clip.mp4" })),
+}));
 import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
 import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
 import {
   matchStructuredFindings,
+  readStructuredFindings,
   parseDiagnosticFindingsText,
   withStructuredFindings,
   type StructuredFindingBlock,
@@ -75,6 +81,46 @@ it("previews a bulk physical exam, warns by line and updates without submitting"
   expect(container.querySelector("li")).toBeNull();
   clickByText("Hide Preview");
   expect(container.querySelector("table")).toBeNull();
+});
+
+it("links a library image and uploads a video to separate repeats, then unlinks without deleting", async () => {
+  let items: CaseMediaItem[] = [{ id: "img", type: "image", url: "https://example.org/scan.jpg", trigger: "auto" }];
+  let blocks: StructuredFindingBlock[] = [
+    { id: "scope", title: "Initial endoscopy", content: "" },
+    { id: "scope2", title: "Endoscopy #2", content: "" },
+  ];
+  const setUploading = vi.fn();
+  const render = () => act(() => {
+    root.render(<StructuredFindingsEditor blocks={blocks} onChange={value => { blocks = value; }}
+      library={{ caseId: "sample", items, onChange: value => { items = value; }, uploading: false, setUploading }} />);
+  });
+  render();
+  const select = container.querySelector<HTMLSelectElement>('select[aria-label="Link media to Initial endoscopy"]')!;
+  act(() => {
+    select.value = "img";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  render();
+  expect(items[0].trigger).toBe("result");
+  expect(blocks[0].mediaIds).toEqual(["img"]);
+  expect(blocks[1].mediaIds).toBeUndefined();
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Upload media for Endoscopy #2"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["test"], "clip.mp4", { type: "video/mp4" })] });
+  await act(async () => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.dynamicImportSettled();
+  });
+  expect(setUploading.mock.calls).toEqual([[true], [false]]);
+  items = normalizeCaseMedia(JSON.parse(JSON.stringify(items)));
+  blocks = readStructuredFindings(JSON.parse(JSON.stringify(withStructuredFindings({}, blocks))));
+  expect(items[1]).toMatchObject({ type: "video", trigger: "result" });
+  expect(blocks[1].mediaIds).toEqual([items[1].id]);
+  render();
+  expect(container.querySelector("video")?.getAttribute("src")).toBe(items[1].url);
+  clickByText("Unlink");
+  expect(blocks[0].mediaIds).toEqual([]);
+  expect(blocks[1].mediaIds).toEqual([items[1].id]);
+  expect(items).toHaveLength(2);
 });
 
 describe("StructuredFindingsEditor rows", () => {

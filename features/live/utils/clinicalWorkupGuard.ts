@@ -49,8 +49,8 @@ const INVASIVE_PROCEDURES: InvasiveProcedureDef[] = [
   {
     key: "endoscopy",
     label: "Endoscopy",
-    stageTitleRe: /\b(?:endoscop|bronchoscop|tracheoscop|gastroscop|guttural\s+pouch|rhinoscop|laryngoscop)\b/i,
-    itemLabelRe: /\b(?:endoscop|bronchoscop|tracheoscop|gastroscop|guttural\s+pouch|rhinoscop|laryngoscop)\b/i,
+    stageTitleRe: /\b(?:(?:endoscop|bronchoscop|tracheoscop|gastroscop|rhinoscop|laryngoscop)\w*|guttural\s+pouch(?:es)?)\b/i,
+    itemLabelRe: /\b(?:(?:endoscop|bronchoscop|tracheoscop|gastroscop|rhinoscop|laryngoscop)\w*|guttural\s+pouch(?:es)?)\b/i,
   },
   {
     key: "peritoneal_fluid",
@@ -132,7 +132,7 @@ function summarizeObtainedWorkup(findings: readonly WorkupFindingRef[]) {
  * procedures requested prematurely before baseline first-opinion steps.
  */
 export function partitionPrematureInvasiveFindings<
-  T extends { key: string; label: string; value: string; source: "physical" | "diagnostic" },
+  T extends { key: string; label: string; value: string; source: "physical" | "diagnostic"; category?: string },
 >(params: {
   items: T[];
   alreadyRevealed: readonly WorkupFindingRef[];
@@ -168,8 +168,11 @@ export function partitionPrematureInvasiveFindings<
 
   // Include non-invasive items being released in this very same request (e.g. student
   // asked for physical exam + haematology + tracheal wash in one go -> check what's present).
+  // A row such as "Observation" belongs to its procedure just like its images.
+  const procedureFor = (item: T) =>
+    classifyInvasiveProcedure(item.category ?? "") ?? classifyInvasiveProcedure(item.label);
   const nonInvasiveInBatch: WorkupFindingRef[] = items.filter(
-    (it) => it.source === "physical" || !classifyInvasiveProcedure(it.label),
+    (it) => it.source === "physical" || !procedureFor(it),
   );
   const progress = summarizeObtainedWorkup([...alreadyRevealed, ...nonInvasiveInBatch]);
 
@@ -193,7 +196,7 @@ export function partitionPrematureInvasiveFindings<
       continue;
     }
 
-    const invasive = classifyInvasiveProcedure(item.label);
+    const invasive = procedureFor(item);
     if (!invasive) {
       releasedItems.push(item);
       continue;
@@ -276,7 +279,7 @@ export function partitionPrematureInvasiveFindings<
       seenHeld.add(invasive.key);
       heldItems.push({
         key: invasive.key,
-        label: item.label,
+        label: item.category && classifyInvasiveProcedure(item.category) ? invasive.label : item.label,
         missingSteps,
         message: `Consider less-invasive first-opinion steps first: ${missingSteps.join(", ")}.`,
       });

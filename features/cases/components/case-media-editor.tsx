@@ -21,6 +21,7 @@ const FILE_ACCEPT: Record<CaseMediaType, string> = {
 };
 
 type CaseMediaEditorProps = {
+  results?: readonly { title: string; mediaIds?: string[] }[];
   caseId?: string;
   value: CaseMediaItem[];
   onChange: (items: CaseMediaItem[]) => void;
@@ -180,7 +181,7 @@ function getEditorItemKey(item: Pick<CaseMediaItem, "id">, index: number): strin
   return `${item.id}::${index}`;
 }
 
-export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: CaseMediaEditorProps) {
+export function CaseMediaEditor({ caseId, value, onChange, results = [], readOnly = false }: CaseMediaEditorProps) {
   const [uploadState, setUploadState] = useState<UploadState>({ uploadingIndex: null, error: null });
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({});
   const [stages, setStages] = useState<ReturnType<typeof getStagesForCase>>([]);
@@ -314,6 +315,8 @@ export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: C
         <div className="space-y-4">
           {items.map((item, index) => {
             const stage = ensureStageRef(item.stage);
+            const linkedTitles = results.filter(block => block.mediaIds?.includes(item.id)).map(block => block.title);
+            const linked = linkedTitles.length > 0;
             const editorKey = getEditorItemKey(item, index);
             const advancedHasValue = Boolean(stage.stageId || stage.roleKey || item.mimeType || item.durationMs || item.loop || item.thumbnailUrl);
             const showAdvanced = advancedOpen[editorKey] ?? advancedHasValue;
@@ -330,7 +333,7 @@ export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: C
                       <Button type="button" size="sm" variant="secondary" onClick={() => moveItem(index, 1)} disabled={index === items.length - 1}>
                         Move down
                       </Button>
-                      <Button type="button" size="sm" variant="destructive" onClick={() => removeItem(index)}>
+                      <Button type="button" size="sm" variant="destructive" disabled={linked} onClick={() => removeItem(index)}>
                         Remove
                       </Button>
                     </div>
@@ -351,7 +354,7 @@ export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: C
                             type: event.target.value as CaseMediaType,
                           }))
                         }
-                        disabled={readOnly}
+                        disabled={readOnly || linked}
                       >
                         {SUPPORTED_TYPES.map((typeOption) => (
                           <option key={typeOption} value={typeOption}>
@@ -388,17 +391,19 @@ export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: C
                           onChange={(e) =>
                             updateItem(index, (curr) => ({
                               ...curr,
-                              trigger: e.target.value as "auto" | "on_demand",
+                              trigger: e.target.value as CaseMediaItem["trigger"],
                             }))
                           }
-                          disabled={readOnly}
+                          disabled={readOnly || linked}
                         >
+                          {item.trigger === "result" && <option value="result">Result Panel only</option>}
                           <option value="on_demand">On Demand (Ask to see)</option>
                           <option value="auto">Auto (Show at stage start)</option>
                         </select>
                         <p className="text-xs text-muted-foreground">
-                          &quot;Auto&quot; shows the media immediately when the assigned stage begins. &quot;On Demand&quot; requires the student to
-                          ask for it.
+                          {linked ? `Linked to ${linkedTitles.join(", ")}. Unlink on the test card before removing or reassigning.`
+                            : item.trigger === "result" ? "Unlinked. Attach this file to a test or choose another display mode."
+                            : "Auto shows media at stage start. On Demand waits for a student request."}
                         </p>
                       </div>
 
@@ -426,7 +431,7 @@ export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: C
                         id={`media-stage-key-${editorKey}`}
                         className="w-full rounded border border-input bg-card text-card-foreground px-2 py-1 text-sm"
                         value={stage.stageId ?? ""}
-                        disabled={readOnly}
+                        disabled={readOnly || linked}
                         onChange={(event) => {
                           const selectedId = event.target.value;
                           if (!selectedId) {
@@ -511,7 +516,7 @@ export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: C
                           <Input
                             id={`media-stage-id-${editorKey}`}
                             value={stage.stageId ?? ""}
-                            readOnly={readOnly}
+                            readOnly={readOnly || linked}
                             onChange={(event) =>
                               updateItem(index, (current) => ({
                                 ...current,
@@ -527,7 +532,7 @@ export function CaseMediaEditor({ caseId, value, onChange, readOnly = false }: C
                           <Input
                             id={`media-role-key-${editorKey}`}
                             value={stage.roleKey ?? ""}
-                            readOnly={readOnly}
+                            readOnly={readOnly || linked}
                             onChange={(event) =>
                               updateItem(index, (current) => ({
                                 ...current,

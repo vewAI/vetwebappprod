@@ -194,6 +194,7 @@ export default function CaseViewerClient() {
     >
   >({});
   const [mediaDraft, setMediaDraft] = useState<CaseMediaItem[]>([]);
+  const [uploadingResult, setUploadingResult] = useState(false);
   const [structuredFindingsDraft, setStructuredFindingsDraft] = useState<StructuredFindingBlock[]>([]);
   const [structuredFindingsDirty, setStructuredFindingsDirty] = useState(false);
   const [caseStages, setCaseStages] = useState<StructuredFindingStageOption[]>([]);
@@ -1185,7 +1186,7 @@ export default function CaseViewerClient() {
   const textareaFieldClass = `${baseFieldClasses} ${editable ? editableFieldClasses : readOnlyFieldClasses}`;
 
   const handleSaveCase = async () => {
-    if (!formState) return;
+    if (!formState || uploadingResult) return;
     if (!authHeaders) {
       alert("You must be signed in to save cases.");
       return;
@@ -1357,6 +1358,7 @@ export default function CaseViewerClient() {
           )}
           <Button
             variant={editable ? "ghost" : "default"}
+            disabled={uploadingResult}
             onClick={() => {
               setEditable((prev) => {
                 if (prev && caseRecord) {
@@ -1373,7 +1375,7 @@ export default function CaseViewerClient() {
             {editable ? "Lock" : "Edit"}
           </Button>
           {editable ? (
-            <Button onClick={() => void handleSaveCase()}>
+            <Button disabled={uploadingResult} onClick={() => void handleSaveCase()}>
               Save
             </Button>
           ) : null}
@@ -1478,7 +1480,8 @@ export default function CaseViewerClient() {
       )}
       {formState && (
         <div className="mb-6">
-          <CaseMediaEditor caseId={caseIdValue || undefined} value={mediaDraft} onChange={handleMediaChange} readOnly={!editable} />
+          <CaseMediaEditor caseId={caseIdValue || undefined} value={mediaDraft} onChange={handleMediaChange}
+            results={structuredFindingsDraft} readOnly={!editable || uploadingResult} />
         </div>
       )}
       {formState && caseIdValue && (
@@ -1659,6 +1662,7 @@ export default function CaseViewerClient() {
               return (
                 <div key={key}>
                   <StructuredFindingsEditor
+                    library={{ caseId: caseIdValue, items: mediaDraft, onChange: handleMediaChange, uploading: uploadingResult, setUploading: setUploadingResult }}
                     blocks={structuredFindingsDraft}
                     onChange={updateStructuredFindings}
                     legacyText={formatValue(rawValue, true)}
@@ -1836,6 +1840,7 @@ export default function CaseViewerClient() {
             <Button
               type="button"
               variant="ghost"
+              disabled={uploadingResult}
               onClick={() => {
                 if (caseRecord) {
                   loadCaseIntoForm(caseRecord);
@@ -1849,7 +1854,7 @@ export default function CaseViewerClient() {
             >
               Cancel
             </Button>
-            <Button type="button" onClick={() => void handleSaveCase()}>
+            <Button type="button" disabled={uploadingResult} onClick={() => void handleSaveCase()}>
               Save changes
             </Button>
           </div>

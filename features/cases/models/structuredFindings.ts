@@ -47,6 +47,8 @@ export interface StructuredFindingBlock {
    * and as the fallback when `rows` is empty.
    */
   content: string;
+  /** References to this occurrence's files in cases.media, never inferred from the title. */
+  mediaIds?: string[];
   /**
    * Structured analyte rows. When present the readers use these first and fall
    * back to `content` only when the array is empty.
@@ -739,6 +741,9 @@ export function normalizeStructuredFindings(value: unknown): StructuredFindingBl
     const rec = asRecord(entry);
     const title = typeof rec.title === "string" ? rec.title.trim() : "";
     const rows = normalizeFindingRows(rec.rows);
+    const mediaIds = Array.isArray(rec.mediaIds)
+      ? [...new Set(rec.mediaIds.filter((id): id is string => typeof id === "string" && !!id.trim()).map(id => id.trim()))]
+      : [];
     const authoredContent = typeof rec.content === "string" ? rec.content : "";
     // Rows win when present; a rows-only block still gets readable content so
     // legacy readers and `diagnostic_findings` keep working.
@@ -768,6 +773,7 @@ export function normalizeStructuredFindings(value: unknown): StructuredFindingBl
       title: safeTitle,
       content,
       ...(rows.length > 0 ? { rows } : {}),
+      ...(mediaIds.length ? { mediaIds } : {}),
       ...(compartment ? { compartment } : {}),
       ...(status ? { status } : {}),
       ...(availableFromStage !== undefined ? { availableFromStage } : {}),
@@ -783,13 +789,17 @@ export function readStructuredFindings(settings: unknown): StructuredFindingBloc
   return normalizeStructuredFindings(root[STRUCTURED_FINDINGS_SETTINGS_KEY]);
 }
 
+export function hasFindingContent(block: StructuredFindingBlock): boolean {
+  return Boolean(structuredFindingText(block) || (block.title.trim() && block.mediaIds?.length));
+}
+
 /** Returns `settings` with the structured blocks written (or removed when empty). */
 export function withStructuredFindings(
   settings: unknown,
   blocks: readonly StructuredFindingBlock[],
 ): Record<string, unknown> {
   const next = { ...asRecord(settings) };
-  const clean = normalizeStructuredFindings(blocks).filter((block) => structuredFindingText(block).length > 0);
+  const clean = normalizeStructuredFindings(blocks).filter(hasFindingContent);
   if (clean.length > 0) {
     next[STRUCTURED_FINDINGS_SETTINGS_KEY] = clean;
   } else {
@@ -1077,9 +1087,15 @@ export function matchStructuredFindingsByIds(
   );
   if (requested.size === 0) return [];
 
-  return clean.filter(
-    (block) => requested.has(block.id) || requested.has(slugifyFindingId(block.title)),
-  );
+  // A repeated title can be another report's exact ID. Only fall back to a
+  // title when there is no exact ID and the title identifies a single report.
+  const ids = new Set(clean.map(block => block.id));
+  return clean.filter(block => {
+    if (requested.has(block.id)) return true;
+    const alias = slugifyFindingId(block.title);
+    return requested.has(alias) && !ids.has(alias) &&
+      clean.filter(other => slugifyFindingId(other.title) === alias).length === 1;
+  });
 }
 
 export interface StructuredFindingEntry {
