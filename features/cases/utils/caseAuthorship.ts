@@ -11,6 +11,46 @@ export function getCaseCreatorUserId(settings: unknown): string | null {
   return typeof value === "string" && UUID_PATTERN.test(value) ? value : null;
 }
 
+function toValidTimestamp(value: unknown): { iso: string; ms: number } | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (Number.isNaN(ms)) return null;
+  return { iso: trimmed, ms };
+}
+
+/**
+ * Resolves the most recent edit timestamp for a case from `cases.settings.lastEditedAt`
+ * (or `updatedAt`) and the database `cases.updated_at` column when present.
+ */
+export function getCaseLastEditedAt(settings: unknown, dbUpdatedAt?: string | null): string | undefined {
+  const record = asRecord(settings);
+  const candidates = [
+    toValidTimestamp(record.lastEditedAt),
+    toValidTimestamp(record.updatedAt),
+    toValidTimestamp(dbUpdatedAt),
+  ].filter((c): c is { iso: string; ms: number } => c !== null);
+
+  if (candidates.length === 0) return undefined;
+  candidates.sort((a, b) => b.ms - a.ms);
+  return candidates[0].iso;
+}
+
+/**
+ * Stamps `lastEditedAt` onto a shallow copy of `cases.settings` without
+ * altering existing settings or requiring a database schema migration.
+ */
+export function withCaseLastEditedAt(
+  settings: unknown,
+  isoTimestamp: string = new Date().toISOString(),
+): Record<string, unknown> {
+  return {
+    ...asRecord(settings),
+    lastEditedAt: isoTimestamp,
+  };
+}
+
 function explicitSourceValue(details: unknown, label: "Author" | "Institution"): string {
   if (typeof details !== "string") return "";
   const header = details.slice(0, 6000);

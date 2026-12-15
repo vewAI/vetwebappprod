@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { getCaseAuthorDetails, getCaseCreatorUserId, moveCaseAuthorFields, prepareCaseSettings } from "../caseAuthorship";
+import {
+  getCaseAuthorDetails,
+  getCaseCreatorUserId,
+  getCaseLastEditedAt,
+  moveCaseAuthorFields,
+  prepareCaseSettings,
+  withCaseLastEditedAt,
+} from "../caseAuthorship";
 
 const creator = "11111111-1111-4111-8111-111111111111";
 const editor = "22222222-2222-4222-8222-222222222222";
@@ -43,6 +50,37 @@ describe("clinical case author and institution", () => {
     expect(getCaseAuthorDetails({}, "Author\n\nDate / version\n\nClinical reviewer\n\n[Enter]\n\n2026\n\nPending").authorName).toBe("");
     expect(getCaseAuthorDetails({}, "1.1  Author name and institution\n\nMarco Duz; University of Nottingham.\n\n1.2 Case title")).toEqual({
       authorName: "Marco Duz", institutionName: "University of Nottingham.",
+    });
+  });
+});
+
+describe("case last-edited timestamp", () => {
+  it("resolves the latest valid timestamp across settings.lastEditedAt and DB updated_at", () => {
+    expect(getCaseLastEditedAt({}, null)).toBeUndefined();
+    expect(getCaseLastEditedAt({}, "2026-12-10T09:00:00Z")).toBe("2026-12-10T09:00:00Z");
+    expect(
+      getCaseLastEditedAt(
+        { lastEditedAt: "2026-12-15T14:10:00Z" },
+        "2026-12-10T09:00:00Z",
+      ),
+    ).toBe("2026-12-15T14:10:00Z");
+    expect(
+      getCaseLastEditedAt(
+        { lastEditedAt: "2026-12-10T09:00:00Z" },
+        "2026-12-15T14:10:00Z",
+      ),
+    ).toBe("2026-12-15T14:10:00Z");
+  });
+
+  it("stamps lastEditedAt without dropping existing settings", () => {
+    const stamped = withCaseLastEditedAt(
+      { createdByUserId: creator, authorName: "Marco Duz" },
+      "2026-12-15T14:12:00Z",
+    );
+    expect(stamped).toEqual({
+      createdByUserId: creator,
+      authorName: "Marco Duz",
+      lastEditedAt: "2026-12-15T14:12:00Z",
     });
   });
 });

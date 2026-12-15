@@ -16,6 +16,7 @@ export type Case = {
     tags?: string[]
     isPublished?: boolean
     createdAt?: string
+    updatedAt?: string
     creatorUserId?: string
     creatorName?: string
     authorName?: string

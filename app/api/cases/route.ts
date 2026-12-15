@@ -19,7 +19,7 @@ import {
   scrubConflictingSpeciesStrings,
 } from "@/features/cases/services/caseCompletion";
 import { requireUser } from "@/app/api/_lib/auth";
-import { moveCaseAuthorFields, prepareCaseSettings } from "@/features/cases/utils/caseAuthorship";
+import { moveCaseAuthorFields, prepareCaseSettings, withCaseLastEditedAt } from "@/features/cases/utils/caseAuthorship";
 import {
   hydrateCasePersonaInstructionFields,
   moveCasePersonaInstructionFields,
@@ -444,9 +444,11 @@ export async function POST(req: Request) {
     if (existingCaseError) {
       return NextResponse.json({ error: existingCaseError.message }, { status: 500 });
     }
-    body["settings"] = prepareCaseSettings(body["settings"], existingCase?.settings, auth.user.id, !existingCase);
+    const preparedSettings = prepareCaseSettings(body["settings"], existingCase?.settings, auth.user.id, !existingCase);
+    body["settings"] = existingCase ? withCaseLastEditedAt(preparedSettings) : preparedSettings;
     if (existingCase?.created_at) body["created_at"] = existingCase.created_at;
     else delete body["created_at"];
+    delete body["updated_at"];
 
     // Upsert into Supabase: insert if new, update if exists (based on id conflict)
     // This prevents duplicate key errors when saving a case that already exists
@@ -672,6 +674,7 @@ export async function PUT(req: Request) {
 
     body = normalizeCaseBody(body);
     delete body.created_at;
+    delete body.updated_at;
 
     // Enforce species-specialized nurse invariant when updating a case with Veterinary Nurse selected
     const putIncludesNurse = Boolean(selectedRoles && selectedRoles.includes("veterinary-nurse"));
@@ -692,31 +695,33 @@ export async function PUT(req: Request) {
       body["settings"] = currentSettings;
     }
 
-    if (Object.prototype.hasOwnProperty.call(body, "settings")) {
-      const { data: existingCase, error: existingCaseError } = await supabase
-        .from("cases")
-        .select("settings")
-        .eq("id", String(body.id))
-        .maybeSingle();
-      if (existingCaseError) {
-        return NextResponse.json({ error: existingCaseError.message }, { status: 500 });
-      }
-      const submittedSettingsSnapshot = body.settings;
-      const mergedSettings = prepareCaseSettings(submittedSettingsSnapshot, existingCase?.settings, auth.user.id, false);
-      if (
-        explicitKnowledgeBaseSubmitted &&
-        !hasCaseKnowledgeBaseContent(readCaseKnowledgeBase(submittedSettingsSnapshot))
-      ) {
-        delete mergedSettings[CASE_KNOWLEDGE_BASE_SETTINGS_KEY];
-      }
-      if (
-        explicitStructuredFindingsSubmitted &&
-        readStructuredFindings(submittedSettingsSnapshot).length === 0
-      ) {
-        delete mergedSettings["structured_findings"];
-      }
-      body.settings = mergedSettings;
+    const { data: existingCase, error: existingCaseError } = await supabase
+      .from("cases")
+      .select("settings")
+      .eq("id", String(body.id))
+      .maybeSingle();
+    if (existingCaseError) {
+      return NextResponse.json({ error: existingCaseError.message }, { status: 500 });
     }
+    const submittedSettingsSnapshot = Object.prototype.hasOwnProperty.call(body, "settings")
+      ? body.settings
+      : {};
+    const mergedSettings = withCaseLastEditedAt(
+      prepareCaseSettings(submittedSettingsSnapshot, existingCase?.settings, auth.user.id, false),
+    );
+    if (
+      explicitKnowledgeBaseSubmitted &&
+      !hasCaseKnowledgeBaseContent(readCaseKnowledgeBase(submittedSettingsSnapshot))
+    ) {
+      delete mergedSettings[CASE_KNOWLEDGE_BASE_SETTINGS_KEY];
+    }
+    if (
+      explicitStructuredFindingsSubmitted &&
+      readStructuredFindings(submittedSettingsSnapshot).length === 0
+    ) {
+      delete mergedSettings["structured_findings"];
+    }
+    body.settings = mergedSettings;
 
     // Try to update the row
     console.log(`[cases PUT] Calling supabase.update for case id="${body.id}"`);

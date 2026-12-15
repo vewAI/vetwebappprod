@@ -1,7 +1,7 @@
 import { supabase } from "@/lib/supabase";
 import type { Case } from "../models/case";
 import { normalizeCaseMedia } from "@/features/cases/models/caseMedia";
-import { getCaseAuthorDetails, getCaseCreatorUserId } from "@/features/cases/utils/caseAuthorship";
+import { getCaseAuthorDetails, getCaseCreatorUserId, getCaseLastEditedAt } from "@/features/cases/utils/caseAuthorship";
 import { getCasePersonaInstructions, getCaseSelectedPersonaRoles } from "@/features/cases/utils/casePersonaFields";
 import { readStructuredFindings } from "@/features/cases/models/structuredFindings";
 import { formatCaseKnowledgeBaseForPrompt } from "@/features/cases/models/caseKnowledgeBase";
@@ -22,6 +22,7 @@ type DbCase = {
   tags?: string[] | null;
   is_published?: boolean | null;
   created_at?: string | null;
+  updated_at?: string | null;
   settings?: unknown;
   media?: unknown;
   owner_background?: string | null;
@@ -287,6 +288,7 @@ export function mapDbCaseToCase(dbCase: DbCase): Case {
     tags: dbCase.tags ?? [],
     isPublished: dbCase.is_published ?? false,
     createdAt: dbCase.created_at ?? undefined,
+    updatedAt: getCaseLastEditedAt(dbCase.settings, dbCase.updated_at),
     creatorUserId: getCaseCreatorUserId(dbCase.settings) ?? undefined,
     ...getCaseAuthorDetails(dbCase.settings, dbCase.details),
     media: normalizeCaseMedia(dbCase.media).filter(item => item.trigger !== "result"),

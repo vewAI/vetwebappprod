@@ -4,6 +4,7 @@ import { requireAdmin, requireUser } from "@/app/api/_lib/auth";
 import { caseConfig } from "@/features/config/case-config";
 import { resolveChatPersonaRoleKey } from "@/features/chat/utils/persona-guardrails";
 import { publicStageSettings, validateRecheckOutcomes } from "@/features/stages/recheckPlan";
+import { withCaseLastEditedAt } from "@/features/cases/utils/caseAuthorship";
 import {
   resolveCaseStageDurationsSeconds,
   resolveExplicitStageDurationSeconds,
@@ -254,6 +255,23 @@ export async function PUT(request: NextRequest, context: RouteContext) {
   const { data, error } = await supabase.from("case_stages").insert(rows).select("*").order("sort_order", { ascending: true });
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  // Record the case edit timestamp non-blockingly so Review and Edit Cases reflects stage edits.
+  try {
+    const { data: existingCase } = await supabase
+      .from("cases")
+      .select("settings")
+      .eq("id", caseId)
+      .maybeSingle();
+    if (existingCase) {
+      await supabase
+        .from("cases")
+        .update({ settings: withCaseLastEditedAt(existingCase.settings) })
+        .eq("id", caseId);
+    }
+  } catch {
+    // non-blocking
   }
 
   return NextResponse.json({ stages: data ?? [], count: data?.length ?? 0 });

@@ -16,7 +16,7 @@ import { SortHeader } from "@/features/navigation/components/sort-header";
 import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
 
-type CaseSortKey = "case" | "species" | "discipline" | "difficulty" | "time" | "published" | "author" | "institution" | "created";
+type CaseSortKey = "case" | "species" | "discipline" | "difficulty" | "time" | "published" | "author" | "institution" | "created" | "edited";
 
 const difficultyRank: Record<string, number> = { Easy: 1, Medium: 2, Hard: 3 };
 const caseDateFormatter = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "Europe/London" });
@@ -120,6 +120,10 @@ export function CaseLibrary({
       if (key === "author") return caseItem.authorName ?? "";
       if (key === "institution") return caseItem.institutionName ?? "";
       if (key === "created") return caseItem.createdAt ?? "";
+      if (key === "edited") {
+        const ms = caseItem.updatedAt ? Date.parse(caseItem.updatedAt) : NaN;
+        return Number.isNaN(ms) ? 0 : ms;
+      }
       return caseItem.estimatedTime;
     },
     { key: "case", dir: "asc" },
@@ -168,7 +172,7 @@ export function CaseLibrary({
       <StickyTableContainer
         ariaLabel={title}
         minWidthClassName={
-          showAuthorship ? "min-w-[1300px]" : showPublished ? "min-w-[840px]" : canTest ? "min-w-[840px]" : "min-w-[720px]"
+          showAuthorship ? "min-w-[1440px]" : showPublished ? "min-w-[840px]" : canTest ? "min-w-[840px]" : "min-w-[720px]"
         }
       >
         <Table>
@@ -182,6 +186,7 @@ export function CaseLibrary({
                   {showAuthorship ? <SortHeader label="Author" column="author" sort={sort} onSort={toggle} /> : null}
                   {showAuthorship ? <SortHeader label="Institution" column="institution" sort={sort} onSort={toggle} /> : null}
                   {showAuthorship ? <SortHeader label="Date created" column="created" sort={sort} onSort={toggle} /> : null}
+                  {showAuthorship ? <SortHeader label="Date edited" column="edited" sort={sort} onSort={toggle} /> : null}
                   {showPublished ? <SortHeader label="Published" column="published" sort={sort} onSort={toggle} /> : null}
                   {canTest ? <TableCell isHeader className="px-4 py-3 text-start text-theme-xs font-medium text-gray-500">Test</TableCell> : null}
                 </TableRow>
@@ -190,7 +195,7 @@ export function CaseLibrary({
                 {loading ? (
                   <TableRow>
                     <TableCell
-                      colSpan={5 + (showPublished ? 1 : 0) + (showAuthorship ? 3 : 0) + (canTest ? 1 : 0)}
+                      colSpan={5 + (showPublished ? 1 : 0) + (showAuthorship ? 4 : 0) + (canTest ? 1 : 0)}
                       className="px-5 py-8 text-center text-theme-sm text-gray-500 dark:text-gray-400"
                     >
                       Loading cases...
@@ -199,7 +204,7 @@ export function CaseLibrary({
                 ) : visibleCases.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={5 + (showPublished ? 1 : 0) + (showAuthorship ? 3 : 0) + (canTest ? 1 : 0)}
+                      colSpan={5 + (showPublished ? 1 : 0) + (showAuthorship ? 4 : 0) + (canTest ? 1 : 0)}
                       className="px-5 py-8 text-center text-theme-sm text-gray-500 dark:text-gray-400"
                     >
                       No cases match these filters.
@@ -267,6 +272,13 @@ export function CaseLibrary({
                             {caseItem.createdAt && !Number.isNaN(Date.parse(caseItem.createdAt))
                               ? caseDateFormatter.format(new Date(caseItem.createdAt))
                               : "Unknown"}
+                          </TableCell>
+                        ) : null}
+                        {showAuthorship ? (
+                          <TableCell className="px-4 py-3 text-theme-sm text-gray-500 dark:text-gray-400">
+                            {caseItem.updatedAt && !Number.isNaN(Date.parse(caseItem.updatedAt))
+                              ? caseDateFormatter.format(new Date(caseItem.updatedAt))
+                              : "—"}
                           </TableCell>
                         ) : null}
                         {showPublished ? (
