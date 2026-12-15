@@ -91,6 +91,10 @@ export function usePersonaSwitcher(
       ownerBackground,
       personaCaseInstructions,
       hasClinicalDataTeam,
+      hasYardManager: (caseItem.selectedPersonaRoles?.length
+        ? caseItem.selectedPersonaRoles
+        : stages.map(stage => resolveLivePersonaRoleKey(stage))
+      ).some(role => extractPersonaClass(role, personaDirectory[role]?.metadata ?? null) === "producer"),
       persona: personaEntry
         ? {
             displayName: personaEntry.displayName,

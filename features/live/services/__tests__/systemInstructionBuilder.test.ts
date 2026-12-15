@@ -25,6 +25,27 @@ const stage: Stage = {
 };
 
 describe("buildPersonaSystemInstruction", () => {
+  it("refers yard-wide concerns only to an available equine yard manager", () => {
+    const owner = (selectedPersonaRoles: string[], species = "Horse") =>
+      buildPersonaSystemInstruction({
+        caseItem: { ...caseItem, species, category: species, selectedPersonaRoles },
+        stage, personaRoleKey: "owner",
+      }).systemInstruction;
+    const referral = "speak to the yard manager about the other horses";
+    expect(owner(["owner", "producer-yard"])).toContain(referral);
+    expect(owner(["owner", "veterinary-nurse"])).not.toContain(referral);
+    expect(owner(["owner", "producer-yard"], "Cattle")).not.toContain(referral);
+  });
+
+  it("keeps the yard manager from suggesting the student's next measure", () => {
+    const { systemInstruction } = buildPersonaSystemInstruction({
+      caseItem, stage, personaRoleKey: "producer-yard",
+    });
+    expect(systemInstruction).toContain("Never volunteer a solution");
+    expect(systemInstruction).toContain("Only after the student proposes a specific measure");
+    expect(systemInstruction).not.toContain("speak to the yard manager about the other horses");
+  });
+
   it.each(["owner", "veterinary-nurse", "lab-technician"])(
     "includes the British accent directive for %s",
     (personaRoleKey) => {

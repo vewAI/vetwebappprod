@@ -116,7 +116,7 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
   async function lookup(
     blocks: StructuredFindingBlock[], tests: string[], reportIds: string[] = [],
     physical = "", physicalParameters: string[] = [],
-    options: { media?: unknown[]; stageIndex?: number; workup?: boolean; revealedFindings?: FindingItem[] } = {},
+    options: { media?: unknown[]; stageIndex?: number; workup?: boolean; revealedFindings?: FindingItem[]; studentRequest?: string } = {},
   ): Promise<{ items: FindingItem[]; blockedByStage: string[]; heldForWorkup: unknown[] }> {
     const db = makeMockDb({
       id: "case-kb-1", species: "equine", difficulty: options.workup ? "Easy" : "Hard", media: options.media,
@@ -129,7 +129,7 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
       method: "POST",
       body: JSON.stringify({
         caseId: "case-kb-1", stageId: "s", stageIndex: options.stageIndex ?? 1, isToolCall: true,
-        enforceWorkupOrder: options.workup, revealedFindings: options.revealedFindings,
+        enforceWorkupOrder: options.workup, revealedFindings: options.revealedFindings, studentRequest: options.studentRequest,
         stageType: physical ? "physical" : "laboratory", personaRoleKey: "veterinary-nurse", ...query,
       }),
     }));
@@ -352,6 +352,85 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
     const { items } = await lookup(cards, ["PCR"]);
     expect(items.map(i => i.value)).toEqual(["20", "21", "22"]);
     expect(items.map(i => i.label)).toEqual(cards.map(c => c.title + " (Ct value)"));
+  });
+
+  const combinedSwab = {
+    id: "swab", title: "Nasopharyngeal swab", content: "",
+    rows: [
+      { label: "Streptococcus equi (Ct value)", value: "24.5" },
+      { label: "Influenza", value: "Negative" },
+      { label: "EHV-1/4", value: "Negative" },
+      { label: "Bacterial culture", value: "Culture report" },
+    ],
+  };
+
+  it.each(["Nasopharyngeal swab", "Nasopharyngeal swab PCR and culture"])(
+    "shows only three PCR rows from a mixed report titled %s", async title => {
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { TestResultsPanel } = await import("@/features/live/components/test-results-panel");
+      const { items } = await lookup([{ ...combinedSwab, title }], ["PCR"], ["swab"], "", [], { workup: true });
+      const findings = items.map(item => ({ ...item, revealedAt: 1, stageIndex: 1 }));
+      const el = document.createElement("div");
+      el.innerHTML = renderToStaticMarkup(<TestResultsPanel findings={findings} defaultOpen />);
+      expect(el.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+      expect(el.querySelector("h3")?.textContent).toContain("PCR");
+      expect(el.querySelectorAll("tbody tr")).toHaveLength(3);
+      expect(el.textContent).not.toMatch(/culture|bacteriology/i);
+      const panels = groupFindingsIntoPanels(items.map(item => ({ ...item, revealedAt: 1 })));
+      expect(panels.map(p => p.tabLabel)).toEqual(["PCR"]);
+      expect(panels[0].items.map(i => i.label).sort()).toEqual(combinedSwab.rows.slice(0, 3).map(r => r.label).sort());
+    },
+  );
+
+  it("releases culture separately or alongside PCR only when requested", async () => {
+    const culture = await lookup([combinedSwab], ["Culture"], ["swab"]);
+    expect(culture.items.map(i => [i.panelTitle, i.value])).toEqual([["Bacteriology", "Culture report"]]);
+    const both = await lookup([combinedSwab], ["PCR", "Culture"], ["swab"]);
+    expect(both.items.map(i => i.panelTitle)).toEqual(["PCR", "PCR", "PCR", "Bacteriology"]);
+  });
+
+  it("honours the student's PCR request if the nurse tool adds a culture ID", async () => {
+    const cards = [...respiratoryPcr, { id: "culture", title: "Bacteriology", content: "Result: Culture report", mediaIds: ["plate"] }];
+    const { items } = await lookup(cards, ["PCR", "Culture"], ["strangles_pcr", "culture"], "", [],
+      { studentRequest: "Please send a nasopharyngeal swab for Strep equi PCR",
+        media: [{ id: "plate", type: "image", trigger: "result", url: "https://example.org/culture.jpg" }] });
+    expect(items.map(i => i.panelTitle)).toEqual(["PCR", "PCR", "PCR"]);
+  });
+
+  it("keeps separate EHV targets together and does not treat nasal discharge as a discharge timepoint", async () => {
+    const card = { ...combinedSwab, title: "Nasal discharge swab PCR", rows: [
+      ...combinedSwab.rows.slice(0, 2), { label: "EHV-1", value: "Negative" }, { label: "EHV-4", value: "Negative" },
+    ] };
+    const { items } = await lookup([card], [], ["swab"]);
+    expect(items.map(i => i.panelTitle)).toEqual(["PCR", "PCR", "PCR", "PCR"]);
+  });
+
+  it("does not infer a culture order from a shared report ID alone", async () => {
+    const { items } = await lookup([{ ...combinedSwab, title: "Nasopharyngeal swab PCR and culture" }], [], ["swab"]);
+    expect(items.map(i => i.panelTitle)).toEqual(["PCR", "PCR", "PCR"]);
+  });
+
+  it("recognises a swab with Ct in the authored value and no PCR in its title", async () => {
+    const swab = { ...combinedSwab, rows: [
+      { label: "S. equi", value: "Positive (Ct 24.5)" }, ...combinedSwab.rows.slice(1),
+    ] };
+    const { items } = await lookup([swab], ["nasopharyngeal swab for PCR"]);
+    expect(items.map(i => i.panelTitle)).toEqual(["PCR", "PCR", "PCR"]);
+    expect(items[0].value).toBe("Positive (Ct 24.5)");
+  });
+
+  it("accepts culture alone by name on a mixed swab without an ID", async () => {
+    const { items } = await lookup([combinedSwab], ["nasopharyngeal swab for culture"]);
+    expect(items.map(i => i.value)).toEqual(["Culture report"]);
+  });
+
+  it("keeps separate EHV-1 and EHV-4 cards with the same respiratory sample", async () => {
+    const cards = [respiratoryPcr[0], respiratoryPcr[2],
+      { id: "ehv1", title: "EHV-1 PCR", content: "Result: Negative" },
+      { id: "ehv4", title: "EHV-4 PCR", content: "Result: Negative" },
+    ];
+    const { items } = await lookup(cards, [], ["strangles_pcr"]);
+    expect(items.map(i => i.panelTitle)).toEqual(["PCR", "PCR", "PCR", "PCR"]);
   });
 
   it("keeps PCR reports distinct with stable identities across requests", async () => {

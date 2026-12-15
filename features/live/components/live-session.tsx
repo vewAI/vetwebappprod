@@ -1283,6 +1283,11 @@ export function LiveSession({
               isToolCall: true,
               requestedReportIds: query.requestedReportIds,
               requestedDiagnosticTests: query.requestedDiagnosticTests,
+              // The tool can echo a combined report title. Only the current student turn
+              // can disambiguate the requested assay, never a previous nurse exchange.
+              studentRequest: latestMessagesRef.current.at(-1)?.id === turnMsgId &&
+                latestMessagesRef.current.at(-1)?.stageIndex === requestStageIndex
+                ? stageClinicalMsgs.at(-1)?.content : undefined,
               userText: query.userText,
               latestUserText: query.latestUserText,
               stageType: resolveLiveStageType(stageSnapshot),

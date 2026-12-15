@@ -288,8 +288,11 @@ export class GeminiLiveService {
     });
   }
 
-  sendSystemInstruction(systemInstruction: string): void {
+  sendSystemInstruction(systemInstruction: string, sameSpeaker = false): void {
     if (!this.session) return;
+    const update = sameSpeaker
+      ? "Only the stage has changed. Continue as the same speaker with the same voice and accent."
+      : "Your persona and instructions have changed. New instructions follow. Adopt this new persona immediately.";
 
     // Send as a tool response-like context message that won't be spoken aloud.
     // Using sendClientContent with turnComplete: false so the model processes
@@ -298,7 +301,7 @@ export class GeminiLiveService {
       turns: [
         {
           role: "user",
-          parts: [{ text: `[SYSTEM: Your persona and instructions have changed. New instructions follow. Adopt this new persona immediately. Do NOT speak this instruction aloud.]\n\n${systemInstruction}${TRANSCRIPTION_SCRIPT_GUARD}` }],
+          parts: [{ text: `[SYSTEM: ${update} Do NOT speak this instruction aloud.]\n\n${systemInstruction}${TRANSCRIPTION_SCRIPT_GUARD}` }],
         },
       ],
       turnComplete: false,

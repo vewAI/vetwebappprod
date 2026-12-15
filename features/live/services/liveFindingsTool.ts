@@ -226,6 +226,7 @@ export function buildNurseFindingsToolDeclarations(params: {
   }
 
   if (stagePermissions.allowDiagnostics) {
+    descParts.push("PCR and bacterial culture are separate orders even on one swab. For a shared report ID, also pass the requested assay in diagnostic_tests. Never add culture or bacteriology to a PCR-only request.");
     properties.diagnostic_tests = {
       type: "ARRAY",
       description:

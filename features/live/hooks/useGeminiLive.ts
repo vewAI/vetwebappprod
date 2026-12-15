@@ -713,7 +713,7 @@ export function useGeminiLive(
             setStatus("error");
           });
       } else if (serviceRef.current?.isConnected) {
-        serviceRef.current.sendSystemInstruction(persona.systemInstruction);
+        serviceRef.current.sendSystemInstruction(persona.systemInstruction, prev?.roleKey === persona.roleKey);
         if (conversationContext) {
           serviceRef.current.sendConversationContext(conversationContext);
         }

@@ -714,7 +714,7 @@ export function extractRepeatQualifier(text: string): RepeatQualifier | null {
           parts.push(n !== null ? `${base} ${n}` : base);
           slugs.push(n !== null ? `${base.toLowerCase().replace(/[^a-z]/g, "_")}_${n}` : base.toLowerCase().replace(/[^a-z]/g, "_"));
           sortKey = 500 + (n ?? 1) * 10;
-        } else if (/\bdischarge\b/i.test(raw)) {
+        } else if (/\bdischarge\b/i.test(raw.replace(/\bnasal\s+discharge\b/gi, ""))) {
           parts.push("Discharge");
           slugs.push("discharge");
           sortKey = 900;

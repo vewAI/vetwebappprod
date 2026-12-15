@@ -45,6 +45,20 @@ describe("Live voice VAD, audioStreamEnd, prompt patience & species normal simul
     });
   });
 
+  it("preserves the speaker on a stage update and still changes roles on a real handoff", async () => {
+    const sendClientContent = vi.fn();
+    mockLiveConnect.mockResolvedValueOnce({ sendClientContent, close: mockClose });
+    const service = new GeminiLiveService({ onEvent: vi.fn() });
+    await service.connect("ephemeral-token", "Owner", "Aoede");
+    service.sendSystemInstruction("New stage", true);
+    service.sendSystemInstruction("Manager", false);
+    const [stage, handoff] = sendClientContent.mock.calls.map(([msg]) => msg.turns[0].parts[0].text);
+    expect(stage).toContain("same voice and accent");
+    expect(stage).not.toContain("Adopt this new persona");
+    expect(handoff).toContain("Adopt this new persona");
+    service.disconnect();
+  });
+
   it("assigns a longer thinking-pause silence window to the Veterinary Tutor than clinical/owner personas", () => {
     expect(getSilenceDurationForRole("veterinarian")).toBe(TUTOR_SILENCE_DURATION_MS);
     expect(getSilenceDurationForRole("veterinarian-tutor")).toBe(TUTOR_SILENCE_DURATION_MS);

@@ -324,6 +324,7 @@ import {
 } from "@/features/cases/utils/casePersonaFields";
 import { sanitizeTeachingMetaRow } from "@/features/live/utils/lessonMetaText";
 import {
+  isCultureTest,
   isDeferredStructuredBlock,
   isGenericSingleFindingBlock,
   isStructuredBlockAvailableAtStage,
@@ -2487,6 +2488,26 @@ export async function POST(request: Request) {
     const positiveQuery = stripNegatedClauses(activeQuery);
     const positiveSemanticQuery = stripNegatedClauses(semanticQuery);
 
+    // A report ID identifies a specimen, not permission to release every assay on it.
+    // Use the student's actual words to narrow the tool's selection, never to unlock a report.
+    const studentRequest = isToolCall && typeof body?.studentRequest === "string"
+      ? panelQuery(stripNegatedClauses(body.studentRequest.slice(0, 1200))) : "";
+    const assayNames = panelQuery(requestedDiagnosticTests.join(", "));
+    const namesAssay = (text: string) => /\bq?pcr\b/i.test(text) || isCultureTest(text);
+    // A shared swab ID alone defaults to PCR. A dedicated culture ID is still an order.
+    const selectedSwab = isToolCall && [...pcrCards].some(b => requestedReportIds.includes(b.id));
+    const orderedAssays = selectedSwab
+      ? structuredFindings.filter(b => requestedReportIds.includes(b.id))
+          .map(b => pcrCards.has(b) ? "PCR" : b.title).join(", ")
+      : positiveSemanticQuery;
+    const assayRequest = [studentRequest, assayNames, orderedAssays].find(namesAssay) ?? "";
+    const wantsPcr = /\bq?pcr\b/i.test(assayRequest);
+    const wantsCulture = isCultureTest(assayRequest);
+    const pcrOnly = wantsPcr && !wantsCulture;
+    const cultureOnly = wantsCulture && !wantsPcr;
+    const unrequestedCulture = (block: StructuredFindingBlock) =>
+      pcrOnly && !pcrCards.has(block) && isCultureTest(block.title) && !/\bq?pcr\b/i.test(block.title);
+
     // Fast path: pure availability inquiry with no specific test named reveals nothing
     const semanticDiagKeys = findMatchingSynonymKeys(positiveSemanticQuery, DIAG_SYNONYMS);
     const semanticPhysKeys = parseRequestedKeys(positiveSemanticQuery).canonical;
@@ -2691,7 +2712,8 @@ export async function POST(request: Request) {
       }
     }
 
-    const requested = parseRequestedKeys(positiveQuery);
+    const requested = parseRequestedKeys(isToolCall && wantsPcr
+      ? positiveQuery.replace(/\bnasal\s+discharge\s+swab\b/gi, "swab") : positiveQuery);
     const allowedPhysKeys = new Set(Object.keys(PHYS_SYNONYMS));
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
     // Bare "auscultation" without a specific organ modifier covers both thoracic and cardiac
@@ -2781,12 +2803,16 @@ export async function POST(request: Request) {
             category: block.title,
           }).id.split("::")[0];
           const blockHasSpecificPanel = SPECIFIC_CANONICAL_PANELS.has(blockBasePanel);
+          const inRespiratoryPanel = pcrCards.has(block);
           for (const entry of structuredFindingEntries([block])) {
+            const cultureRow = isCultureTest(entry.label);
+            if (unrequestedCulture(block) || (pcrOnly && cultureRow)) continue;
+            if (cultureOnly && inRespiratoryPanel && !cultureRow) continue;
             // Preserve the pathogen when separate reports each have a generic "Ct value" row.
             if (pcrCards.has(block) && /^ct(?:\s+value)?$/i.test(entry.label)) {
               entry.label = stripInitialQualifierForStudent(block.title) + " (" + entry.label + ")";
             }
-            if (blockHasSpecificPanel) {
+            if (blockHasSpecificPanel && !(inRespiratoryPanel && cultureRow)) {
               const entryBasePanel = classifyFindingPanel({
                 label: entry.label,
                 source: "diagnostic",
@@ -2850,6 +2876,9 @@ export async function POST(request: Request) {
     }
 
     const userDiagKeys = positiveQuery ? findMatchingSynonymKeys(positiveQuery, DIAG_SYNONYMS) : new Set<string>();
+    // Don't simulate a missing result for an assay deliberately withheld above.
+    if (pcrOnly) userDiagKeys.delete("bacteriology");
+    if (cultureOnly) userDiagKeys.delete("pcr_serology");
     const isBloodwork = positiveQuery ? isGeneralBloodworkRequest(positiveQuery) : false;
 
     // Recover authored DB records from the Nurse's declarative reply ONLY when:
@@ -3251,7 +3280,7 @@ export async function POST(request: Request) {
         .filter(file => file.trigger === "result")
         .map(file => [file.id, resultMediaFile(file)]));
       for (const block of structuredMatchedBlocks) {
-        if (!block.mediaIds?.length || isDeferredStructuredBlock(block)) continue;
+        if (!block.mediaIds?.length || isDeferredStructuredBlock(block) || unrequestedCulture(block)) continue;
         const files = block.mediaIds.map(id => library.get(id)).filter((file): file is ResultMedia => !!file);
         const key = "diag:media:" + block.id;
         if (files.length) filesByKey.set(key, files);
@@ -3574,11 +3603,12 @@ export async function POST(request: Request) {
           if (refHit?.range) refRange = refHit.range;
         }
       }
-      const isPcrReport = item.source === "diagnostic" && item.category && pcrTitles.has(item.category);
+      const respiratoryReport = item.source === "diagnostic" && item.category && pcrTitles.has(item.category);
+      // Classify the assay once per specimen. The individual row names remain unchanged.
       const panel = classifyFindingPanel({
-        label: normalizedRow.label,
+        label: respiratoryReport ? (isCultureTest(item.label) ? "Culture" : "PCR") : normalizedRow.label,
         source: item.source,
-        category: isPcrReport ? item.category + " PCR" : item.category,
+        category: item.category,
       });
       const abnormalFlag = evaluateAbnormalFlag(split.value, refRange, item.simulated);
       const nextEnriched: FindingItem = {

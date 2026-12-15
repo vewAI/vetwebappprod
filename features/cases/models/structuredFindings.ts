@@ -881,19 +881,27 @@ export function isDeferredStructuredBlock(
 
 const RESPIRATORY_PCR_TARGETS = [
   /\b(?:strangles|(?:strep(?:tococcus)?|s)\.?\s*equi)\b/i,
-  /\b(?:ehv|(?:equine\s+)?herpes\s*virus|herpes)\b(?![-\s]*[235])/i,
+  /\b(?:ehv[14]?|(?:equine\s+)?herpes\s*virus|herpes)\b(?![-\s]*[235])/i,
   /\b(?:influenza|equine\s+flu|eiv)\b/i,
 ];
-const OTHER_SPECIMEN = /\b(?:guttural|pouch|lavage|wash|aspirat\w*|lymph|blood|serum|bal|balf|csf|urine|fa?ecal|tissue|culture|serolog\w*)\b/i;
+const OTHER_SPECIMEN = /\b(?:guttural|pouch|lavage|wash|aspirat\w*|lymph|blood|serum|bal|balf|csf|urine|fa?ecal|tissue|serolog\w*)\b/i;
+
+export function isCultureTest(text: string): boolean {
+  return /\b(?:cultures?|bacteriolog\w*|antibiogram|sensitivity|susceptibility|c\s*(?:&|and)\s*s)\b/i.test(text);
+}
 
 /** A complete authored respiratory screen can be a single report or separate cards. */
 export function respiratoryPcrPanels(blocks: StructuredFindingBlock[]): StructuredFindingBlock[][] {
-  const groups = new Map<string, { cards: StructuredFindingBlock[]; targets: number[] }>();
+  const groups = new Map<string, { cards: StructuredFindingBlock[]; targets: string[] }>();
   for (const block of blocks) {
     if (!/\b(?:q?pcr|(?:nasopharyngeal|nasal)\s+swab|respiratory\s+panel)\b/i.test(block.title)) continue;
-    const labels = [block.title, ...structuredFindingEntries([block]).map(row => row.label)].join(" ");
-    if (OTHER_SPECIMEN.test(labels) || !/\b(?:q?pcr|ct)\b/i.test(labels)) continue;
-    const targets = RESPIRATORY_PCR_TARGETS.flatMap((pattern, i) => pattern.test(labels) ? [i] : []);
+    // The same swab may also carry a culture row. It is a separate order.
+    const rows = structuredFindingEntries([block]).filter(row => !isCultureTest(row.label));
+    if (!rows.length) continue;
+    const labels = [block.title, ...rows.map(row => row.label)].join(" ");
+    const hasCtValue = rows.some(row => /\bct(?:\s+value)?\s*[:=<>]?\s*\d/i.test(row.value));
+    if (OTHER_SPECIMEN.test(labels) || (!hasCtValue && !/\b(?:q?pcr|ct)\b/i.test(labels))) continue;
+    const targets = respiratoryTargets(labels);
     if (!targets.length) continue;
     const key = [block.availableFromStage ?? 0, extractRepeatQualifier(block.title)?.slug ?? "", block.compartment ?? ""].join(":");
     const group = groups.get(key) ?? { cards: [], targets: [] };
@@ -903,12 +911,30 @@ export function respiratoryPcrPanels(blocks: StructuredFindingBlock[]): Structur
   }
   // Ambiguous duplicate targets may be different specimens. Leave those independent.
   return [...groups.values()]
-    .filter(({ targets }) => targets.length === RESPIRATORY_PCR_TARGETS.length && new Set(targets).size === targets.length)
+    .filter(({ targets }) => targets.includes("strangles") && targets.includes("flu") &&
+      targets.some(t => t.startsWith("ehv")) && new Set(targets).size === targets.length)
     .map(({ cards }) => cards);
 }
 
+function respiratoryTargets(labels: string): string[] {
+  const [strangles, herpes, flu] = RESPIRATORY_PCR_TARGETS;
+  const targets: string[] = [];
+  if (strangles.test(labels)) targets.push("strangles");
+  if (flu.test(labels)) targets.push("flu");
+  if (herpes.test(labels)) {
+    // A single combined EHV report and two separately authored types are both valid.
+    const types = new Set(Array.from(labels.matchAll(/\behv[-\s]*([14])\b/gi), m => m[1]));
+    if (!types.size || /\behv[-\s]*1\s*[/&]\s*4\b/i.test(labels)) {
+      targets.push("ehv1", "ehv4");
+    } else {
+      for (const type of types) targets.push("ehv" + type);
+    }
+  }
+  return targets;
+}
+
 export function requestsRespiratoryPcr(query: string): boolean {
-  return !OTHER_SPECIMEN.test(query) && (
+  return !OTHER_SPECIMEN.test(query) && !isCultureTest(query) && (
     /\brespiratory\s+(?:pcr\s+)?panel\b/i.test(query) ||
     (/\bq?pcr\b/i.test(query) && (
       RESPIRATORY_PCR_TARGETS.some(pattern => pattern.test(query)) ||

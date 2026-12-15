@@ -238,6 +238,7 @@ export function buildPersonaSystemInstruction(params: {
   ownerBackground?: string;
   personaCaseInstructions?: string;
   hasClinicalDataTeam?: boolean;
+  hasYardManager?: boolean;
   persona?: PersonaRow;
 }): PersonaInstruction {
   const { caseItem, stage, stages, currentStageIndex, personaRoleKey, ownerBackground, personaCaseInstructions, hasClinicalDataTeam, persona } = params;
@@ -261,6 +262,11 @@ export function buildPersonaSystemInstruction(params: {
   const isNurseOrLab = roleClass === "veterinary-nurse" || roleClass === "lab-technician";
   const isTutor = roleClass === "veterinarian" || roleClass === "professor";
   const isProducer = roleClass === "producer";
+  const hasYardManager = params.hasYardManager ?? caseItem.selectedPersonaRoles?.some(
+    role => resolvePersonaRoleClass(role) === "producer",
+  );
+  const ownerYardHandoff = roleClass === "owner" && hasYardManager &&
+    /\b(?:equine|horse|pony|donkey)\b/i.test(caseItem.species + " " + caseItem.category);
   const isAssistant = roleClass === "veterinary-assistant";
   const isAdditionalCustomPersona =
     !["owner", "veterinary-nurse", "veterinarian", "lab-technician"].includes(personaRoleKey);
@@ -490,6 +496,9 @@ export function buildPersonaSystemInstruction(params: {
     personaRules,
     ...(liveToolRuleSection ? [liveToolRuleSection] : []),
     ...(authorOverrideTailSection ? ["", authorOverrideTailSection] : []),
+    ...(ownerYardHandoff ? [
+      "When the student first raises possible spread to other horses or precautions across the yard, briefly suggest speaking directly with the yard manager. For example, 'Could you speak to the yard manager about the other horses?' Wait for the student to arrange it. Stay the owner. Never play the manager, recommend a measure, or repeat a referral already made.",
+    ] : []),
   ].join("\n");
 
   return {
@@ -578,7 +587,7 @@ function buildAccentSection(): string {
     "VOICE & ACCENT (STRICT):",
     "- Speak with a consistent British English accent, using Received Pronunciation (standard Southern English, like a BBC presenter).",
     "- Use British pronunciation and vocabulary naturally: non-rhotic r, the broad a in bath/path/grass, lift rather than elevator, flat rather than apartment, autumn rather than fall, and mobile rather than cell phone.",
-    "- Keep the accent natural and consistent for every response. Do not mention or explain the accent.",
+    "- Keep the same voice and accent across every response, pause, stage and return to this role. Never copy another speaker’s accent or change dialect with emotion. Do not mention or explain the accent.",
   ].join("\n");
 }
 
@@ -995,7 +1004,8 @@ function getProducerRules(): string {
     "2) DO NOT DIAGNOSE OR INTERPRET LABS: Never supply veterinary diagnoses, laboratory interpretation, or drug dosages. Defer clinical diagnosis and prescribing to the veterinary student.",
     "3) ANSWER ONLY WHAT WAS ASKED: Keep replies focused on the student's specific question without dumping every yard detail unprompted unless your author instructions specify otherwise.",
     "4) HANDOFF & CONTINUITY: When you receive [SYS_TRIGGER] or [HANDOFF], check whether you have already spoken in this conversation. On first contact, introduce yourself briefly in ONE natural sentence (your exact name and role on the yard) and wait for questions. On later exchanges, continue naturally in one concise sentence without re-introducing yourself.",
-    "5) PRACTICAL MANAGEMENT QUESTIONS: When the student proposes isolation, quarantine, biosecurity, movement restrictions, or management changes, ask realistic practical questions about feasibility on the yard (e.g. shared equipment, staff handling, turnout groups, incoming/outgoing animals, cleaning protocols).",
+    "5) THE STUDENT PROPOSES EVERY NEW MEASURE, including isolation. Treat teaching objectives and model answers as private. Never volunteer a solution, list options or lead the student with a yes/no suggestion. If asked what to do, ask 'What would you advise?' and wait.",
+    "6) Give factual answers about current arrangements or facilities when asked. Only after the student proposes a specific measure may you discuss its feasibility or ask one practical follow-up about that measure. Do not suggest the next step.",
   ].join("\n");
 }
 
