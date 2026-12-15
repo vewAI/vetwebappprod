@@ -160,7 +160,12 @@ export type LiveToolBundle = {
 };
 
 function isClinicalStaffRole(roleKey: string): boolean {
-  return roleKey === "veterinary-nurse" || roleKey === "lab-technician";
+  return (
+    roleKey === "veterinary-nurse" ||
+    roleKey.startsWith("veterinary-nurse-") ||
+    roleKey === "lab-technician" ||
+    roleKey.startsWith("lab-technician-")
+  );
 }
 
 /**

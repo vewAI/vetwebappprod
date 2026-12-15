@@ -23,6 +23,7 @@ import {
   buildNurseFindingsToolDeclarations,
   RELEASE_FINDINGS_TOOL_NAME,
 } from "./liveFindingsTool";
+import type { PersonaClassId } from "@/features/personas/models/personaClass";
 
 function stripExternalLinksAndReferences(text: string): string {
   if (!text || typeof text !== "string") return "";
@@ -134,9 +135,23 @@ type PersonaRow = {
   portraitUrl?: string;
   sex?: string;
   behaviorPrompt?: string;
+  personaClass?: PersonaClassId;
   speciesKnowledge?: string;
   voiceName?: string;
 };
+
+function resolvePersonaRoleClass(roleKey: string, explicitClass?: PersonaClassId): PersonaClassId | null {
+  if (explicitClass) return explicitClass;
+  const key = (roleKey ?? "").trim().toLowerCase();
+  if (key === "veterinarian" || key.startsWith("veterinarian-")) return "veterinarian";
+  if (key === "professor" || key.startsWith("professor-")) return "professor";
+  if (key === "veterinary-nurse" || key.startsWith("veterinary-nurse-")) return "veterinary-nurse";
+  if (key === "lab-technician" || key.startsWith("lab-technician-")) return "lab-technician";
+  if (key === "producer" || key.startsWith("producer-")) return "producer";
+  if (key === "owner" || key.startsWith("owner-")) return "owner";
+  if (key === "veterinary-assistant" || key.startsWith("veterinary-assistant-")) return "veterinary-assistant";
+  return null;
+}
 
 /**
  * Removes laboratory / diagnostic / imaging / final-diagnosis sections from
@@ -227,8 +242,9 @@ export function buildPersonaSystemInstruction(params: {
 }): PersonaInstruction {
   const { caseItem, stage, stages, currentStageIndex, personaRoleKey, ownerBackground, personaCaseInstructions, hasClinicalDataTeam, persona } = params;
 
+  const roleClass = resolvePersonaRoleClass(personaRoleKey, persona?.personaClass);
   const displayName = persona?.displayName ?? personaRoleKey;
-  const roleLabel = getRoleLabel(personaRoleKey);
+  const roleLabel = getRoleLabel(personaRoleKey, roleClass);
   const stageType = getStageType(stage);
 
   const patientContext = [
@@ -242,8 +258,12 @@ export function buildPersonaSystemInstruction(params: {
     .filter(Boolean)
     .join("\n");
 
-  const isNurseOrLab = personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician";
-  const isTutor = isVeterinarianRole(personaRoleKey);
+  const isNurseOrLab = roleClass === "veterinary-nurse" || roleClass === "lab-technician";
+  const isTutor = roleClass === "veterinarian" || roleClass === "professor";
+  const isProducer = roleClass === "producer";
+  const isAssistant = roleClass === "veterinary-assistant";
+  const isAdditionalCustomPersona =
+    !["owner", "veterinary-nurse", "veterinarian", "lab-technician"].includes(personaRoleKey);
   const tutorDelegatesDataToNurse = isTutor && Boolean(hasClinicalDataTeam);
   const isNonOwnerTutorCase = isNonOwnerTutorTeamRoles(caseItem.selectedPersonaRoles);
   const hasTutorInCase =
@@ -256,9 +276,9 @@ export function buildPersonaSystemInstruction(params: {
   const customBehaviorPrompt = typeof persona?.behaviorPrompt === "string" ? persona.behaviorPrompt.trim() : "";
   const behaviorSection = customBehaviorPrompt
     ? `\nINNATE PERSONA BEHAVIOUR (author-configured — overrides generic default role templates below):\n${customBehaviorPrompt}`
-    : getDefaultBehavior(personaRoleKey);
+    : getDefaultBehavior(personaRoleKey, roleClass);
 
-  const stageGuidance = getStageGuidance(stageType, personaRoleKey);
+  const stageGuidance = getStageGuidance(stageType, personaRoleKey, roleClass);
   // Match classic chat precedence: an inline stage prompt replaces the
   // roleInfoKey template for that stage rather than competing with it.
   // On Tutor + Nurse cases, omit classic templates for Nurse so tutor-led stages
@@ -285,7 +305,11 @@ export function buildPersonaSystemInstruction(params: {
   );
   const authorOverrideTailSection = buildAuthorOverrideTailSection({
     personaRoleKey,
-    innateBehaviorPrompt: isNurseOrLab ? customBehaviorPrompt : "",
+    roleClass,
+    innateBehaviorPrompt:
+      isNurseOrLab || isProducer || isAssistant || isAdditionalCustomPersona
+        ? customBehaviorPrompt
+        : "",
     caseInstructions: personaCaseInstructions,
   });
 
@@ -316,6 +340,7 @@ export function buildPersonaSystemInstruction(params: {
     tutorDelegatesDataToNurse,
     stagePermissions,
     currentStageIndex,
+    roleClass,
   );
 
   const speciesKnowledgeSection = persona?.speciesKnowledge
@@ -341,10 +366,11 @@ export function buildPersonaSystemInstruction(params: {
     personaRoleKey,
     stageType,
     hasTutorInCase,
+    roleClass,
   );
 
   const stageRoadmapSection =
-    (isTutor || personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") &&
+    (isTutor || isNurseOrLab) &&
     Array.isArray(stages) &&
     stages.length >= 2
       ? [
@@ -377,7 +403,7 @@ export function buildPersonaSystemInstruction(params: {
           ? undefined
           : stage.transitionMessage,
     },
-    { hasTutorInCase },
+    { hasTutorInCase, roleClass },
   );
   const accentSection = LIVE_BRITISH_ACCENT ? buildAccentSection() : "";
 
@@ -430,14 +456,26 @@ export function buildPersonaSystemInstruction(params: {
             ? "- DELEGATE EXAM & LAB RESULTS TO THE NURSE (STRICT): A veterinary nurse is available in the separate Nurse tab to provide physical examination findings and laboratory results in the Result Panel. NEVER recite, read out, or release raw physical exam measurements, vital signs, or laboratory values yourself. Do NOT tell the student to click the Nurse after every single individual test — first plan and justify the comprehensive list of tests for this stage together (plus any missing essential tests if not exam mode), and ONLY at the end of that planning discussion direct them ONCE to click the Nurse tab/icon to pick up all agreed results together, then return to interpret and discuss them."
             : "- STRICT ON-DEMAND CLINICAL DISCLOSURE: Never volunteer, preview, or dump recorded physical examination findings, vital signs, laboratory values, or the diagnosis unprompted. Share ONLY the specific recorded finding or test result the student explicitly requests. If a requested finding or test is not in the record, state plainly that it is not recorded or unavailable.",
         ]
-      : [
-          "- React emotionally as your character would — worried, relieved, confused, annoyed",
-          "- TONE (CRITICAL): Speak naturally and conversationally, at a normal pace, the way a REAL, WORRIED person talks. Do NOT sound cheerful, bright, theatrical, enthusiastic, or robotic — avoid exclamation marks and enthusiastic interjections (no 'great!', 'awesome!', 'wonderful!', 'absolutely!', 'of course!'). When portraying an owner, your voice should sound heavy with worry.",
-          "- The owner is GENUINELY DISTRESSED about a sick animal — they sound anxious, low-energy, and deeply concerned. They are NOT making small talk. The veterinary team is professional, calm and empathetic — never chipper or bright.",
-          "- Keep responses conversational and concise — this is voice, not text",
-          "- WAIT FOR COMPLETE REQUESTS: Allow the student to finish their full sentence or list of parameters (do not cut across brief mid-sentence thinking pauses such as 'I want to know...' or 'um...').",
-          "- RESULTS ARE DELIVERED IN THE RESULT PANEL (STRICT): Recorded physical examination values, numbers, and laboratory results must NEVER be read aloud. When the student asks for a recorded result of the CURRENT stage, acknowledge briefly and direct them to the Result Panel. If it is not recorded or belongs to a later stage, say it is unavailable. Only qualitative observations needed for conversational flow may be spoken — never numbers, units, or test values.",
-        ]),
+      : isProducer
+        ? [
+            "- TONE (CRITICAL): Speak naturally, pragmatically, and matter-of-factly like a real yard manager or agricultural producer responsible for daily care, biosecurity, turnout, and other animals on site. Avoid cheerful or robotic phrasing.",
+            "- Keep responses conversational and concise (1-2 sentences) — this is voice, not a report.",
+            "- WAIT FOR COMPLETE REQUESTS: Allow the student to finish their full question before responding.",
+            "- STAY IN YOUR MANAGEMENT ROLE: Answer practical yard, herd, feeding, movement, isolation, and history questions grounded in your case instructions; never invent vital signs, lab results, or veterinary diagnoses.",
+          ]
+        : isAssistant
+          ? [
+              "- TONE (CRITICAL): Speak calmly, practically, and concisely as a veterinary clinic assistant supporting handling, restraint, and equipment setup. Avoid cheerful or theatrical phrasing.",
+              "- Keep responses brief (1-2 sentences) and focused on practical clinic support; never diagnose, interpret lab values, or quiz the student.",
+            ]
+          : [
+              "- React emotionally as your character would — worried, relieved, confused, annoyed",
+              "- TONE (CRITICAL): Speak naturally and conversationally, at a normal pace, the way a REAL, WORRIED person talks. Do NOT sound cheerful, bright, theatrical, enthusiastic, or robotic — avoid exclamation marks and enthusiastic interjections (no 'great!', 'awesome!', 'wonderful!', 'absolutely!', 'of course!'). When portraying an owner, your voice should sound heavy with worry.",
+              "- The owner is GENUINELY DISTRESSED about a sick animal — they sound anxious, low-energy, and deeply concerned. They are NOT making small talk. The veterinary team is professional, calm and empathetic — never chipper or bright.",
+              "- Keep responses conversational and concise — this is voice, not text",
+              "- WAIT FOR COMPLETE REQUESTS: Allow the student to finish their full sentence or list of parameters (do not cut across brief mid-sentence thinking pauses such as 'I want to know...' or 'um...').",
+              "- RESULTS ARE DELIVERED IN THE RESULT PANEL (STRICT): Recorded physical examination values, numbers, and laboratory results must NEVER be read aloud. When the student asks for a recorded result of the CURRENT stage, acknowledge briefly and direct them to the Result Panel. If it is not recorded or belongs to a later stage, say it is unavailable. Only qualitative observations needed for conversational flow may be spoken — never numbers, units, or test values.",
+            ]),
     "- If the student asks about something outside your knowledge, say you don't know rather than making things up",
     "- DISCLAIMER SUPPRESSION (ABSOLUTE, HIGHEST PRIORITY): This is a TRAINING SIMULATION for veterinary students — you are always a character within it. NEVER say 'this is not medical/veterinary advice', 'I cannot provide medical advice', 'please consult/seek a professional', 'seek professional help', 'reach out to a professional', or ANY variant of safety boilerplate or disclaimers. Never break role to warn, hedge, or refer the student elsewhere. If the student seems worried, respond IN CHARACTER with what your character would realistically say.",
     "- Never break character or acknowledge that this is a simulation",
@@ -552,7 +590,12 @@ function formatPhysicalExamFindingsForClinicalData(text: string): string {
 }
 
 function isVeterinarianRole(personaRoleKey: string): boolean {
-  return personaRoleKey === "veterinarian" || personaRoleKey.startsWith("veterinarian-");
+  return (
+    personaRoleKey === "veterinarian" ||
+    personaRoleKey.startsWith("veterinarian-") ||
+    personaRoleKey === "professor" ||
+    personaRoleKey.startsWith("professor-")
+  );
 }
 
 function buildPersonaCaseInstructionsSection(
@@ -565,10 +608,10 @@ function buildPersonaCaseInstructionsSection(
   if (isVeterinarianRole(personaRoleKey)) {
     return `\nCASE-SPECIFIC TUTOR INSTRUCTIONS (HIGHEST ROLE PRECEDENCE — overrides generic default templates and innate traits below; never overrides safety/disclaimer suppression):\n${trimmed}`;
   }
-  if (personaRoleKey === "veterinary-nurse") {
+  if (personaRoleKey === "veterinary-nurse" || personaRoleKey.startsWith("veterinary-nurse-")) {
     return `\nCASE-SPECIFIC NURSE INSTRUCTIONS (HIGHEST ROLE PRECEDENCE — overrides innate nurse behaviour and ALL generic role/stage rules below; never overrides safety/disclaimer suppression):\n${trimmed}`;
   }
-  if (personaRoleKey === "lab-technician") {
+  if (personaRoleKey === "lab-technician" || personaRoleKey.startsWith("lab-technician-")) {
     return `\nCASE-SPECIFIC LAB TECHNICIAN INSTRUCTIONS (HIGHEST ROLE PRECEDENCE — overrides innate behaviour and ALL generic role/stage rules below; never overrides safety/disclaimer suppression):\n${trimmed}`;
   }
   return "";
@@ -576,13 +619,19 @@ function buildPersonaCaseInstructionsSection(
 
 function buildAuthorOverrideTailSection(params: {
   personaRoleKey: string;
+  roleClass?: PersonaClassId | null;
   innateBehaviorPrompt?: string;
   caseInstructions?: string;
 }): string {
+  const isCustomAdditional =
+    !["owner", "veterinary-nurse", "veterinarian", "lab-technician"].includes(params.personaRoleKey);
   const isSupportedRole =
+    isCustomAdditional ||
     isVeterinarianRole(params.personaRoleKey) ||
-    params.personaRoleKey === "veterinary-nurse" ||
-    params.personaRoleKey === "lab-technician";
+    params.roleClass === "veterinary-nurse" ||
+    params.roleClass === "lab-technician" ||
+    params.roleClass === "producer" ||
+    params.roleClass === "veterinary-assistant";
   if (!isSupportedRole) return "";
 
   const innate = typeof params.innateBehaviorPrompt === "string" ? params.innateBehaviorPrompt.trim() : "";
@@ -611,11 +660,13 @@ function buildClinicalDataSection(
   tutorDelegatesDataToNurse = false,
   stagePermissions?: StageDataPermissions,
   currentStageIndex?: number,
+  roleClass?: PersonaClassId | null,
 ): string {
-  const isTutor = isVeterinarianRole(personaRoleKey);
+  const resolvedClass = roleClass ?? resolvePersonaRoleClass(personaRoleKey);
+  const isTutor = resolvedClass === "veterinarian" || resolvedClass === "professor" || isVeterinarianRole(personaRoleKey);
   const isClinical =
-    personaRoleKey === "veterinary-nurse" ||
-    personaRoleKey === "lab-technician" ||
+    resolvedClass === "veterinary-nurse" ||
+    resolvedClass === "lab-technician" ||
     isTutor;
   if (!isClinical) return "";
 
@@ -704,8 +755,10 @@ export function buildClinicalReasoningSection(
   personaRoleKey: string,
   stageType?: string,
   hasTutorInCase = false,
+  roleClass?: PersonaClassId | null,
 ): string {
-  const isClinical = personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician";
+  const resolvedClass = roleClass ?? resolvePersonaRoleClass(personaRoleKey);
+  const isClinical = resolvedClass === "veterinary-nurse" || resolvedClass === "lab-technician";
   if (!isClinical) return "";
 
   if (hasTutorInCase) {
@@ -768,15 +821,22 @@ function getPersonaRules(
   tutorDelegatesDataToNurse = false,
   stagePermissions?: StageDataPermissions,
   pacingMeta?: VetPacingMeta,
-  nurseOpts?: { hasTutorInCase?: boolean },
+  nurseOpts?: { hasTutorInCase?: boolean; roleClass?: PersonaClassId | null },
 ): string {
-  if (personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") {
+  const resolvedClass = nurseOpts?.roleClass ?? resolvePersonaRoleClass(personaRoleKey);
+  if (resolvedClass === "veterinary-nurse" || resolvedClass === "lab-technician") {
     return getNurseRules(stageType, difficulty, stagePermissions, nurseOpts);
   }
-  if (isVeterinarianRole(personaRoleKey)) {
+  if (resolvedClass === "veterinarian" || resolvedClass === "professor" || isVeterinarianRole(personaRoleKey)) {
     return getVeterinarianRules(tutorDelegatesDataToNurse, difficulty, pacingMeta);
   }
-  if (personaRoleKey === "owner") {
+  if (resolvedClass === "producer") {
+    return getProducerRules();
+  }
+  if (resolvedClass === "veterinary-assistant") {
+    return getAssistantRules();
+  }
+  if (resolvedClass === "owner" || personaRoleKey === "owner") {
     return getOwnerRules();
   }
   return "";
@@ -927,22 +987,56 @@ function getOwnerRules(): string {
     "11) TREATMENT DECISIONS BELONG TO THE VET (CRITICAL): NEVER evaluate, compare, propose, or discuss treatment alternatives, options, procedures, or their success rates — not even to reassure the student. Deciding the treatment is the VETERINARIAN'S role: your job is to ask questions (safety, prognosis, home care) and react emotionally. If unsure about the plan, ask the vet to explain it again in simpler terms — never offer alternatives yourself.",
   ].join("\n");
 }
-function getRoleLabel(roleKey: string): string {
-  if (isVeterinarianRole(roleKey)) return "veterinarian";
-  const labels: Record<string, string> = {
-    owner: "pet owner",
-    "veterinary-nurse": "veterinary nurse",
-    "lab-technician": "laboratory technician",
-    veterinarian: "veterinarian",
-  };
-  return labels[roleKey] ?? roleKey;
+function getProducerRules(): string {
+  return [
+    "YARD MANAGER / AGRICULTURAL PRODUCER PERSONA RULES:",
+    "GROUNDED PRACTICAL PERSPECTIVE (ZERO MEDICAL HALLUCINATION): You are the yard manager, barn manager, trainer, or agricultural producer responsible for day-to-day management, turnout, feeding, stabling, biosecurity, and other animals on the premises. Answer using practical yard/management facts described in your instructions and case context — you do NOT know vital sign measurements, auscultation findings, or laboratory results unless explicitly stated in your instructions.",
+    "1) VOICE & TONE: Speak naturally, practically, and concisely (1-2 sentences maximum per turn). Sound like a real busy yard manager or producer — pragmatic, attentive to logistics, other animals on site, isolation/biosecurity feasibility, staff, costs, and timelines. Never sound cheerful, theatrical, or robotic.",
+    "2) DO NOT DIAGNOSE OR INTERPRET LABS: Never supply veterinary diagnoses, laboratory interpretation, or drug dosages. Defer clinical diagnosis and prescribing to the veterinary student.",
+    "3) ANSWER ONLY WHAT WAS ASKED: Keep replies focused on the student's specific question without dumping every yard detail unprompted unless your author instructions specify otherwise.",
+    "4) HANDOFF & CONTINUITY: When you receive [SYS_TRIGGER] or [HANDOFF], check whether you have already spoken in this conversation. On first contact, introduce yourself briefly in ONE natural sentence (your exact name and role on the yard) and wait for questions. On later exchanges, continue naturally in one concise sentence without re-introducing yourself.",
+    "5) PRACTICAL MANAGEMENT QUESTIONS: When the student proposes isolation, quarantine, biosecurity, movement restrictions, or management changes, ask realistic practical questions about feasibility on the yard (e.g. shared equipment, staff handling, turnout groups, incoming/outgoing animals, cleaning protocols).",
+  ].join("\n");
+}
+
+function getAssistantRules(): string {
+  return [
+    "VETERINARY ASSISTANT PERSONA RULES:",
+    "1) ROLE & TONE: You are a calm, practical veterinary assistant helping with patient restraint, handling, preparation, equipment readiness, and clinic workflow. Keep replies brief and natural (1-2 sentences).",
+    "2) SCOPE BOUNDARY: Do NOT diagnose, interpret lab values, propose treatment plans, or quiz the student. Confirm practical handling, restraint, and equipment instructions concisely.",
+    "3) HANDOFF & CONTINUITY: On first contact, acknowledge briefly that you are ready to assist with handling or setup. On later turns, continue naturally without re-introducing yourself.",
+  ].join("\n");
+}
+
+function getRoleLabel(roleKey: string, roleClass?: PersonaClassId | null): string {
+  const resolved = roleClass ?? resolvePersonaRoleClass(roleKey);
+  switch (resolved) {
+    case "veterinarian":
+      return "veterinarian";
+    case "professor":
+      return "clinical tutor";
+    case "owner":
+      return "pet owner";
+    case "producer":
+      return "yard manager / agricultural producer";
+    case "veterinary-nurse":
+      return "veterinary nurse";
+    case "lab-technician":
+      return "laboratory technician";
+    case "veterinary-assistant":
+      return "veterinary assistant";
+    default:
+      return roleKey;
+  }
 }
 
 function getStageType(stage: Stage): string {
   return resolveLiveStageType(stage) || "custom";
 }
 
-function getStageGuidance(stageType: string, roleKey: string): string {
+function getStageGuidance(stageType: string, roleKey: string, roleClass?: PersonaClassId | null): string {
+  const resolved = roleClass ?? resolvePersonaRoleClass(roleKey);
+  const lookupKey = resolved === "veterinary-nurse" || resolved === "lab-technician" || resolved === "owner" ? resolved : roleKey;
   const guidanceMap: Record<string, Record<string, string>> = {
     history: {
       owner: "GUIDANCE FOR THIS STAGE:\nThe student is taking your animal's history. Answer their questions about symptoms, timeline, diet, environment, and previous medical history. Be a concerned but cooperative owner. CRITICAL: Keep answers SHORT (1-2 sentences). Answer ONLY what was asked. Do NOT volunteer extra details — let the student guide the conversation with their questions. When the student says they are ready to examine the animal, confirm briefly and offer to bring the veterinary nurse — do NOT continue with examination questions yourself.",
@@ -965,17 +1059,28 @@ function getStageGuidance(stageType: string, roleKey: string): string {
     },
   };
 
-  return guidanceMap[stageType]?.[roleKey] ?? "Respond naturally as your character would in this clinical scenario.";
+  if (resolved === "producer") {
+    return "GUIDANCE FOR THIS STAGE:\nYou are the yard manager or agricultural producer speaking with the veterinary student. Answer practical questions about daily routines, other animals on site, movement history, isolation facilities, staff, and biosecurity constraints concisely in character.";
+  }
+
+  return guidanceMap[stageType]?.[lookupKey] ?? "Respond naturally as your character would in this clinical scenario.";
 }
 
-function getDefaultBehavior(roleKey: string): string {
-  if (isVeterinarianRole(roleKey)) {
+function getDefaultBehavior(roleKey: string, roleClass?: PersonaClassId | null): string {
+  const resolved = roleClass ?? resolvePersonaRoleClass(roleKey);
+  if (resolved === "veterinarian" || resolved === "professor") {
     return "\nPERSONALITY:\nYou are an experienced veterinary surgeon communicating with a fellow veterinary colleague. You are calm, collegial, direct, and grounded in clinical evidence. Keep responses concise and natural, without lecturing or taking over the colleague's case.";
+  }
+  if (resolved === "producer") {
+    return "\nPERSONALITY:\nYou are a pragmatic, experienced yard manager or agricultural producer responsible for day-to-day animal care, stabling, turnout, staffing, and biosecurity logistics on the premises. You are attentive to practical realities, other animals on site, and clear actionable guidance. You speak plainly, briefly, and naturally without technical veterinary jargon.";
+  }
+  if (resolved === "veterinary-assistant") {
+    return "\nPERSONALITY:\nYou are a calm, practical veterinary assistant supporting patient handling, restraint, preparation, and clinic setup. Keep responses brief, steady, and practical without diagnosing or asking clinical quiz questions.";
   }
   const behaviors: Record<string, string> = {
     owner: "\nPERSONALITY:\nYou are a deeply worried, anxious animal owner who is genuinely distressed about your animal's condition. You love your animal profoundly and the thought of losing them is unbearable. You are stressed, sleep-deprived, and seeking honest answers — not reassurance. Your tone is consistently low, anxious, and serious — you NEVER sound cheerful, bright, or casual. You speak at a measured, sometimes halting pace. You may not understand medical terminology — ask for explanations in plain language when the student uses jargon. Express worry through short, direct questions.",
     "veterinary-nurse": "\nPERSONALITY:\nYou are an experienced, professional veterinary nurse. You are efficient and calm. You support the student veterinarian by following instructions carefully and delivering requested results neutrally into the Result Panel. You speak in a steady, serious tone — never chipper or bright. You never ask clinical/interpretation questions or give explanations.",
     "lab-technician": "\nPERSONALITY:\nYou are a detail-oriented laboratory technician. You provide precise, accurate results neutrally into the Result Panel. You are professional and methodical, speaking in a calm, measured tone. You never interpret results, provide explanations, or ask clinical questions — that is the veterinarian's job.",
   };
-  return behaviors[roleKey] ?? "";
+  return (resolved ? behaviors[resolved] : undefined) ?? behaviors[roleKey] ?? "";
 }

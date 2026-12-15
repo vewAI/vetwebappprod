@@ -226,6 +226,51 @@ export async function ensureCasePersonas(
       const imageUrl = typeof cp.imageUrl === "string" && cp.imageUrl.trim() ? cp.imageUrl.trim() : null;
       const behaviorPrompt = typeof cp.behaviorPrompt === "string" ? cp.behaviorPrompt.trim() : "";
       const personaClass = cp.personaClass || roleKey;
+      const existingCustom = existingRoleMap.get(roleKey);
+      const existingCustomMeta = toRecord(existingCustom?.metadata);
+
+      let nurseSpecMeta: Record<string, unknown> | undefined;
+      if (
+        typeof cp.sourcePersonaId === "string" &&
+        cp.sourcePersonaId.startsWith("nurse-spec:")
+      ) {
+        const specId = cp.sourcePersonaId.slice("nurse-spec:".length).trim();
+        if (specId) {
+          try {
+            const { data: specRow } = await supabase
+              .from("nurse_specializations")
+              .select(
+                "id, species_key, display_name, image_url, sex, voice_id, skills, lab_reference_ranges, vital_reference_ranges, common_pathologies, metadata",
+              )
+              .eq("id", specId)
+              .maybeSingle();
+            if (specRow) {
+              const specMeta = toRecord(specRow.metadata);
+              nurseSpecMeta = {
+                id: specRow.id,
+                speciesKey: specRow.species_key,
+                displayName: specRow.display_name,
+                imageUrl: specRow.image_url,
+                sex: specRow.sex,
+                voiceId: specRow.voice_id,
+                skills: specRow.skills,
+                labReferenceRanges: specRow.lab_reference_ranges,
+                vitalReferenceRanges: specRow.vital_reference_ranges,
+                commonPathologies: specRow.common_pathologies,
+                ...(specMeta?.bundled_tests ? { bundledTests: specMeta.bundled_tests } : {}),
+              };
+            }
+          } catch (specErr) {
+            console.warn("[ensureCasePersonas] Failed to copy nurseSpecialization metadata for custom persona", specErr);
+          }
+        }
+      } else if (
+        personaClass === "veterinary-nurse" &&
+        existingCustomMeta?.nurseSpecialization &&
+        existingCustomMeta?.sourcePersonaId === (cp.sourcePersonaId ?? undefined)
+      ) {
+        nurseSpecMeta = existingCustomMeta.nurseSpecialization as Record<string, unknown>;
+      }
 
       const metadata: Record<string, unknown> = {
         persona: personaClass,
@@ -233,6 +278,7 @@ export async function ensureCasePersonas(
         sex: sex ?? undefined,
         voiceId,
         sourcePersonaId: cp.sourcePersonaId ?? undefined,
+        ...(nurseSpecMeta ? { nurseSpecialization: nurseSpecMeta } : {}),
         identity: {
           fullName: displayName,
           sex: sex ?? "neutral",

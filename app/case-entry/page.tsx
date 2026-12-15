@@ -32,11 +32,14 @@ import {
 } from "@/features/cases/models/structuredFindings";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
 import {
+  BASE_CASE_PERSONA_ROLES,
+  buildAdditionalPersonaRoleKey,
   CasePersonaSelector,
   createDefaultCustomPersonaConfig,
   type CustomCasePersonaConfig,
   type SelectableCasePersonaRole,
 } from "@/features/personas/components/CasePersonaSelector";
+import { PERSONA_CLASS_BY_ID } from "@/features/personas/models/personaClass";
 import type { CaseMediaItem } from "@/features/cases/models/caseMedia";
 import { VerificationChatbot } from "@/features/case-intake/components/VerificationChatbot";
 import NurseIntroModal from "@/features/personas/components/NurseIntroModal";
@@ -174,6 +177,7 @@ export default function CaseEntryForm() {
   const [techPersonaConfig, setTechPersonaConfig] = useState<CustomCasePersonaConfig>(() =>
     createDefaultCustomPersonaConfig("lab-technician")
   );
+  const [additionalPersonas, setAdditionalPersonas] = useState<CustomCasePersonaConfig[]>([]);
   const ownerVoiceManuallyEditedRef = useRef(false);
 
   const handleTogglePersonaRole = useCallback((role: SelectableCasePersonaRole) => {
@@ -213,6 +217,14 @@ export default function CaseEntryForm() {
         voiceId: techPersonaConfig.voiceId,
       });
     }
+    for (const ap of additionalPersonas) {
+      if (ap.typeSelected === false && !ap.displayName.trim()) continue;
+      entries.push({
+        role: PERSONA_CLASS_BY_ID[ap.personaClass]?.label ?? ap.personaClass,
+        displayName: ap.displayName || PERSONA_CLASS_BY_ID[ap.personaClass]?.label || ap.roleKey,
+        voiceId: ap.voiceId,
+      });
+    }
     return validatePersonaVoices(entries);
   }, [
     selectedPersonaRoles,
@@ -224,6 +236,7 @@ export default function CaseEntryForm() {
     vetPersonaConfig.voiceId,
     techPersonaConfig.displayName,
     techPersonaConfig.voiceId,
+    additionalPersonas,
   ]);
 
   // Draft auto-save / restore
@@ -244,6 +257,8 @@ export default function CaseEntryForm() {
   vetPersonaConfigRef.current = vetPersonaConfig;
   const techPersonaConfigRef = useRef(techPersonaConfig);
   techPersonaConfigRef.current = techPersonaConfig;
+  const additionalPersonasRef = useRef(additionalPersonas);
+  additionalPersonasRef.current = additionalPersonas;
 
   // Restore draft on mount
   useEffect(() => {
@@ -261,6 +276,9 @@ export default function CaseEntryForm() {
       }
       if (data.techPersonaConfig) {
         setTechPersonaConfig(data.techPersonaConfig);
+      }
+      if (Array.isArray(data.additionalPersonas)) {
+        setAdditionalPersonas(data.additionalPersonas);
       }
       if (data.ownerPersonaConfig) {
         setOwnerPersonaConfig(data.ownerPersonaConfig);
@@ -379,6 +397,7 @@ export default function CaseEntryForm() {
         selectedPersonaRoles: selectedPersonaRolesRef.current,
         vetPersonaConfig: vetPersonaConfigRef.current,
         techPersonaConfig: techPersonaConfigRef.current,
+        additionalPersonas: additionalPersonasRef.current,
       });
       setLastAutoSave(new Date().toISOString());
     }, 5000);
@@ -400,6 +419,7 @@ export default function CaseEntryForm() {
         selectedPersonaRoles: selectedPersonaRolesRef.current,
         vetPersonaConfig: vetPersonaConfigRef.current,
         techPersonaConfig: techPersonaConfigRef.current,
+        additionalPersonas: additionalPersonasRef.current,
       });
     };
     window.addEventListener("beforeunload", handler);
@@ -760,8 +780,12 @@ export default function CaseEntryForm() {
     setSuccess("");
     setError("");
 
-    if (selectedPersonaRoles.length === 0) {
-      setError("Please select at least one persona (e.g. Owner, Veterinary Nurse, or Veterinarian / Tutor) for this case.");
+    const activeAdditional = additionalPersonas.filter(
+      (ap) => ap.typeSelected !== false || ap.displayName.trim().length > 0 || ap.behaviorPrompt.trim().length > 0,
+    );
+
+    if (selectedPersonaRoles.length === 0 && activeAdditional.length === 0) {
+      setError("Please select at least one persona (e.g. Owner, Veterinary Nurse, Veterinarian / Tutor, or an additional persona) for this case.");
       const section = document.getElementById("case-personas-section");
       section?.scrollIntoView({ behavior: "smooth" });
       return;
@@ -800,11 +824,6 @@ export default function CaseEntryForm() {
       if (hasCaseKnowledgeBaseContent(knowledgeBase)) {
         payload["_knowledgeBase"] = knowledgeBase;
       }
-      payload["_selectedPersonaRoles"] = selectedPersonaRoles;
-      if (saveExtractedStages && extractedStages.length > 0) {
-        payload["_extractedStages"] = extractedStages;
-      }
-
       const customPersonas: CustomCasePersonaConfig[] = [];
       if (selectedPersonaRoles.includes("veterinarian")) {
         customPersonas.push({
@@ -817,6 +836,27 @@ export default function CaseEntryForm() {
           ...techPersonaConfig,
           displayName: techPersonaConfig.displayName.trim() || "Lab Technician",
         });
+      }
+      const usedExtraKeys: string[] = [];
+      const additionalRoleKeys: string[] = [];
+      for (const ap of activeAdditional) {
+        const fallbackLabel = PERSONA_CLASS_BY_ID[ap.personaClass]?.label ?? "Additional Persona";
+        const cleanName = ap.displayName.trim() || fallbackLabel;
+        const safeRoleKey =
+          ap.roleKey && !BASE_CASE_PERSONA_ROLES.has(ap.roleKey) && !usedExtraKeys.includes(ap.roleKey)
+            ? ap.roleKey
+            : buildAdditionalPersonaRoleKey(ap.personaClass, cleanName, usedExtraKeys);
+        usedExtraKeys.push(safeRoleKey);
+        additionalRoleKeys.push(safeRoleKey);
+        customPersonas.push({
+          ...ap,
+          roleKey: safeRoleKey,
+          displayName: cleanName,
+        });
+      }
+      payload["_selectedPersonaRoles"] = [...selectedPersonaRoles, ...additionalRoleKeys];
+      if (saveExtractedStages && extractedStages.length > 0) {
+        payload["_extractedStages"] = extractedStages;
       }
       if (customPersonas.length > 0) {
         payload["_customPersonas"] = customPersonas;
@@ -1230,6 +1270,8 @@ Remain collaborative, use everyday language, and avoid offering your own medical
           onVetChange={setVetPersonaConfig}
           techConfig={techPersonaConfig}
           onTechChange={setTechPersonaConfig}
+          additionalPersonas={additionalPersonas}
+          onAdditionalPersonasChange={setAdditionalPersonas}
           voiceValidationError={!personaVoiceValidation.valid ? personaVoiceValidation.error : undefined}
         />
 

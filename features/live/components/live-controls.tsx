@@ -9,9 +9,9 @@ import { PersonaButton } from "@/features/chat/components/PersonaButton";
 
 import type { StageTimerMode } from "@/features/stages/utils/stageTimer";
 
-export type LivePersonaRoleKey = "owner" | "veterinary-nurse" | "veterinarian" | "lab-technician";
+export type LivePersonaRoleKey = string;
 
-function getSwitchPersonaCallout(roleKey: LivePersonaRoleKey): string {
+function getSwitchPersonaCallout(roleKey: LivePersonaRoleKey, label?: string): string {
   switch (roleKey) {
     case "veterinary-nurse":
       return "Click to talk to nurse";
@@ -21,7 +21,20 @@ function getSwitchPersonaCallout(roleKey: LivePersonaRoleKey): string {
       return "Click to talk to owner";
     case "lab-technician":
       return "Click to talk to lab tech";
+    default: {
+      const cleanLabel = (label ?? "").trim();
+      return cleanLabel ? `Click to talk to ${cleanLabel}` : "Click to switch persona";
+    }
   }
+}
+
+function isRightSideAdditionalRole(roleKey: string): boolean {
+  return (
+    roleKey.startsWith("veterinary-nurse-") ||
+    roleKey.startsWith("lab-technician-") ||
+    roleKey === "veterinary-assistant" ||
+    roleKey.startsWith("veterinary-assistant-")
+  );
 }
 
 export type LivePersonaDef = {
@@ -111,8 +124,20 @@ export function LiveControls({
   const vet = personas.find((persona) => persona.roleKey === "veterinarian");
   const nurse = personas.find((persona) => persona.roleKey === "veterinary-nurse");
   const lab = personas.find((persona) => persona.roleKey === "lab-technician");
-  const leftPersonas = [owner, vet].filter((p): p is LivePersonaDef => Boolean(p));
-  const rightPersonas = [nurse, lab].filter((p): p is LivePersonaDef => Boolean(p));
+  const standardKeys = new Set(["owner", "veterinarian", "veterinary-nurse", "lab-technician"]);
+  const leftPersonas: LivePersonaDef[] = [owner, vet].filter((p): p is LivePersonaDef => Boolean(p));
+  const rightPersonas: LivePersonaDef[] = [nurse, lab].filter((p): p is LivePersonaDef => Boolean(p));
+
+  const extraPersonas = personas.filter((persona) => !standardKeys.has(persona.roleKey));
+  for (const extra of extraPersonas) {
+    if (isRightSideAdditionalRole(extra.roleKey)) {
+      rightPersonas.push(extra);
+    } else if (leftPersonas.length <= rightPersonas.length + 1) {
+      leftPersonas.push(extra);
+    } else {
+      rightPersonas.push(extra);
+    }
+  }
 
   return (
     <div className="flex shrink-0 flex-col items-center gap-2 px-3 pb-2 pt-1 sm:px-4">
@@ -156,9 +181,9 @@ export function LiveControls({
       )}
 
       {/* Legacy-style persona switcher around the central microphone. */}
-      <div className="flex w-full max-w-4xl items-center justify-center gap-1.5 sm:gap-4">
+      <div className="flex w-full max-w-5xl flex-wrap items-center justify-center gap-2 sm:gap-4">
         {leftPersonas.length > 0 && (
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
             {leftPersonas.map((persona) => (
               <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
                 {!persona.isActive && personas.length > 1 && (
@@ -166,9 +191,9 @@ export function LiveControls({
                     type="button"
                     onClick={() => onSelectPersona(persona.roleKey)}
                     data-testid={`switch-callout-${persona.roleKey}`}
-                    className="hidden sm:inline-flex items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="hidden sm:inline-flex max-w-[180px] items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <span>{getSwitchPersonaCallout(persona.roleKey)}</span>
+                    <span className="truncate">{getSwitchPersonaCallout(persona.roleKey, persona.label)}</span>
                     <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                   </button>
                 )}
@@ -223,36 +248,38 @@ export function LiveControls({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
-          {rightPersonas.map((persona) =>
-            persona ? (
-              <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
-                <PersonaButton
-                  roleKey={persona.roleKey}
-                  label={persona.label}
-                  portraitUrl={persona.portraitUrl}
-                  fallbackText={persona.fallbackText}
-                  isActive={persona.isActive}
-                  onClick={() => onSelectPersona(persona.roleKey)}
-                  testId={`live-persona-${persona.roleKey}`}
-                  align="start"
-                  compact
-                />
-                {!persona.isActive && personas.length > 1 && (
-                  <button
-                    type="button"
+        {rightPersonas.length > 0 && (
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+            {rightPersonas.map((persona) =>
+              persona ? (
+                <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
+                  <PersonaButton
+                    roleKey={persona.roleKey}
+                    label={persona.label}
+                    portraitUrl={persona.portraitUrl}
+                    fallbackText={persona.fallbackText}
+                    isActive={persona.isActive}
                     onClick={() => onSelectPersona(persona.roleKey)}
-                    data-testid={`switch-callout-${persona.roleKey}`}
-                    className="hidden sm:inline-flex items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <ChevronLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>{getSwitchPersonaCallout(persona.roleKey)}</span>
-                  </button>
-                )}
-              </div>
-            ) : null,
-          )}
-        </div>
+                    testId={`live-persona-${persona.roleKey}`}
+                    align="start"
+                    compact
+                  />
+                  {!persona.isActive && personas.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectPersona(persona.roleKey)}
+                      data-testid={`switch-callout-${persona.roleKey}`}
+                      className="hidden sm:inline-flex max-w-[180px] items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <ChevronLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{getSwitchPersonaCallout(persona.roleKey, persona.label)}</span>
+                    </button>
+                  )}
+                </div>
+              ) : null,
+            )}
+          </div>
+        )}
       </div>
 
       {isConnected && (

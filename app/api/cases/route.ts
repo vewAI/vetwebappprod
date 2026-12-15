@@ -760,15 +760,22 @@ export async function PUT(req: Request) {
       // Sync selected personas when edited from Review and Edit Cases
       if (selectedRoles && selectedRoles.length > 0) {
         try {
-          // Remove case_personas rows for selectable roles that were unchecked by the educator
-          const allSelectableRoles = ["owner", "veterinary-nurse", "veterinarian", "lab-technician"];
-          const unselectedRoles = allSelectableRoles.filter((role) => !selectedRoles.includes(role));
-          if (unselectedRoles.length > 0) {
+          // Remove any case_personas rows (standard OR previously added custom personas)
+          // whose role_key is no longer in selectedRoles.
+          const selectedSet = new Set(selectedRoles);
+          const { data: existingPersonaRows } = await personaDb
+            .from("case_personas")
+            .select("role_key")
+            .eq("case_id", updatedCase.id);
+          const removedRoles = (existingPersonaRows ?? [])
+            .map((row) => (typeof row?.role_key === "string" ? row.role_key : ""))
+            .filter((rk) => rk.length > 0 && !selectedSet.has(rk));
+          if (removedRoles.length > 0) {
             await personaDb
               .from("case_personas")
               .delete()
               .eq("case_id", updatedCase.id)
-              .in("role_key", unselectedRoles);
+              .in("role_key", removedRoles);
           }
 
           await ensureCasePersonas(personaDb, updatedCase.id, body, {

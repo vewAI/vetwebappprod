@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import Image from "next/image";
 import type { PersonaInstruction } from "../types";
 import { AudioWaveform } from "./audio-waveform";
+import { extractPersonaClass } from "@/features/personas/models/personaClass";
 
 type PersonaHeaderProps = {
   persona: PersonaInstruction | null;
@@ -14,19 +15,33 @@ type PersonaHeaderProps = {
   getLevel?: () => number;
 };
 
+function resolveHeaderRoleLabel(roleKey?: string): string {
+  if (!roleKey) return "";
+  const cls = extractPersonaClass(roleKey);
+  switch (cls) {
+    case "owner":
+      return "Pet Owner";
+    case "producer":
+      return "Yard Manager / Producer";
+    case "veterinary-nurse":
+      return "Veterinary Nurse";
+    case "veterinarian":
+      return "Veterinary Tutor";
+    case "professor":
+      return "Clinical Professor / Tutor";
+    case "lab-technician":
+      return "Lab Technician";
+    case "veterinary-assistant":
+      return "Veterinary Assistant";
+    default:
+      return "";
+  }
+}
+
 // Horizontal header: avatar + identity on the left, stage and voice activity
 // on the right — keeps the vertical space for the conversation transcript.
 export function PersonaHeader({ persona, stageTitle, isSpeaking, waveformMode = "idle", getLevel }: PersonaHeaderProps) {
-  const roleLabel =
-    persona?.roleKey === "owner"
-      ? "Pet Owner"
-      : persona?.roleKey === "veterinary-nurse"
-        ? "Veterinary Nurse"
-        : persona?.roleKey === "veterinarian" || persona?.roleKey?.startsWith("veterinarian-")
-          ? "Veterinary Tutor"
-          : persona?.roleKey === "lab-technician"
-            ? "Lab Technician"
-            : "";
+  const roleLabel = resolveHeaderRoleLabel(persona?.roleKey);
 
   return (
     <div

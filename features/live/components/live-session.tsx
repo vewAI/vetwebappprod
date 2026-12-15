@@ -16,7 +16,6 @@ import { useSaveAttempt } from "@/features/attempts/hooks/useSaveAttempt";
 import { GroupAttemptButton } from "@/features/attempts/components/group-attempt";
 import { PersonaHeader } from "./persona-header";
 import { PersonaTabs, type PersonaTabDef } from "@/features/chat/components/PersonaTabs";
-import type { AllowedChatPersonaKey } from "@/features/chat/utils/persona-guardrails";
 import type { LivePersonaDef, LivePersonaRoleKey } from "./live-controls";
 import { LiveControls } from "./live-controls";
 import { ProgressSidebar } from "@/features/chat/components/progress-sidebar";
@@ -58,6 +57,8 @@ import {
 import { normalizeStageType, inferStageTypeFromText, resolveLiveStageType } from "../utils/normalizeStageType";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
+  getLivePersonaUiMeta,
+  isClinicalDataStaffRole,
   resolveEffectiveStagePersonaRole,
   resolveVisibleLivePersonaRoles,
 } from "../utils/resolveLivePersonas";
@@ -200,8 +201,8 @@ export function LiveSession({
       personaDirectoryKeys: Object.keys(personaDirectory),
     },
   );
-  const activePersonaKey = (activePersonaRole ?? defaultStagePersonaRole ?? "owner") as AllowedChatPersonaKey;
-  const activePersonaKeyRef = useRef<AllowedChatPersonaKey>(activePersonaKey);
+  const activePersonaKey: string = activePersonaRole ?? defaultStagePersonaRole ?? "owner";
+  const activePersonaKeyRef = useRef<string>(activePersonaKey);
   activePersonaKeyRef.current = activePersonaKey;
 
   const hasLabStage = useMemo(() => {
@@ -239,23 +240,24 @@ export function LiveSession({
     visiblePersonaRoles.includes("veterinary-nurse");
 
   const extendedTabs: PersonaTabDef[] = useMemo(() => {
-    const labelMap: Record<LivePersonaRoleKey, string> = {
-      owner: "OWNER",
-      "veterinary-nurse": "NURSE",
-      veterinarian: "VET",
-      "lab-technician": "LAB",
-    };
     const activeIsVet =
       activePersonaKey === "veterinarian" || String(activePersonaKey).startsWith("veterinarian-");
+    const exactMatchInVisible = visiblePersonaRoles.includes(activePersonaKey);
 
-    return visiblePersonaRoles.map((roleKey) => ({
-      key: roleKey,
-      label: labelMap[roleKey],
-      isSpeaking:
-        live.isSpeaking &&
-        (roleKey === "veterinarian" ? activeIsVet : activePersonaKey === roleKey),
-    }));
-  }, [visiblePersonaRoles, activePersonaKey, live.isSpeaking]);
+    return visiblePersonaRoles.map((roleKey) => {
+      const uiMeta = getLivePersonaUiMeta(roleKey, personaDirectory[roleKey]);
+      const isCurrentTab = exactMatchInVisible
+        ? activePersonaKey === roleKey
+        : roleKey === "veterinarian"
+          ? activeIsVet
+          : activePersonaKey === roleKey;
+      return {
+        key: roleKey,
+        label: uiMeta.tabLabel,
+        isSpeaking: live.isSpeaking && isCurrentTab,
+      };
+    });
+  }, [visiblePersonaRoles, personaDirectory, activePersonaKey, live.isSpeaking]);
 
   // P3.8: Continuous wall-clock session timer (keeps counting through pauses and
   // mic-off colleague discussions so overall case pacing reflects real time spent).
@@ -267,12 +269,12 @@ export function LiveSession({
   const timeSpentRef = useRef(initialElapsedSafe);
   const lastUserMessageTimeRef = useRef(Date.now());
   const isViewingVet =
-    activePersonaKey === "veterinarian" || String(activePersonaKey ?? "").startsWith("veterinarian-");
-  const isViewingClinicalStaff =
-    activePersonaKey === "veterinary-nurse" || activePersonaKey === "lab-technician";
-  const hasClinicalDataTeam =
-    visiblePersonaRoles.includes("veterinary-nurse") ||
-    visiblePersonaRoles.includes("lab-technician");
+    activePersonaKey === "veterinarian" ||
+    String(activePersonaKey ?? "").startsWith("veterinarian-") ||
+    activePersonaKey === "professor" ||
+    String(activePersonaKey ?? "").startsWith("professor-");
+  const isViewingClinicalStaff = isClinicalDataStaffRole(activePersonaKey);
+  const hasClinicalDataTeam = visiblePersonaRoles.some((r) => isClinicalDataStaffRole(r));
   const tutorDisplayName = useMemo(() => {
     const direct = personaDirectory["veterinarian"]?.displayName;
     if (direct && direct.trim()) return direct.trim();
@@ -710,8 +712,11 @@ export function LiveSession({
     stageIdx: number,
   ): boolean => {
     if (m.role !== "user" || m.stageIndex !== stageIdx || !m.content?.trim()) return false;
-    const rk = String(m.personaRoleKey ?? "");
-    return rk !== "owner" && rk !== "veterinarian" && !rk.startsWith("veterinarian-");
+    const rk = String(m.personaRoleKey ?? "").trim();
+    if (!rk) {
+      return isClinicalDataStaffRole(resolveLivePersonaRoleKey(progress.stages[stageIdx]));
+    }
+    return isClinicalDataStaffRole(rk);
   };
 
   // Prime the signature with the INITIAL transcript's clinical user messages (including
@@ -748,7 +753,7 @@ export function LiveSession({
         if (
           m.role !== "user" &&
           m.stageIndex === progress.currentStageIndex &&
-          (m.personaRoleKey === "veterinary-nurse" || m.personaRoleKey === "lab-technician")
+          isClinicalDataStaffRole(m.personaRoleKey)
         ) {
           return i;
         }
@@ -1046,7 +1051,7 @@ export function LiveSession({
               (m) =>
                 m.role !== "user" &&
                 m.stageIndex === requestStageIndex &&
-                (m.personaRoleKey === "veterinary-nurse" || m.personaRoleKey === "lab-technician"),
+                isClinicalDataStaffRole(m.personaRoleKey),
             );
           if (hasReplyNow) {
             setEmptyRequestSyncNonce((n) => n + 1);
@@ -2703,23 +2708,26 @@ export function LiveSession({
 
   // Persona defs for the bottom switch area (reflects the case's selected personas)
   const personaDefs: LivePersonaDef[] = useMemo(() => {
-    const active = persona?.roleKey;
+    const active = persona?.roleKey ?? activePersonaKey;
     const activeIsVet = active === "veterinarian" || String(active ?? "").startsWith("veterinarian-");
-    const metaMap: Record<LivePersonaRoleKey, { label: string; fallbackText: string }> = {
-      owner: { label: "OWNER", fallbackText: "OWN" },
-      "veterinary-nurse": { label: "NURSE", fallbackText: "NUR" },
-      veterinarian: { label: "VET", fallbackText: "VET" },
-      "lab-technician": { label: "LAB", fallbackText: "LAB" },
-    };
+    const exactMatchInVisible = visiblePersonaRoles.includes(active);
 
-    return visiblePersonaRoles.map((roleKey) => ({
-      roleKey,
-      label: metaMap[roleKey].label,
-      portraitUrl: personaDirectory[roleKey]?.portraitUrl,
-      fallbackText: metaMap[roleKey].fallbackText,
-      isActive: roleKey === "veterinarian" ? activeIsVet : active === roleKey,
-    }));
-  }, [persona?.roleKey, personaDirectory, visiblePersonaRoles]);
+    return visiblePersonaRoles.map((roleKey) => {
+      const uiMeta = getLivePersonaUiMeta(roleKey, personaDirectory[roleKey]);
+      const isCurrent = exactMatchInVisible
+        ? active === roleKey
+        : roleKey === "veterinarian"
+          ? activeIsVet
+          : active === roleKey;
+      return {
+        roleKey,
+        label: uiMeta.avatarLabel,
+        portraitUrl: personaDirectory[roleKey]?.portraitUrl,
+        fallbackText: uiMeta.fallbackText,
+        isActive: isCurrent,
+      };
+    });
+  }, [persona?.roleKey, activePersonaKey, personaDirectory, visiblePersonaRoles]);
 
   const handleSelectPersona = useCallback(
     (roleKey: LivePersonaRoleKey) => {

@@ -18,18 +18,39 @@ function resolveSpeakerLabel(msg: Message): string {
   }
 
   const display = typeof msg.displayRole === "string" ? msg.displayRole.trim() : "";
-  const persona = typeof msg.personaRoleKey === "string" ? msg.personaRoleKey.trim() : "";
+  const persona = typeof msg.personaRoleKey === "string" ? msg.personaRoleKey.trim().toLowerCase() : "";
 
-  if (persona === "veterinary-nurse") {
+  if (persona === "veterinary-nurse" || persona.startsWith("veterinary-nurse-")) {
     return display && !/nurse/i.test(display) ? `Veterinary Nurse (${display})` : "Veterinary Nurse";
   }
 
-  if (persona === "owner") {
+  if (persona === "owner" || persona.startsWith("owner-")) {
     return display && !/owner|client/i.test(display) ? `Client (Owner: ${display})` : "Client (Owner)";
   }
 
-  if (persona === "lab-technician") {
+  if (persona === "producer" || persona.startsWith("producer-")) {
+    return display && !/yard|producer|manager/i.test(display)
+      ? `Yard Manager / Producer (${display})`
+      : "Yard Manager / Producer";
+  }
+
+  if (
+    persona === "veterinarian" ||
+    persona.startsWith("veterinarian-") ||
+    persona === "professor" ||
+    persona.startsWith("professor-")
+  ) {
+    return display && !/vet|tutor|prof/i.test(display)
+      ? `Veterinarian / Tutor (${display})`
+      : "Veterinarian / Tutor";
+  }
+
+  if (persona === "lab-technician" || persona.startsWith("lab-technician-")) {
     return display && !/lab|technician/i.test(display) ? `Laboratory Technician (${display})` : "Laboratory Technician";
+  }
+
+  if (persona === "veterinary-assistant" || persona.startsWith("veterinary-assistant-")) {
+    return display && !/assistant/i.test(display) ? `Veterinary Assistant (${display})` : "Veterinary Assistant";
   }
 
   if (display) {

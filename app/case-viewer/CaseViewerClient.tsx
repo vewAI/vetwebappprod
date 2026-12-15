@@ -14,12 +14,14 @@ import { CaseMediaEditor } from "@/features/cases/components/case-media-editor";
 import { AvatarSelector } from "@/features/cases/components/avatar-selector";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
 import {
+  BASE_CASE_PERSONA_ROLES,
+  buildAdditionalPersonaRoleKey,
   CasePersonaSelector,
   createDefaultCustomPersonaConfig,
   type CustomCasePersonaConfig,
   type SelectableCasePersonaRole,
 } from "@/features/personas/components/CasePersonaSelector";
-import { extractPersonaClass } from "@/features/personas/models/personaClass";
+import { extractPersonaClass, PERSONA_CLASS_BY_ID } from "@/features/personas/models/personaClass";
 import { validatePersonaVoices } from "@/features/personas/utils/personaVoiceValidation";
 import { normalizeCaseMedia, type CaseMediaItem } from "@/features/cases/models/caseMedia";
 import { getActiveStagesForCase, getStagesForCase } from "@/features/stages/services/stageService";
@@ -126,6 +128,7 @@ export default function CaseViewerClient() {
   const [techPersonaConfig, setTechPersonaConfig] = useState<CustomCasePersonaConfig>(() =>
     createDefaultCustomPersonaConfig("lab-technician"),
   );
+  const [additionalPersonas, setAdditionalPersonas] = useState<CustomCasePersonaConfig[]>([]);
   const [personaConfigsDirty, setPersonaConfigsDirty] = useState(false);
 
   const personaVoiceValidation = useMemo(() => {
@@ -158,6 +161,14 @@ export default function CaseViewerClient() {
         voiceId: techPersonaConfig.voiceId,
       });
     }
+    for (const ap of additionalPersonas) {
+      if (ap.typeSelected === false && !ap.displayName.trim()) continue;
+      entries.push({
+        role: PERSONA_CLASS_BY_ID[ap.personaClass]?.label ?? ap.personaClass,
+        displayName: ap.displayName || PERSONA_CLASS_BY_ID[ap.personaClass]?.label || ap.roleKey,
+        voiceId: ap.voiceId,
+      });
+    }
     return validatePersonaVoices(entries);
   }, [
     selectedPersonaRoles,
@@ -169,6 +180,7 @@ export default function CaseViewerClient() {
     vetPersonaConfig.voiceId,
     techPersonaConfig.displayName,
     techPersonaConfig.voiceId,
+    additionalPersonas,
   ]);
   const [automationState, setAutomationState] = useState<
     Record<
@@ -371,6 +383,41 @@ export default function CaseViewerClient() {
 
         setVetPersonaConfig(toCustomConfig(vetRow, "veterinarian"));
         setTechPersonaConfig(toCustomConfig(techRow, "lab-technician"));
+
+        // Extract any unlimited additional personas persisted for this case (e.g. Yard Manager / Producer,
+        // additional specialist vet, professor, assistant) — strictly case-owned rows outside the 4 standard slots.
+        const extraRows = caseOwnedList.filter((row) => {
+          const rk = typeof row.role_key === "string" ? row.role_key.trim() : "";
+          if (!rk) return false;
+          if (BASE_CASE_PERSONA_ROLES.has(rk)) return false;
+          if (vetRow && row.id === vetRow.id) return false;
+          // Respect selected_persona_roles when explicitly configured so stale global rows are never imported
+          if (Array.isArray(settingsObj?.selected_persona_roles)) {
+            const configured = settingsObj.selected_persona_roles as string[];
+            if (configured.length > 0 && !configured.includes(rk)) return false;
+          }
+          return true;
+        });
+        const loadedAdditional: CustomCasePersonaConfig[] = extraRows.map((row) => {
+          const meta = (row.metadata ?? {}) as Record<string, unknown>;
+          const identity = (meta.identity ?? {}) as Record<string, unknown>;
+          const personaClass = extractPersonaClass(row.role_key, meta);
+          const rawSex = String(identity.sex ?? meta.sex ?? "neutral").toLowerCase();
+          const sex: "male" | "female" | "neutral" =
+            rawSex === "male" || rawSex === "female" ? rawSex : "neutral";
+          return {
+            roleKey: String(row.role_key),
+            personaClass,
+            displayName: row.display_name ?? "",
+            sex,
+            voiceId: String(identity.voiceId ?? meta.voiceId ?? (sex === "female" ? "alice" : "george")),
+            imageUrl: row.image_url ?? "",
+            behaviorPrompt: row.behavior_prompt ?? "",
+            sourcePersonaId: typeof meta.sourcePersonaId === "string" ? meta.sourcePersonaId : undefined,
+            typeSelected: true,
+          };
+        });
+        setAdditionalPersonas(loadedAdditional);
         setPersonaConfigsDirty(false);
 
         // Get all case personas for display
@@ -1143,8 +1190,12 @@ export default function CaseViewerClient() {
       return;
     }
 
-    if (selectedPersonaRoles.length === 0) {
-      alert("Please select at least one persona (e.g. Owner, Veterinary Nurse, or Veterinarian / Tutor) before saving.");
+    const activeAdditional = additionalPersonas.filter(
+      (ap) => ap.typeSelected !== false || ap.displayName.trim().length > 0 || ap.behaviorPrompt.trim().length > 0,
+    );
+
+    if (selectedPersonaRoles.length === 0 && activeAdditional.length === 0) {
+      alert("Please select at least one persona (e.g. Owner, Veterinary Nurse, Veterinarian / Tutor, or an additional persona) before saving.");
       return;
     }
 
@@ -1174,6 +1225,25 @@ export default function CaseViewerClient() {
           displayName: techPersonaConfig.displayName.trim() || "Lab Technician",
         });
       }
+      const usedExtraKeys: string[] = [];
+      const additionalRoleKeys: string[] = [];
+      for (const ap of activeAdditional) {
+        const fallbackLabel = PERSONA_CLASS_BY_ID[ap.personaClass]?.label ?? "Additional Persona";
+        const cleanName = ap.displayName.trim() || fallbackLabel;
+        const safeRoleKey =
+          ap.roleKey && !BASE_CASE_PERSONA_ROLES.has(ap.roleKey) && !usedExtraKeys.includes(ap.roleKey)
+            ? ap.roleKey
+            : buildAdditionalPersonaRoleKey(ap.personaClass, cleanName, usedExtraKeys);
+        usedExtraKeys.push(safeRoleKey);
+        additionalRoleKeys.push(safeRoleKey);
+        customPersonas.push({
+          ...ap,
+          roleKey: safeRoleKey,
+          displayName: cleanName,
+        });
+      }
+
+      const allSelectedRoles = [...selectedPersonaRoles, ...additionalRoleKeys];
 
       // Build payload with selected persona roles and config data for persistence
       const payload: Record<string, unknown> = {
@@ -1181,7 +1251,7 @@ export default function CaseViewerClient() {
         media: mediaDraft,
         ...(structuredFindingsDirty ? { _structuredFindings: structuredFindingsDraft } : {}),
         ...(knowledgeBaseDirty ? { _knowledgeBase: knowledgeBaseDraft } : {}),
-        _selectedPersonaRoles: selectedPersonaRoles,
+        _selectedPersonaRoles: allSelectedRoles,
         ...(customPersonas.length > 0 ? { _customPersonas: customPersonas } : {}),
         ...(selectedPersonaRoles.includes("owner") ? { _ownerPersonaConfig: ownerPersonaConfig } : {}),
         ...(selectedPersonaRoles.includes("veterinary-nurse") ? { _nursePersonaConfig: nursePersonaConfig } : {}),
@@ -1394,6 +1464,12 @@ export default function CaseViewerClient() {
               setTechPersonaConfig(cfg);
               setPersonaConfigsDirty(true);
             }}
+            additionalPersonas={additionalPersonas}
+            onAdditionalPersonasChange={(next) => {
+              setAdditionalPersonas(next);
+              setPersonaConfigsDirty(true);
+            }}
+            onRequestEdit={() => setEditable(true)}
             voiceValidationError={!personaVoiceValidation.valid ? personaVoiceValidation.error : undefined}
             readOnly={!editable}
           />

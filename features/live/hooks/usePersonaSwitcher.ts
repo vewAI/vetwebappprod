@@ -9,16 +9,19 @@ import { buildPersonaSystemInstruction } from "../services/systemInstructionBuil
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
   hasNurseOrLabPartnerForTutor,
+  isClinicalDataStaffRole,
   resolveEffectiveStagePersonaRole,
 } from "../utils/resolveLivePersonas";
 import { formatSpeciesKnowledgePrompt, extractSpecializationFromMetadata } from "@/features/personas/services/speciesKnowledgeFormatter";
+import { extractPersonaClass } from "@/features/personas/models/personaClass";
 
 /**
  * Build the active PersonaInstruction for the live session.
  *
  * @param overrideRoleKey When set (user clicked a persona avatar), that role
- *   is used instead of the stage-derived one, enabling free OWNER↔NURSE↔LAB
- *   switching mid-stage. Pass null to follow the stage persona.
+ *   is used instead of the stage-derived one, enabling free switching across
+ *   all standard and additional case personas mid-stage. Pass null to follow
+ *   the stage persona.
  */
 export function usePersonaSwitcher(
   caseItem: Case | null,
@@ -49,7 +52,9 @@ export function usePersonaSwitcher(
       personaDirectory[personaRoleKey] ??
       (personaRoleKey.startsWith("veterinarian-") ? personaDirectory["veterinarian"] : undefined);
 
-    // Inject owner_background strictly for owner personas only
+    const personaClass = extractPersonaClass(personaRoleKey, personaEntry?.metadata ?? null);
+
+    // Inject owner_background strictly for the primary owner persona only
     const ownerBackground = personaRoleKey === "owner" ? caseItem.ownerBackground : undefined;
 
     // Inject case-specific persona instructions strictly for the matching role only
@@ -68,9 +73,9 @@ export function usePersonaSwitcher(
       personaDirectoryKeys: Object.keys(personaDirectory),
     });
 
-    // Extract and format species-specific knowledge for nurse/lab personas
+    // Extract and format species-specific knowledge for nurse/lab personas (standard or additional)
     let speciesKnowledge: string | undefined;
-    if ((personaRoleKey === "veterinary-nurse" || personaRoleKey === "lab-technician") && personaEntry?.metadata) {
+    if (isClinicalDataStaffRole(personaRoleKey) && personaEntry?.metadata) {
       const spec = extractSpecializationFromMetadata(personaEntry.metadata);
       if (spec) {
         speciesKnowledge = formatSpeciesKnowledgePrompt(spec);
@@ -92,6 +97,7 @@ export function usePersonaSwitcher(
             portraitUrl: personaEntry.portraitUrl,
             sex: personaEntry.sex,
             behaviorPrompt: personaEntry.behaviorPrompt,
+            personaClass,
             speciesKnowledge,
             voiceName: personaEntry.sex ? GEMINI_VOICE_MAP[personaEntry.sex] ?? "Aoede" : "Aoede",
           }

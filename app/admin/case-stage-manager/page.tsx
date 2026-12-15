@@ -344,6 +344,7 @@ export default function CaseStageManagerPage() {
   const [invalidStageIndex, setInvalidStageIndex] = useState<number | null>(null);
   const [error, setError] = useState<string>("");
   const [customPersonaOptions, setCustomPersonaOptions] = useState<Array<{ value: string; label: string }>>([]);
+  const [casePersonaOptions, setCasePersonaOptions] = useState<Array<{ value: string; label: string }>>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -374,10 +375,55 @@ export default function CaseStageManagerPage() {
     };
   }, []);
 
-  const personaOptions = useMemo(
-    () => [...BASE_PERSONA_OPTIONS, ...customPersonaOptions],
-    [customPersonaOptions]
-  );
+  useEffect(() => {
+    if (!selectedCaseId) {
+      setCasePersonaOptions([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers = await buildAuthHeaders();
+        const res = await fetch(`/api/personas?caseId=${encodeURIComponent(selectedCaseId)}`, { headers });
+        if (!res.ok) {
+          if (!cancelled) setCasePersonaOptions([]);
+          return;
+        }
+        const payload = await res.json().catch(() => ({ personas: [] }));
+        const rows = Array.isArray(payload?.personas) ? payload.personas : [];
+        const baseValues = new Set(BASE_PERSONA_OPTIONS.map((o) => o.value));
+        const opts: Array<{ value: string; label: string }> = [];
+        for (const row of rows) {
+          if (!row?.role_key || baseValues.has(row.role_key)) continue;
+          // Only include case-owned additional personas (global library rows are already in customPersonaOptions)
+          if (row.case_id && String(row.case_id) !== selectedCaseId) continue;
+          if (!row.case_id) continue;
+          const cls = extractPersonaClass(row.role_key, row.metadata ?? null);
+          const clsLabel = PERSONA_CLASS_BY_ID[cls]?.label ?? cls;
+          const name = row.display_name || row.role_key;
+          opts.push({ value: row.role_key, label: `${name} (${clsLabel}) — Case Persona` });
+        }
+        if (!cancelled) setCasePersonaOptions(opts);
+      } catch {
+        if (!cancelled) setCasePersonaOptions([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCaseId]);
+
+  const personaOptions = useMemo(() => {
+    const merged: Array<{ value: string; label: string }> = [...BASE_PERSONA_OPTIONS];
+    const seen = new Set(merged.map((o) => o.value));
+    for (const opt of [...casePersonaOptions, ...customPersonaOptions]) {
+      if (!seen.has(opt.value)) {
+        seen.add(opt.value);
+        merged.push(opt);
+      }
+    }
+    return merged;
+  }, [casePersonaOptions, customPersonaOptions]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1189,6 +1235,12 @@ export default function CaseStageManagerPage() {
                         {option.label}
                       </option>
                     ))}
+                    {stage.persona_role_key &&
+                      !personaOptions.some((o) => o.value === stage.persona_role_key) && (
+                        <option value={stage.persona_role_key}>
+                          {stage.role_label || stage.persona_role_key}
+                        </option>
+                      )}
                   </select>
                   <div className="mt-1 text-xs text-muted-foreground">
                     All case personas (e.g. Nurse / Tutor) remain clickable via their avatars during this stage.

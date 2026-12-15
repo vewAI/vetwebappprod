@@ -2,9 +2,8 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
-import type { AllowedChatPersonaKey } from "@/features/chat/utils/persona-guardrails";
 
-export type LivePersonaKey = AllowedChatPersonaKey | "lab-technician";
+export type LivePersonaKey = string;
 
 export type PersonaTabDef = {
   key: LivePersonaKey;
@@ -15,9 +14,9 @@ export type PersonaTabDef = {
 };
 
 export type PersonaTabsProps = {
-  activePersona: AllowedChatPersonaKey;
+  activePersona: string;
   onChange: (k: string) => void;
-  /** Optional extended tabs for Live (includes LAB). Falls back to OWNER/NURSE only. */
+  /** Optional extended tabs for Live (includes LAB and any additional case personas). Falls back to OWNER/NURSE only. */
   extendedTabs?: PersonaTabDef[];
   className?: string;
 };
@@ -39,14 +38,14 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
       const currentIdx = tabs.findIndex((t) => t.key === activePersona);
       if (e.key === "ArrowRight" && currentIdx < tabs.length - 1) {
         const next = tabs[currentIdx + 1];
-        if (!next.disabled && next.key !== "lab-technician") {
-          onChange(next.key as AllowedChatPersonaKey);
+        if (!next.disabled) {
+          onChange(next.key);
         }
       }
       if (e.key === "ArrowLeft" && currentIdx > 0) {
         const prev = tabs[currentIdx - 1];
-        if (!prev.disabled && prev.key !== "lab-technician") {
-          onChange(prev.key as AllowedChatPersonaKey);
+        if (!prev.disabled) {
+          onChange(prev.key);
         }
       }
     }
@@ -57,7 +56,7 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
       id="persona-tabs"
       role="tablist"
       aria-label="Persona tabs"
-      className={cn("flex gap-2 mb-4", className)}
+      className={cn("flex flex-wrap gap-2 mb-4", className)}
       onKeyDown={handleKeyDown}
       tabIndex={0}
     >

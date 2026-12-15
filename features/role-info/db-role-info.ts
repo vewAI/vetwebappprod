@@ -362,6 +362,7 @@ Stay true to the owner personality, collaborate willingly, and avoid offering di
 
 export type LiveFeedbackParticipants = {
   hasOwner?: boolean;
+  hasProducer?: boolean;
   hasTutor?: boolean;
   hasNurse?: boolean;
   hasLabTech?: boolean;

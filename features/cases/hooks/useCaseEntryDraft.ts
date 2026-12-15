@@ -19,6 +19,7 @@ export type DraftData = {
   selectedPersonaRoles?: SelectableCasePersonaRole[];
   vetPersonaConfig?: CustomCasePersonaConfig;
   techPersonaConfig?: CustomCasePersonaConfig;
+  additionalPersonas?: CustomCasePersonaConfig[];
 };
 
 export function useCaseEntryDraft() {

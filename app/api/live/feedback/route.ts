@@ -96,21 +96,31 @@ function normalizeRevealedFindings(raw: unknown): FeedbackRevealedFinding[] {
 
 function personaRoleLabel(roleKey?: string): string {
   if (!roleKey) return "Persona";
-  if (roleKey === "veterinarian" || roleKey.startsWith("veterinarian-")) {
+  const key = roleKey.trim().toLowerCase();
+  if (key === "veterinarian" || key.startsWith("veterinarian-") || key === "professor" || key.startsWith("professor-")) {
     return "Veterinarian / Tutor";
   }
-  switch (roleKey) {
-    case "owner":
-      return "Owner";
-    case "veterinary-nurse":
-      return "Veterinary Nurse";
-    case "lab-technician":
-      return "Lab Technician";
-    case "professor":
-      return "Veterinarian / Tutor";
-    default:
-      return "Persona";
+  if (key === "producer" || key.startsWith("producer-")) {
+    return "Yard Manager / Producer";
   }
+  if (key === "owner" || key.startsWith("owner-")) {
+    return "Owner";
+  }
+  if (key === "veterinary-nurse" || key.startsWith("veterinary-nurse-")) {
+    return "Veterinary Nurse";
+  }
+  if (key === "lab-technician" || key.startsWith("lab-technician-")) {
+    return "Lab Technician";
+  }
+  if (key === "veterinary-assistant" || key.startsWith("veterinary-assistant-")) {
+    return "Veterinary Assistant";
+  }
+  return "Persona";
+}
+
+function matchesRolePrefix(roleKey: string, prefix: string): boolean {
+  const lower = roleKey.trim().toLowerCase();
+  return lower === prefix || lower.startsWith(`${prefix}-`);
 }
 
 function detectLiveParticipants(
@@ -124,21 +134,31 @@ function detectLiveParticipants(
   const selectedRoles = getCaseSelectedPersonaRoles(caseRow?.settings) ?? [];
 
   const hasTutorInTranscript = personaRoleKeys.some(
-    (rk) => rk === "veterinarian" || rk.startsWith("veterinarian-") || rk === "professor",
+    (rk) => matchesRolePrefix(rk, "veterinarian") || matchesRolePrefix(rk, "professor"),
   );
-  const hasOwnerInTranscript = personaRoleKeys.includes("owner");
-  const hasNurseInTranscript = personaRoleKeys.includes("veterinary-nurse");
-  const hasLabTechInTranscript = personaRoleKeys.includes("lab-technician");
+  const hasOwnerInTranscript = personaRoleKeys.some((rk) => matchesRolePrefix(rk, "owner"));
+  const hasProducerInTranscript = personaRoleKeys.some((rk) => matchesRolePrefix(rk, "producer"));
+  const hasNurseInTranscript = personaRoleKeys.some((rk) => matchesRolePrefix(rk, "veterinary-nurse"));
+  const hasLabTechInTranscript = personaRoleKeys.some((rk) => matchesRolePrefix(rk, "lab-technician"));
 
-  const hasTutor = hasTutorInTranscript || selectedRoles.includes("veterinarian");
+  const hasSelectedOwner = selectedRoles.some((rk) => matchesRolePrefix(rk, "owner"));
+  const hasSelectedProducer = selectedRoles.some((rk) => matchesRolePrefix(rk, "producer"));
+  const hasSelectedTutor = selectedRoles.some(
+    (rk) => matchesRolePrefix(rk, "veterinarian") || matchesRolePrefix(rk, "professor"),
+  );
+  const hasSelectedNurse = selectedRoles.some((rk) => matchesRolePrefix(rk, "veterinary-nurse"));
+  const hasSelectedLabTech = selectedRoles.some((rk) => matchesRolePrefix(rk, "lab-technician"));
+
+  const hasTutor = hasTutorInTranscript || hasSelectedTutor;
   const hasOwner =
     hasOwnerInTranscript ||
-    (personaRoleKeys.length === 0 && (selectedRoles.length === 0 || selectedRoles.includes("owner"))) ||
-    (!hasTutor && selectedRoles.includes("owner"));
-  const hasNurse = hasNurseInTranscript || selectedRoles.includes("veterinary-nurse");
-  const hasLabTech = hasLabTechInTranscript || selectedRoles.includes("lab-technician");
+    (personaRoleKeys.length === 0 && (selectedRoles.length === 0 || hasSelectedOwner)) ||
+    (!hasTutor && hasSelectedOwner);
+  const hasProducer = hasProducerInTranscript || hasSelectedProducer;
+  const hasNurse = hasNurseInTranscript || hasSelectedNurse;
+  const hasLabTech = hasLabTechInTranscript || hasSelectedLabTech;
 
-  return { hasOwner, hasTutor, hasNurse, hasLabTech };
+  return { hasOwner, hasProducer, hasTutor, hasNurse, hasLabTech };
 }
 
 function formatTranscript(entries: TranscriptEntry[]): string {
@@ -301,6 +321,9 @@ export async function POST(request: Request) {
         ...(participants.hasOwner
           ? ['- "Owner" is the simulated client/patient owner.']
           : ['- There is NO simulated client/owner in this case — do NOT assess owner greeting, client empathy, or lay-language counseling.']),
+        ...(participants.hasProducer
+          ? ['- "Yard Manager / Producer" is the simulated yard manager or agricultural producer responsible for day-to-day management, stabling, biosecurity, and other animals on site.']
+          : []),
         ...(participants.hasTutor
           ? ['- "Veterinarian / Tutor" is the simulated veterinary tutor/senior clinician guiding the student\'s clinical thinking and reasoning.']
           : []),

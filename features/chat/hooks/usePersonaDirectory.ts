@@ -43,13 +43,108 @@ function normalizeSex(value: string | undefined | null): "male" | "female" | "ne
 }
 
 /**
+ * Returns true when a role key represents a distinct additional persona class
+ * that must never be collapsed onto one of the 4 legacy base keys (`owner`,
+ * `veterinary-nurse`, `veterinarian`, `lab-technician`).
+ */
+function isStandaloneCustomRoleKey(key: string): boolean {
+  const lower = key.trim().toLowerCase();
+  return (
+    lower === "producer" ||
+    lower.startsWith("producer-") ||
+    lower === "professor" ||
+    lower.startsWith("professor-") ||
+    lower === "veterinary-assistant" ||
+    lower.startsWith("veterinary-assistant-")
+  );
+}
+
+/**
  * Resolve a role key to its normalized directory key.
+ * Exact custom keys (e.g. `producer-sarah-jenkins`, `professor-dr-evans`,
+ * `veterinary-assistant-alex`, `owner-co-owner`) are preserved verbatim.
  */
 function resolveDirectoryPersonaKey(key: string | null | undefined): string | null {
   if (!key) return null;
-  if (isAllowedChatPersonaKey(key)) return key;
-  const classified = classifyChatPersonaLabel(key);
-  return classified ?? null;
+  const trimmed = key.trim();
+  if (!trimmed) return null;
+  if (isAllowedChatPersonaKey(trimmed)) return trimmed;
+  if (isStandaloneCustomRoleKey(trimmed)) return trimmed;
+  const classified = classifyChatPersonaLabel(trimmed);
+  return classified ?? trimmed;
+}
+
+/**
+ * Pure helper that builds the persona directory map from `/api/personas` rows.
+ * Every row is ALWAYS indexed under its exact `role_key` so additional personas
+ * (e.g. Yard Manager `producer-*`, Clinical Professor `professor-*`, Assistant
+ * `veterinary-assistant-*`, or a second Owner/Vet/Nurse) never collide with or
+ * overwrite the 4 standard base slots.
+ */
+export function buildPersonaDirectoryMap(personas: readonly any[]): Record<string, PersonaEntry> {
+  const next: Record<string, PersonaEntry> = {};
+  const legacyAliasCandidates: Array<{ rawKey: string; normalizedKey: string; entry: PersonaEntry }> = [];
+
+  for (const row of personas) {
+    const rawKey = typeof row?.role_key === "string" ? row.role_key.trim() : "";
+    if (!rawKey) continue;
+
+    const metadata =
+      row && typeof row.metadata === "object" && row.metadata !== null
+        ? (row.metadata as Record<string, unknown>)
+        : {};
+    const identity =
+      metadata && typeof metadata.identity === "object"
+        ? (metadata.identity as { fullName?: string; voiceId?: string; sex?: string })
+        : undefined;
+
+    const candidateDisplayName = typeof row?.display_name === "string" ? row.display_name : identity?.fullName;
+    const candidatePortraitUrl = typeof row?.image_url === "string" ? row.image_url : undefined;
+    const candidateVoiceId =
+      typeof metadata?.voiceId === "string"
+        ? (metadata.voiceId as string)
+        : typeof identity?.voiceId === "string"
+          ? identity.voiceId
+          : undefined;
+    const candidateSex =
+      normalizeSex(typeof row?.sex === "string" ? row.sex : undefined) ??
+      normalizeSex(typeof metadata?.sex === "string" ? (metadata.sex as string) : undefined) ??
+      normalizeSex(typeof identity?.sex === "string" ? identity.sex : undefined);
+    const candidateBehaviorPrompt =
+      typeof row?.behavior_prompt === "string" ? row.behavior_prompt : undefined;
+
+    // Pass 1: Always index by exact role_key (preferring first / case-owned row values).
+    const existingExact = next[rawKey];
+    const exactEntry: PersonaEntry = {
+      displayName: existingExact?.displayName ?? candidateDisplayName,
+      portraitUrl: existingExact?.portraitUrl ?? candidatePortraitUrl,
+      voiceId: existingExact?.voiceId ?? candidateVoiceId,
+      sex: existingExact?.sex ?? candidateSex,
+      behaviorPrompt: existingExact?.behaviorPrompt ?? candidateBehaviorPrompt,
+      metadata: existingExact?.metadata ?? metadata,
+    };
+    next[rawKey] = exactEntry;
+
+    // Queue legacy base-key aliases (e.g. single-vet `veterinarian-aaron-smith` → `veterinarian`),
+    // strictly excluding standalone additional persona classes (`producer*`, `professor*`,
+    // `veterinary-assistant*`) so a Yard Manager never creates or overwrites `owner`.
+    if (!isAllowedChatPersonaKey(rawKey) && !isStandaloneCustomRoleKey(rawKey)) {
+      const normalizedKey = classifyChatPersonaLabel(rawKey);
+      if (normalizedKey && normalizedKey !== rawKey) {
+        legacyAliasCandidates.push({ rawKey, normalizedKey, entry: exactEntry });
+      }
+    }
+  }
+
+  // Pass 2: Populate missing base keys ONLY when no exact base row exists
+  // (e.g. legacy cases with a single `veterinarian-aaron-smith` row and no base `veterinarian`).
+  for (const { normalizedKey, entry } of legacyAliasCandidates) {
+    if (!next[normalizedKey]) {
+      next[normalizedKey] = entry;
+    }
+  }
+
+  return next;
 }
 
 /**
@@ -154,62 +249,14 @@ export function usePersonaDirectory(caseId: string): UsePersonaDirectoryResult {
         }
 
         const personas = personasToProcess || [];
-        const next: Record<string, PersonaEntry> = {};
+        const next = buildPersonaDirectoryMap(personas);
 
-        for (const row of personas) {
-          const rawKey = typeof row?.role_key === "string" ? row.role_key : "";
-          const normalizedKey = isAllowedChatPersonaKey(rawKey) ? rawKey : classifyChatPersonaLabel(rawKey);
-          if (!normalizedKey) continue;
-
-          const metadata = row && typeof row.metadata === "object" && row.metadata !== null ? (row.metadata as Record<string, unknown>) : {};
-          const identity =
-            metadata && typeof metadata.identity === "object"
-              ? (metadata.identity as { fullName?: string; voiceId?: string; sex?: string })
-              : undefined;
-
-          // Build candidate entry from this row
-          const candidateDisplayName = typeof row?.display_name === "string" ? row.display_name : identity?.fullName;
-          const candidatePortraitUrl = typeof row?.image_url === "string" ? row.image_url : undefined;
-          const candidateVoiceId =
-            typeof metadata?.voiceId === "string"
-              ? (metadata.voiceId as string)
-              : typeof identity?.voiceId === "string"
-                ? identity.voiceId
-                : undefined;
-          const candidateSex =
-            normalizeSex(typeof row?.sex === "string" ? row.sex : undefined) ??
-            normalizeSex(typeof metadata?.sex === "string" ? (metadata.sex as string) : undefined) ??
-            normalizeSex(typeof identity?.sex === "string" ? identity.sex : undefined);
-
-          // Merge with existing entry - prefer the first (case-owned) entry's values,
-          // filling in only missing fields from subsequent fallback rows.
-          const existing = next[normalizedKey];
-          const mergedEntry: PersonaEntry = {
-            displayName: existing?.displayName ?? candidateDisplayName,
-            portraitUrl: existing?.portraitUrl ?? candidatePortraitUrl,
-            voiceId: existing?.voiceId ?? candidateVoiceId,
-            sex: existing?.sex ?? candidateSex,
-            behaviorPrompt: existing?.behaviorPrompt ?? (typeof row?.behavior_prompt === "string" ? row.behavior_prompt : undefined),
-            metadata: existing?.metadata ?? metadata,
-          };
-          next[normalizedKey] = mergedEntry;
-          // Also index by exact custom role_key (e.g. "veterinarian-aaron-smith") when distinct
-          if (rawKey && rawKey !== normalizedKey) {
-            next[rawKey] = {
-              displayName: candidateDisplayName,
-              portraitUrl: candidatePortraitUrl,
-              voiceId: candidateVoiceId,
-              sex: candidateSex,
-              behaviorPrompt: typeof row?.behavior_prompt === "string" ? row.behavior_prompt : undefined,
-              metadata,
-            };
-          }
-
+        for (const [key, entry] of Object.entries(next)) {
           console.debug("personaDirectory load", {
-            key: normalizedKey,
-            sex: next[normalizedKey].sex,
-            displayName: next[normalizedKey].displayName,
-            portraitUrl: next[normalizedKey].portraitUrl ? "[present]" : "[missing]",
+            key,
+            sex: entry.sex,
+            displayName: entry.displayName,
+            portraitUrl: entry.portraitUrl ? "[present]" : "[missing]",
           });
         }
 
@@ -241,22 +288,28 @@ export function usePersonaDirectory(caseId: string): UsePersonaDirectoryResult {
   // Stable getter that uses ref (doesn't cause re-renders on read)
   const getPersonaMetadata = useCallback((roleKey: string | null | undefined): PersonaEntry | undefined => {
     if (!roleKey) return undefined;
-    if (directoryRef.current[roleKey]) return directoryRef.current[roleKey];
-    const normalized = resolveDirectoryPersonaKey(roleKey);
+    const trimmed = roleKey.trim();
+    if (!trimmed) return undefined;
+    if (directoryRef.current[trimmed]) return directoryRef.current[trimmed];
+    if (isStandaloneCustomRoleKey(trimmed)) return undefined;
+    const normalized = resolveDirectoryPersonaKey(trimmed);
     if (!normalized) return undefined;
     return directoryRef.current[normalized];
   }, []);
 
   // Upsert function to add/update persona entries
   const upsertPersona = useCallback((roleKey: string | null | undefined, entry: Partial<PersonaEntry>) => {
-    const normalized = resolveDirectoryPersonaKey(roleKey);
-    if (!normalized) return;
+    const trimmed = typeof roleKey === "string" ? roleKey.trim() : "";
+    if (!trimmed) return;
+    const targetKey = isStandaloneCustomRoleKey(trimmed) || trimmed.includes("-")
+      ? trimmed
+      : (resolveDirectoryPersonaKey(trimmed) ?? trimmed);
 
     setPersonaDirectory((prev) => {
-      const existing = prev[normalized] ?? {};
+      const existing = prev[targetKey] ?? {};
       const updated = {
         ...prev,
-        [normalized]: {
+        [targetKey]: {
           ...existing,
           ...entry,
         },
