@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { useCaseUndo } from "@/features/cases/hooks/useCaseUndo";
 import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
 import { Badge } from "@/components/ui/badge";
 import { CaseHeroImage, uploadCaseHeroImageFile } from "@/features/cases/components/CaseHeroImage";
@@ -100,6 +101,7 @@ export default function CaseViewerClient() {
 
   const [caseRecord, setCaseRecord] = useState<CaseRecord | null>(null);
   const [editable, setEditable] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishModal, setPublishModal] = useState<"publish" | "unpublish" | null>(null);
   const [formState, setFormState] = useState<CaseRecord | null>(null);
@@ -203,6 +205,28 @@ export default function CaseViewerClient() {
   );
   const [knowledgeBaseDirty, setKnowledgeBaseDirty] = useState(false);
 
+  const { remember, undo, canUndo, clearHistory } = useCaseUndo({
+    form: () => setFormState((current) =>
+      current && formState ? { ...formState, is_published: current.is_published } : current,
+    ),
+    media: () => setMediaDraft(mediaDraft),
+    findings: () => {
+      setStructuredFindingsDraft(structuredFindingsDraft);
+      setStructuredFindingsDirty(structuredFindingsDirty);
+    },
+    knowledge: () => {
+      setKnowledgeBaseDraft(knowledgeBaseDraft);
+      setKnowledgeBaseDirty(knowledgeBaseDirty);
+    },
+    roles: () => setSelectedPersonaRoles(selectedPersonaRoles),
+    owner: () => setOwnerPersonaConfig(ownerPersonaConfig),
+    nurse: () => setNursePersonaConfig(nursePersonaConfig),
+    vet: () => setVetPersonaConfig(vetPersonaConfig),
+    tech: () => setTechPersonaConfig(techPersonaConfig),
+    additional: () => setAdditionalPersonas(additionalPersonas),
+    personaDirty: () => setPersonaConfigsDirty(personaConfigsDirty),
+  });
+
   const parseMedia = useCallback((raw: unknown): CaseMediaItem[] => {
     if (typeof raw === "string") {
       try {
@@ -217,6 +241,7 @@ export default function CaseViewerClient() {
 
   const loadCaseIntoForm = useCallback(
     (record: CaseRecord | null) => {
+      clearHistory();
       if (!record) {
         setFormState(null);
         setMediaDraft([]);
@@ -259,13 +284,14 @@ export default function CaseViewerClient() {
       });
       setMediaDraft(media);
     },
-    [parseMedia],
+    [parseMedia, clearHistory],
   );
 
   const handleMediaChange = useCallback((items: CaseMediaItem[]) => {
+    remember("form", "media");
     setMediaDraft(items);
     setFormState((prev) => (prev ? { ...prev, media: items } : prev));
-  }, []);
+  }, [remember]);
 
   // Extract persona config from a PersonaRow
   const extractPersonaConfig = useCallback((row: PersonaRow | undefined): Partial<PersonaConfig> => {
@@ -563,11 +589,13 @@ export default function CaseViewerClient() {
   }, [caseIdParam]);
 
   const updateField = (field: string, value: string) => {
+    remember("form");
     setFormState((prev) => (prev ? { ...prev, [field]: value } : prev));
   };
 
   /** Edits per-test chunks in local draft state (keeping newly added empty cards alive) and syncs saved fields. */
   const updateStructuredFindings = (blocks: StructuredFindingBlock[]) => {
+    remember("form", "findings");
     setStructuredFindingsDraft(blocks);
     setStructuredFindingsDirty(true);
     setFormState((prev) => {
@@ -700,17 +728,19 @@ export default function CaseViewerClient() {
 
   const handleTogglePersonaRole = useCallback(
     (role: SelectableCasePersonaRole) => {
+      remember("roles", "personaDirty");
       setPersonaConfigsDirty(true);
       setSelectedPersonaRoles((prev) => {
         const adding = !prev.includes(role);
         return adding ? [...prev, role] : prev.filter((r) => r !== role);
       });
     },
-    [],
+    [remember],
   );
 
   // Handle persona config changes
   const handleOwnerPersonaChange = useCallback((config: PersonaConfig) => {
+    remember("form", "owner", "personaDirty");
     setOwnerPersonaConfig(config);
     setPersonaConfigsDirty(true);
     // Also update form state for avatar URL
@@ -723,9 +753,10 @@ export default function CaseViewerClient() {
           }
         : prev,
     );
-  }, []);
+  }, [remember]);
 
   const handleNursePersonaChange = useCallback((config: PersonaConfig) => {
+    remember("form", "nurse", "personaDirty");
     setNursePersonaConfig(config);
     setPersonaConfigsDirty(true);
     // Also update form state for avatar URL
@@ -738,7 +769,7 @@ export default function CaseViewerClient() {
           }
         : prev,
     );
-  }, []);
+  }, [remember]);
 
   const isAxiosError = (error: unknown): error is AxiosErrorLike => {
     return typeof error === "object" && error !== null && Boolean((error as { isAxiosError?: boolean }).isAxiosError);
@@ -836,6 +867,7 @@ export default function CaseViewerClient() {
       const generatedUrl = data?.data?.image_url ?? "";
 
       if (generatedUrl) {
+        clearHistory(); // The image endpoint already saved the new cover.
         setFormState((prev) => (prev ? { ...prev, image_url: generatedUrl } : prev));
         setCaseRecord((prev) => (prev ? { ...prev, image_url: generatedUrl } : prev));
         updateAutomationStatus(field, () => ({
@@ -1014,19 +1046,7 @@ export default function CaseViewerClient() {
       const data = response.data as { content?: string; sourceOrigin?: string };
       const content = typeof data.content === "string" ? data.content : "";
 
-      let updatedSnapshot: CaseRecord | null = null;
-      setFormState((prev) => {
-        if (!prev) {
-          return prev;
-        }
-        updatedSnapshot = { ...prev, [field]: content };
-        return updatedSnapshot;
-      });
-
-      if (updatedSnapshot) {
-        const snapshot = updatedSnapshot;
-        setCaseRecord((prev) => (prev ? Object.assign({}, prev, snapshot) : prev));
-      }
+      updateField(field, content);
       updateAutomationStatus(field, () => ({
         loading: false,
         message: data.sourceOrigin
@@ -1186,7 +1206,7 @@ export default function CaseViewerClient() {
   const textareaFieldClass = `${baseFieldClasses} ${editable ? editableFieldClasses : readOnlyFieldClasses}`;
 
   const handleSaveCase = async () => {
-    if (!formState || uploadingResult) return;
+    if (!formState || uploadingResult || saving) return;
     if (!authHeaders) {
       alert("You must be signed in to save cases.");
       return;
@@ -1213,6 +1233,7 @@ export default function CaseViewerClient() {
       return;
     }
 
+    setSaving(true);
     try {
       const customPersonas: CustomCasePersonaConfig[] = [];
       if (selectedPersonaRoles.includes("veterinarian")) {
@@ -1303,8 +1324,23 @@ export default function CaseViewerClient() {
     } catch (err) {
       console.error("Error saving case:", err);
       alert("Error saving case. See console for details.");
+    } finally {
+      setSaving(false);
     }
   };
+
+  const undoButton = (
+    <Button
+      type="button"
+      variant="outline"
+      className="mr-auto"
+      disabled={!canUndo || saving || uploadingResult || uploadingCoverFile}
+      onClick={undo}
+      title="Undo up to 20 unsaved edits"
+    >
+      Undo last change
+    </Button>
+  );
 
   return (
     <div className="container mx-auto px-4 pb-8">
@@ -1358,24 +1394,19 @@ export default function CaseViewerClient() {
           )}
           <Button
             variant={editable ? "ghost" : "default"}
-            disabled={uploadingResult}
+            disabled={saving || uploadingResult}
             onClick={() => {
-              setEditable((prev) => {
-                if (prev && caseRecord) {
-                  loadCaseIntoForm(caseRecord);
-                  const caseId = formatValue(caseRecord["id"]).trim();
-                  if (caseId) {
-                    void loadPersonas(caseId, caseRecord["settings"]);
-                  }
-                }
-                return !prev;
-              });
+              if (editable) {
+                loadCaseIntoForm(caseRecord);
+                if (caseIdValue) void loadPersonas(caseIdValue, caseRecord["settings"]);
+              }
+              setEditable(!editable);
             }}
           >
             {editable ? "Lock" : "Edit"}
           </Button>
           {editable ? (
-            <Button disabled={uploadingResult} onClick={() => void handleSaveCase()}>
+            <Button disabled={saving || uploadingResult} onClick={() => void handleSaveCase()}>
               Save
             </Button>
           ) : null}
@@ -1409,6 +1440,7 @@ export default function CaseViewerClient() {
                     return { ...entry, settings };
                   };
                   setCaseRecord((prev) => (prev && formatValue(prev["id"]) === id ? clearArchiveFlags(prev) : prev));
+                  clearHistory();
                   setFormState((prev) => {
                     if (!prev || formatValue(prev["id"]) !== id) return prev;
                     const settings =
@@ -1459,16 +1491,19 @@ export default function CaseViewerClient() {
             nurseSpecialization={nurseSpecialization}
             vetConfig={vetPersonaConfig}
             onVetChange={(cfg) => {
+              remember("vet", "personaDirty");
               setVetPersonaConfig(cfg);
               setPersonaConfigsDirty(true);
             }}
             techConfig={techPersonaConfig}
             onTechChange={(cfg) => {
+              remember("tech", "personaDirty");
               setTechPersonaConfig(cfg);
               setPersonaConfigsDirty(true);
             }}
             additionalPersonas={additionalPersonas}
             onAdditionalPersonasChange={(next) => {
+              remember("additional", "personaDirty");
               setAdditionalPersonas(next);
               setPersonaConfigsDirty(true);
             }}
@@ -1795,6 +1830,7 @@ export default function CaseViewerClient() {
           <CaseKnowledgeBaseEditor
             value={knowledgeBaseDraft}
             onChange={(next) => {
+              remember("form", "knowledge");
               setKnowledgeBaseDraft(next);
               setKnowledgeBaseDirty(true);
               setFormState((prev) =>
@@ -1836,11 +1872,12 @@ export default function CaseViewerClient() {
         )}
 
         {editable && (
-          <div className="sticky bottom-3 z-20 flex items-center justify-end gap-2 rounded-lg border border-border bg-background/95 p-3 shadow-md backdrop-blur">
+          <div className="sticky bottom-3 z-20 flex flex-wrap items-center justify-end gap-2 rounded-lg border border-border bg-background/95 p-3 shadow-md backdrop-blur">
+            {undoButton}
             <Button
               type="button"
               variant="ghost"
-              disabled={uploadingResult}
+              disabled={saving || uploadingResult}
               onClick={() => {
                 if (caseRecord) {
                   loadCaseIntoForm(caseRecord);
@@ -1854,7 +1891,7 @@ export default function CaseViewerClient() {
             >
               Cancel
             </Button>
-            <Button type="button" disabled={uploadingResult} onClick={() => void handleSaveCase()}>
+            <Button type="button" disabled={saving || uploadingResult} onClick={() => void handleSaveCase()}>
               Save changes
             </Button>
           </div>
@@ -1880,6 +1917,7 @@ export default function CaseViewerClient() {
                 {expandedField === "physical_exam_findings" && <PhysicalExamPreview text={formatValue(formState?.[expandedField], true)} />}
                 {expandedMeta?.help && <p className="mt-2 text-sm text-muted-foreground">{expandedMeta.help}</p>}
                 <div className="flex justify-end mt-4">
+                  {editable && undoButton}
                   <Button type="button" onClick={() => setExpandedField(null)}>
                     Close
                   </Button>
@@ -1967,6 +2005,7 @@ export default function CaseViewerClient() {
                               return { ...entry, settings };
                             };
                             setCaseRecord((prev) => (prev ? markArchived(prev) : prev));
+                            clearHistory();
                             setFormState((prev) => (prev ? markArchived(prev) : prev));
                             setShowDeleteModal(false);
                             setEditable(false);
