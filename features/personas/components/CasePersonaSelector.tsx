@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Label } from "@/components/ui/label";
+import { PersonaPicture } from "./PersonaPicture";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -353,7 +354,7 @@ export function CasePersonaSelector({
       displayName: found.display_name ?? current.displayName,
       sex,
       voiceId,
-      imageUrl: found.image_url ?? current.imageUrl ?? "",
+      imageUrl: found.image_url ?? "",
       behaviorPrompt: found.behavior_prompt ?? current.behaviorPrompt ?? "",
       sourcePersonaId: `global:${found.id}`,
     });
@@ -697,7 +698,7 @@ function AdditionalPersonaCard({
       displayName: nextName,
       sex,
       voiceId,
-      imageUrl: found.image_url ?? config.imageUrl ?? "",
+      imageUrl: found.image_url ?? "",
       behaviorPrompt: found.behavior_prompt ?? config.behaviorPrompt ?? "",
       sourcePersonaId: found.id.startsWith("nurse-spec:") ? found.id : `global:${found.id}`,
       typeSelected: true,
@@ -724,6 +725,7 @@ function AdditionalPersonaCard({
       <div className="space-y-3" data-testid={`additional-persona-card-${index}`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
+            <PersonaPicture name={config.displayName} url={config.imageUrl} />
             <h4 className="font-medium text-base truncate">
               {config.displayName || classDef?.label || `Additional Persona #${index + 1}`}
             </h4>
@@ -774,14 +776,6 @@ function AdditionalPersonaCard({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          {config.imageUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={config.imageUrl}
-              alt={config.displayName || "Persona portrait"}
-              className="h-8 w-8 rounded-full object-cover border border-border shrink-0"
-            />
-          ) : null}
           <h4 className="font-medium text-base truncate">
             {config.displayName || (isTypeChosen ? classDef?.label : `New Persona #${index + 1}`)}
           </h4>
@@ -867,6 +861,7 @@ function AdditionalPersonaCard({
 
       {isTypeChosen && (
         <>
+          <PersonaPicture name={config.displayName} url={config.imageUrl} onChange={imageUrl => onChange({ ...config, imageUrl })} />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <Label htmlFor={`additional-persona-name-${index}`} className="text-xs font-medium">
@@ -998,6 +993,7 @@ function CustomPersonaCard({
     return (
       <div className="space-y-3">
         <div className="flex items-center gap-2">
+          <PersonaPicture name={config.displayName} url={config.imageUrl} />
           <h3 className="font-medium text-lg">{title}</h3>
           <span className="text-xs bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 px-2 py-0.5 rounded-full font-medium">
             {badgeLabel}
@@ -1033,6 +1029,7 @@ function CustomPersonaCard({
       </div>
 
       <div className="p-4 border rounded-lg bg-muted/20 space-y-4">
+        <PersonaPicture name={config.displayName} url={config.imageUrl} onChange={imageUrl => onChange({ ...config, imageUrl })} />
         {libraryOptions.length > 0 && (
           <div>
             <Label className="text-xs font-medium">Choose from Saved Personas Library</Label>

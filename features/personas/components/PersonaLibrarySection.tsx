@@ -4,10 +4,12 @@ import React, { useState, useMemo, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PersonaPicture } from "./PersonaPicture";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -64,6 +66,7 @@ type PersonaFormState = {
   sex: "male" | "female" | "neutral";
   voice_id: string;
   behavior_prompt: string;
+  image_url: string;
 };
 
 const emptyPersonaForm = (defaultClass: PersonaClassId = "veterinarian"): PersonaFormState => ({
@@ -74,6 +77,7 @@ const emptyPersonaForm = (defaultClass: PersonaClassId = "veterinarian"): Person
   sex: "male",
   voice_id: "george",
   behavior_prompt: "",
+  image_url: "",
 });
 
 interface PersonaLibrarySectionProps {
@@ -168,6 +172,7 @@ export function PersonaLibrarySection({
       sex,
       voice_id: voiceId,
       behavior_prompt: row.behavior_prompt ?? "",
+      image_url: row.image_url ?? "",
     });
     setFormError("");
     setDialogOpen(true);
@@ -213,6 +218,7 @@ export function PersonaLibrarySection({
           headers,
           body: JSON.stringify({
             id: editingRow.id,
+            ...(form.image_url && form.image_url !== editingRow.image_url ? { image_url: form.image_url } : {}),
             display_name: form.display_name.trim(),
             behavior_prompt: form.behavior_prompt.trim(),
             metadata: updatedMetadata,
@@ -231,6 +237,7 @@ export function PersonaLibrarySection({
           headers,
           body: JSON.stringify({
             persona_class: form.persona_class,
+            ...(form.image_url ? { image_url: form.image_url } : {}),
             display_name: form.display_name.trim(),
             species_key: form.species_key || null,
             specialty: form.specialty.trim() || null,
@@ -363,6 +370,7 @@ export function PersonaLibrarySection({
               <div key={row.id} className="border rounded-lg overflow-hidden bg-card">
                 <div className="flex items-center justify-between p-4 bg-muted/30">
                   <div className="flex flex-wrap items-center gap-2">
+                    <PersonaPicture name={row.display_name || row.role_key} url={row.image_url} />
                     <span className="text-base font-semibold">{row.display_name || row.role_key}</span>
                     <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${clsDef.badgeClassName}`}>
                       {clsDef.label}
@@ -413,6 +421,7 @@ export function PersonaLibrarySection({
         <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingRow ? `Edit Persona — ${editingRow.display_name}` : "Add New Persona"}</DialogTitle>
+            <DialogDescription className="sr-only">Edit the picture, voice and behaviour of this reusable persona.</DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
@@ -421,6 +430,9 @@ export function PersonaLibrarySection({
                 {formError}
               </div>
             )}
+
+            <PersonaPicture scope="library" name={form.display_name} url={form.image_url}
+              onChange={url => setForm(prev => ({ ...prev, image_url: url }))} />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

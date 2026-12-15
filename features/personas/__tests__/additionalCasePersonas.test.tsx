@@ -289,6 +289,9 @@ describe("CasePersonaSelector unlimited additional personas (two-step Persona Ty
     expect(latestAdditional[0].personaClass).toBe("producer");
     expect(latestAdditional[0].roleKey).toBe("producer-sarah-jenkins");
     expect(latestAdditional[0].sourcePersonaId).toBe("global:gp-yard-sarah");
+    const yardCard = container.querySelector('[data-testid="additional-persona-card-0"]')!;
+    expect(yardCard.textContent).toContain("Change picture");
+    expect(yardCard.querySelector("img")?.src).toBe(MOCK_GLOBAL_PERSONAS[0].image_url);
     expect(latestAdditional[0].behaviorPrompt).toContain("Willow Brook Stables");
     // Auto-reassigned away from Owner's taken voice "alice"
     expect(latestAdditional[0].voiceId).not.toBe("alice");
@@ -316,6 +319,15 @@ describe("CasePersonaSelector unlimited additional personas (two-step Persona Ty
     });
     expect(latestAdditional).toHaveLength(2);
     expect(latestAdditional[0].roleKey).toBe("producer-sarah-jenkins");
+
+    // Selecting an individual with no portrait must not carry over the previous person's face.
+    act(() => {
+      individualSelectAfter.value = "gp-yard-tom";
+      individualSelectAfter.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(latestAdditional[0].imageUrl).toBe("");
+    expect(yardCard.querySelector("img")).toBeNull();
+    expect(yardCard.textContent).toContain("Add picture");
   });
 
   it("generates collision-free additional role keys when duplicate names are added", () => {
@@ -347,6 +359,7 @@ describe("Live directory, role resolution, UI controls, and prompt isolation for
         role_key: "producer-sarah-jenkins",
         display_name: "Sarah Jenkins",
         sex: "female",
+        image_url: MOCK_GLOBAL_PERSONAS[0].image_url,
         behavior_prompt: "Yard manager at Willow Brook Stables.",
         metadata: { personaClass: "producer", voiceId: "charlotte" },
       },
@@ -360,6 +373,7 @@ describe("Live directory, role resolution, UI controls, and prompt isolation for
 
     expect(dir["owner"]).toBeUndefined();
     expect(dir["producer-sarah-jenkins"]?.displayName).toBe("Sarah Jenkins");
+    expect(dir["producer-sarah-jenkins"]?.portraitUrl).toBe(MOCK_GLOBAL_PERSONAS[0].image_url);
     expect(dir["professor-dr-evans"]?.displayName).toBe("Prof. Claire Evans");
     expect(dir["veterinarian"]?.displayName).toBe("Dr. Aaron Smith");
     expect(dir["veterinary-nurse"]?.displayName).toBe("Sarah Mitchell");
@@ -586,6 +600,7 @@ describe("Live directory, role resolution, UI controls, and prompt isolation for
             voiceId: "charlotte",
             behaviorPrompt: "Yard manager of Willow Brook Stables.",
             sourcePersonaId: "global:gp-yard-sarah",
+            imageUrl: "https://example.com/case-only.png",
           },
           {
             roleKey: "veterinary-nurse-equine-2",
@@ -602,6 +617,7 @@ describe("Live directory, role resolution, UI controls, and prompt isolation for
 
     expect(upsertedCustom).toHaveLength(2);
     expect(upsertedCustom[0].role_key).toBe("producer-sarah-jenkins");
+    expect(upsertedCustom[0]).toMatchObject({ image_url: "https://example.com/case-only.png", status: "ready" });
     expect((upsertedCustom[0].metadata as any).personaClass).toBe("producer");
     expect(upsertedCustom[1].role_key).toBe("veterinary-nurse-equine-2");
     expect((upsertedCustom[1].metadata as any).nurseSpecialization?.speciesKey).toBe("equine");

@@ -93,6 +93,7 @@ export async function PUT(request: NextRequest) {
   }
   if (typeof imageUrl === "string" || imageUrl === null) {
     updatePayload.image_url = imageUrl;
+    updatePayload.status = imageUrl ? "ready" : "pending";
   }
   if (typeof behaviorPrompt === "string" || behaviorPrompt === null) {
     updatePayload.behavior_prompt = behaviorPrompt;

@@ -5,6 +5,7 @@ import Image from "next/image";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PersonaPicture } from "./PersonaPicture";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -486,6 +487,8 @@ export function PersonaEditor({
         </Dialog>
 
         <div className="flex-1 space-y-3">
+          <PersonaPicture hideThumbnail name={config.displayName} url={config.imageUrl}
+            onChange={imageUrl => onChange({ ...config, imageUrl })} />
           {/* Name */}
           <div>
             <Label htmlFor={`${role}-name`} className="text-sm font-medium">
