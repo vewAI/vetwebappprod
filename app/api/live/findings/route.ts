@@ -332,6 +332,8 @@ import {
   normalizedRepeatSeriesBaseKey,
   parseMarkdownPipeTableLines,
   readStructuredFindings,
+  requestsRespiratoryPcr,
+  respiratoryPcrPanels,
   selectRepeatStructuredBlocks,
   serializeStructuredFindingsToText,
   structuredFindingEntries,
@@ -2471,8 +2473,17 @@ export async function POST(request: Request) {
     let diagText = isPlaceholderDiag ? "" : rawDiagText;
 
     const clinicalDetailsText = stripNonClinicalMetadataSections(detailsText);
-    const activeQuery = (userText || latestUserText).trim();
-    const semanticQuery = (latestUserText || userText).trim();
+    const structuredFindings = readStructuredFindings((caseRow as Record<string, unknown>).settings);
+    const caseSpeciesKey = resolveCaseSpeciesKey(caseRow as Record<string, unknown>);
+    const pcrPanels = diagAllowed && caseSpeciesKey === "equine" ? respiratoryPcrPanels(structuredFindings) : [];
+    const pcrCards = new Set(pcrPanels.flat());
+    const pcrTitles = new Set([...pcrCards].map(card => card.title));
+    // Resolve the panel before "respiratory" can be mistaken for an examination request.
+    const panelQuery = (text: string) => pcrPanels.length
+      ? text.replace(/\brespiratory\s+(?:pcr\s+)?panel\b/gi, "PCR panel")
+      : text;
+    const activeQuery = panelQuery((userText || latestUserText).trim());
+    const semanticQuery = panelQuery((latestUserText || userText).trim());
     const positiveQuery = stripNegatedClauses(activeQuery);
     const positiveSemanticQuery = stripNegatedClauses(semanticQuery);
 
@@ -2487,7 +2498,7 @@ export async function POST(request: Request) {
       semanticPhysKeys.length === 0;
 
     const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
-    const latestTurnText = (latestUserText || activeQuery).trim();
+    const latestTurnText = semanticQuery;
     const positiveLatestTurn = stripNegatedClauses(latestTurnText);
     const isLatestTurnBloodwork = positiveLatestTurn ? isGeneralBloodworkRequest(positiveLatestTurn) : false;
     const isUnresolvedExplicitFirstRequest = Boolean(
@@ -2517,7 +2528,6 @@ export async function POST(request: Request) {
     // diagnostic source when present — release ONLY the explicitly requested test(s).
     // Never fall back to scraping `cases.details`, `stage_prompt`, or raw Nurse questions
     // for diagnostic tests when structured blocks exist.
-    const structuredFindings = readStructuredFindings((caseRow as Record<string, unknown>).settings);
     const hasStructuredFindings =
       diagAllowed && structuredFindings.length > 0 && !isGenericSingleFindingBlock(structuredFindings);
     const availableStructuredFindings = structuredFindings.filter((block) =>
@@ -2541,13 +2551,21 @@ export async function POST(request: Request) {
       semanticDiagKeys.size === 0 &&
       !isLatestTurnBloodwork;
     if (hasStructuredFindings) {
+      const matchReports = (blocks: StructuredFindingBlock[], query: string) => {
+        if (!pcrPanels.length || !requestsRespiratoryPcr(query)) return matchStructuredFindings(blocks, query);
+        // Match other requested tests without letting "swab" or "PCR" pull in other specimens.
+        const rest = query.replace(/\b(?:(?:nasopharyngeal|nasal)\s+swab|q?pcr)\b/gi, "");
+        const otherIds = new Set(matchStructuredFindings(blocks, rest).map(b => b.id));
+        return blocks.filter(b => pcrCards.has(b) || otherIds.has(b.id));
+      };
+
       // A request for a locked repeat must not return an earlier specimen.
       const applyStageLocks = (query: string, matches: StructuredFindingBlock[]) => {
         if (!query || !stageLockedStructuredFindings.length) return matches;
         const qualifier = extractRepeatQualifier(query);
         const series = (b: StructuredFindingBlock) => normalizedRepeatSeriesBaseKey(b.title);
         const excluded = new Set<string>();
-        for (const locked of matchStructuredFindings(stageLockedStructuredFindings, query)) {
+        for (const locked of matchReports(stageLockedStructuredFindings, query)) {
           const targeted = qualifier && extractRepeatQualifier(locked.title)?.slug === qualifier.slug;
           if (targeted) excluded.add(series(locked));
           if (targeted || !matches.some(b => series(b) === series(locked))) {
@@ -2557,8 +2575,17 @@ export async function POST(request: Request) {
         return matches.filter(b => !excluded.has(series(b)));
       };
 
+      // Expand an exact ID before checking for echoed test names, including locked repeats.
+      const includePcrSiblings = (reports: StructuredFindingBlock[]) => {
+        if (!pcrPanels.length || !reports.length) return reports;
+        const selected = new Set(reports.map(b => b.id));
+        for (const panel of pcrPanels) {
+          if (panel.some(b => selected.has(b.id))) panel.forEach(b => selected.add(b.id));
+        }
+        return structuredFindings.filter(b => selected.has(b.id));
+      };
       if (requestedReportIds.length > 0) {
-        const explicitReports = matchStructuredFindingsByIds(structuredFindings, requestedReportIds);
+        const explicitReports = includePcrSiblings(matchStructuredFindingsByIds(structuredFindings, requestedReportIds));
         for (const block of explicitReports) {
           if (isStructuredBlockAvailableAtStage(block, stageIndex)) structuredMatchedBlocks.push(block);
           else stageLockedMatchedBlocks.push(block);
@@ -2569,7 +2596,7 @@ export async function POST(request: Request) {
           // Gemini may also echo an exact ID as a generic name. Do not
           // advance that series twice or substitute a locked occurrence.
           const qualifier = extractRepeatQualifier(name);
-          const matches = applyStageLocks(name, matchStructuredFindings(availableStructuredFindings, name))
+          const matches = applyStageLocks(name, matchReports(availableStructuredFindings, name))
             .filter(candidate => !explicitReports.some(explicit =>
               normalizedRepeatSeriesBaseKey(explicit.title) === normalizedRepeatSeriesBaseKey(candidate.title) &&
               (!qualifier || extractRepeatQualifier(explicit.title)?.slug === qualifier.slug)
@@ -2581,15 +2608,15 @@ export async function POST(request: Request) {
         }
       } else if (!isPureAvailability && !isPhysicalOnlyToolCall) {
         if (!isRetryFollowUp && positiveLatestTurn) {
-          structuredMatchedBlocks = matchStructuredFindings(availableStructuredFindings, positiveLatestTurn);
+          structuredMatchedBlocks = matchReports(availableStructuredFindings, positiveLatestTurn);
         }
         if (structuredMatchedBlocks.length === 0 && positiveQuery && !isPurePhysicalLatestTurn) {
-          structuredMatchedBlocks = matchStructuredFindings(availableStructuredFindings, positiveQuery);
+          structuredMatchedBlocks = matchReports(availableStructuredFindings, positiveQuery);
         }
         if (structuredMatchedBlocks.length === 0 && declarativeRelay) {
           const positiveRelay = stripNegatedClauses(declarativeRelay);
           if (positiveRelay) {
-            structuredMatchedBlocks = matchStructuredFindings(availableStructuredFindings, positiveRelay);
+            structuredMatchedBlocks = matchReports(availableStructuredFindings, positiveRelay);
           }
         }
         structuredMatchedBlocks = applyStageLocks(
@@ -2605,6 +2632,7 @@ export async function POST(request: Request) {
           alreadyRevealed,
         });
       }
+      structuredMatchedBlocks = includePcrSiblings(structuredMatchedBlocks);
       // On automatic background Tutor->Nurse handover, never silently auto-release
       // a DEFERRED test card (e.g. Thoracic Radiography marked deferred) — a student
       // who genuinely wants a deferred test can ask the Nurse for it directly.
@@ -2622,7 +2650,6 @@ export async function POST(request: Request) {
       diagText = serializeStructuredFindingsToText(structuredMatchedBlocks);
     }
 
-    const caseSpeciesKey = resolveCaseSpeciesKey(caseRow as Record<string, unknown>);
     const nurseProfile = await loadNurseReferenceProfile(adminReadDb, caseId, caseSpeciesKey);
 
     const isPureReferenceRangeValue = (val: string): boolean => {
@@ -2738,6 +2765,7 @@ export async function POST(request: Request) {
       "ecg",
       "microbiology",
       "pcr_serology",
+      "serology",
       "biopsy",
     ]);
     const authoredMeasurements = new Set<string>();
@@ -2754,6 +2782,10 @@ export async function POST(request: Request) {
           }).id.split("::")[0];
           const blockHasSpecificPanel = SPECIFIC_CANONICAL_PANELS.has(blockBasePanel);
           for (const entry of structuredFindingEntries([block])) {
+            // Preserve the pathogen when separate reports each have a generic "Ct value" row.
+            if (pcrCards.has(block) && /^ct(?:\s+value)?$/i.test(entry.label)) {
+              entry.label = stripInitialQualifierForStudent(block.title) + " (" + entry.label + ")";
+            }
             if (blockHasSpecificPanel) {
               const entryBasePanel = classifyFindingPanel({
                 label: entry.label,
@@ -3542,10 +3574,11 @@ export async function POST(request: Request) {
           if (refHit?.range) refRange = refHit.range;
         }
       }
+      const isPcrReport = item.source === "diagnostic" && item.category && pcrTitles.has(item.category);
       const panel = classifyFindingPanel({
         label: normalizedRow.label,
         source: item.source,
-        category: item.category,
+        category: isPcrReport ? item.category + " PCR" : item.category,
       });
       const abnormalFlag = evaluateAbnormalFlag(split.value, refRange, item.simulated);
       const nextEnriched: FindingItem = {

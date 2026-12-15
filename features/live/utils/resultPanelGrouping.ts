@@ -811,7 +811,7 @@ const COMPACT_TAB_LABELS: Record<string, string> = {
   ct: "CT",
   ecg: "ECG",
   microbiology: "Bacteriology",
-  pcr_serology: "PCR / Serology",
+  pcr_serology: "PCR",
   biopsy: "Biopsy",
 };
 
@@ -883,6 +883,13 @@ function classifyBaseFindingPanel(item: {
   if (/\b(?:mri|magnetic\s+resonance)\b/.test(both)) {
     return { id: "mri", title: "MRI", order: 16.4 };
   }
+  // Ct is a measurement within a PCR report, even when the row only says "Ct value".
+  const otherAssay = /\b(?:culture|sensitivity|antibiogram|serolog\w*|elisa|coggins|ct scan)\b/.test(lblNorm);
+  const cycleThreshold = /\b(?:ct values?|cycle threshold)\b/.test(both) ||
+    (/\bct\b/.test(both) && /\b(?:nasopharyngeal|nasal)\s+swab\b/.test(both));
+  if (cycleThreshold || /\bq?pcr\b/.test(lblNorm) || (!otherAssay && /\bq?pcr\b/.test(catNorm))) {
+    return { id: "pcr_serology", title: "PCR", order: 19 };
+  }
   if (/\b(?:ct\s+scan|computed\s+tomograph\w*|cat\s+scan|ct)\b/.test(both)) {
     return { id: "ct", title: "CT", order: 16.6 };
   }
@@ -892,8 +899,8 @@ function classifyBaseFindingPanel(item: {
   if (/\b(?:culture|sensitivity|antibiogram|microbiolog\w*|bacteriolog\w*|bacterial\s+c\s*s)\b/.test(both)) {
     return { id: "microbiology", title: "Bacteriology", order: 18 };
   }
-  if (/\b(?:pcr|serolog\w*|elisa|coggins)\b/.test(both)) {
-    return { id: "pcr_serology", title: "PCR / Serology", order: 19 };
+  if (/\b(?:serolog\w*|elisa|coggins)\b/.test(both)) {
+    return { id: "serology", title: "Serology", order: 19 };
   }
   if (/\b(?:biops\w*|histopath\w*)\b/.test(both)) {
     return { id: "biopsy", title: "Biopsy / Histopathology", order: 20 };

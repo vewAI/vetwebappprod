@@ -258,6 +258,102 @@ describe("Specialised test normal defaults, 100%-summed cytology, Initial label 
     expect(items.find(i => i.label === "WBC")).toMatchObject({ ...cbc.rows[0], abnormalFlag: "high" });
   });
 
+  const respiratoryPcr = [
+    { id: "strangles_pcr", title: "Strangles PCR", content: "Streptococcus equi (Ct value): 24.5" },
+    { id: "ehv_pcr", title: "EHV-1/4 PCR", content: "Result: Negative" },
+    { id: "influenza_pcr", title: "Equine Influenza PCR", content: "Result: Negative" },
+  ];
+
+  it.each([
+    ["nasopharyngeal swab for Streptococcus equi PCR", ""],
+    ["respiratory panel", ""],
+    ["Can we run a PCR?", ""],
+    ["PCR", ""],
+    ["EHV PCR", ""],
+    ["", "influenza_pcr"],
+  ])("releases one authored respiratory PCR panel for %s %s", async (test, id) => {
+    const cards = [
+      ...respiratoryPcr,
+      { id: "guttural_pcr", title: "Guttural pouch Streptococcus equi PCR", content: "Result: Other specimen" },
+      { id: "ct", title: "CT scan", content: "Result: Imaging report" },
+      { id: "culture", title: "Nasal swab culture", content: "Result: Culture report" },
+    ];
+    const { items } = await lookup(cards, test ? [test] : [], id ? [id] : []);
+    const findings = items.map(item => ({ ...item, revealedAt: 1, stageIndex: 1 }));
+    const panels = groupFindingsIntoPanels(findings);
+    expect(panels.map(p => [p.title, p.tabLabel])).toEqual([["PCR", "PCR"]]);
+    expect(items.map(i => [i.label, i.value])).toEqual([
+      ["Streptococcus equi (Ct value)", "24.5"], ["EHV-1/4 PCR", "Negative"], ["Equine Influenza PCR", "Negative"],
+    ]);
+    expect(items.some(i => i.simulated)).toBe(false);
+  });
+
+  it("keeps Ct under PCR in the rendered panel and real CT imaging separate", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { TestResultsPanel } = await import("@/features/live/components/test-results-panel");
+    const cards = [{ id: "swab", title: "Nasopharyngeal swab PCR", content: "",
+      rows: [{ label: "S. equi (Ct)", value: "25" }, { label: "EHV", value: "Negative" }, { label: "Influenza", value: "Negative" }] }];
+    const { items } = await lookup(cards, [], ["swab"]);
+    const el = document.createElement("div");
+    const findings = items.map(item => ({ ...item, revealedAt: 1, stageIndex: 1 }));
+    el.innerHTML = renderToStaticMarkup(<TestResultsPanel findings={findings} defaultOpen />);
+    expect(el.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(el.textContent).toContain("PCR");
+    expect(el.textContent).toContain("S. equi (Ct)");
+    expect(el.textContent).toContain("25");
+    expect(classifyFindingPanel({ label: "CT scan", source: "diagnostic" }).title).toBe("CT");
+    expect(classifyFindingPanel({ label: "Ct value", source: "diagnostic" }).title).toBe("PCR");
+    expect(classifyFindingPanel({ label: "Serology", source: "diagnostic" }).title).toBe("Serology");
+  });
+
+  it("keeps the first and repeat PCR panels separate and respects stage locks", async () => {
+    const repeat = respiratoryPcr.map(card => ({
+      ...card, id: card.id + "_2", title: card.title + " #2", availableFromStage: 3,
+    }));
+    const cards = [...respiratoryPcr, ...repeat];
+    const early = await lookup(cards, ["respiratory panel #2"]);
+    expect(early.items).toEqual([]);
+    expect(early.blockedByStage).toContain("Strangles PCR #2");
+    const initial = await lookup(cards, ["PCR"]);
+    expect(initial.items.map(i => i.category)).toEqual(respiratoryPcr.map(b => b.title));
+    const later = await lookup(cards, [], ["ehv_pcr_2"], "", [], { stageIndex: 3 });
+    expect(later.items.map(i => i.category)).toEqual(repeat.map(b => b.title));
+    expect(later.items.map(i => i.panelTitle)).toEqual(["PCR #2", "PCR #2", "PCR #2"]);
+  });
+
+  it("keeps the other rows of a swab with a Ct measurement under PCR", async () => {
+    const swab = { id: "swab", title: "Initial nasopharyngeal swab", content: "",
+      rows: [{ label: "S. equi (Ct)", value: "25" }, { label: "EHV", value: "Negative" }, { label: "Influenza", value: "Negative" }] };
+    const { items } = await lookup([swab], ["respiratory panel"]);
+    expect(items.map(i => i.panelTitle)).toEqual(["PCR", "PCR", "PCR"]);
+  });
+
+  it("does not release the respiratory screen for a different specimen or a CT scan", async () => {
+    const cards = [...respiratoryPcr,
+      { id: "guttural_pcr", title: "Guttural pouch PCR", content: "Result: Other specimen" },
+      { id: "ct", title: "CT scan", content: "Result: Imaging report" },
+    ];
+    const other = await lookup(cards, ["Guttural pouch PCR"]);
+    expect(other.items.map(i => i.value)).toEqual(["Other specimen"]);
+    const scan = await lookup(cards, ["CT scan"]);
+    expect(scan.items.map(i => i.panelTitle)).toEqual(["CT"]);
+  });
+
+  it("does not substitute an earlier PCR panel when the tool echoes a locked report ID", async () => {
+    const repeat = respiratoryPcr.map(card => ({
+      ...card, id: card.id + "_2", title: card.title + " #2", availableFromStage: 3,
+    }));
+    const locked = await lookup([...respiratoryPcr, ...repeat], ["PCR"], ["ehv_pcr_2"]);
+    expect(locked.items).toEqual([]);
+  });
+
+  it("retains the pathogen on separate reports that all use Ct value as their row label", async () => {
+    const cards = respiratoryPcr.map((card, i) => ({ ...card, content: "Ct value: " + (20 + i) }));
+    const { items } = await lookup(cards, ["PCR"]);
+    expect(items.map(i => i.value)).toEqual(["20", "21", "22"]);
+    expect(items.map(i => i.label)).toEqual(cards.map(c => c.title + " (Ct value)"));
+  });
+
   it("keeps PCR reports distinct with stable identities across requests", async () => {
     const cards = [
       { id: "strangles_pcr", title: "Strangles PCR", content: "Result: Positive" },

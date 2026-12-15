@@ -879,6 +879,46 @@ export function isDeferredStructuredBlock(
   return !hasClinicalMeasurement;
 }
 
+const RESPIRATORY_PCR_TARGETS = [
+  /\b(?:strangles|(?:strep(?:tococcus)?|s)\.?\s*equi)\b/i,
+  /\b(?:ehv|(?:equine\s+)?herpes\s*virus|herpes)\b(?![-\s]*[235])/i,
+  /\b(?:influenza|equine\s+flu|eiv)\b/i,
+];
+const OTHER_SPECIMEN = /\b(?:guttural|pouch|lavage|wash|aspirat\w*|lymph|blood|serum|bal|balf|csf|urine|fa?ecal|tissue|culture|serolog\w*)\b/i;
+
+/** A complete authored respiratory screen can be a single report or separate cards. */
+export function respiratoryPcrPanels(blocks: StructuredFindingBlock[]): StructuredFindingBlock[][] {
+  const groups = new Map<string, { cards: StructuredFindingBlock[]; targets: number[] }>();
+  for (const block of blocks) {
+    if (!/\b(?:q?pcr|(?:nasopharyngeal|nasal)\s+swab|respiratory\s+panel)\b/i.test(block.title)) continue;
+    const labels = [block.title, ...structuredFindingEntries([block]).map(row => row.label)].join(" ");
+    if (OTHER_SPECIMEN.test(labels) || !/\b(?:q?pcr|ct)\b/i.test(labels)) continue;
+    const targets = RESPIRATORY_PCR_TARGETS.flatMap((pattern, i) => pattern.test(labels) ? [i] : []);
+    if (!targets.length) continue;
+    const key = [block.availableFromStage ?? 0, extractRepeatQualifier(block.title)?.slug ?? "", block.compartment ?? ""].join(":");
+    const group = groups.get(key) ?? { cards: [], targets: [] };
+    group.cards.push(block);
+    group.targets.push(...targets);
+    groups.set(key, group);
+  }
+  // Ambiguous duplicate targets may be different specimens. Leave those independent.
+  return [...groups.values()]
+    .filter(({ targets }) => targets.length === RESPIRATORY_PCR_TARGETS.length && new Set(targets).size === targets.length)
+    .map(({ cards }) => cards);
+}
+
+export function requestsRespiratoryPcr(query: string): boolean {
+  return !OTHER_SPECIMEN.test(query) && (
+    /\brespiratory\s+(?:pcr\s+)?panel\b/i.test(query) ||
+    (/\bq?pcr\b/i.test(query) && (
+      RESPIRATORY_PCR_TARGETS.some(pattern => pattern.test(query)) ||
+      /\b(?:nasopharyngeal|nasal)\s+swab\b/i.test(query) ||
+      /\bq?pcr\s+panel\b/i.test(query) ||
+      /^(?:(?:please|can|we|you|run|do|a|the)\s+)*q?pcr[?.!]*$/i.test(query.trim())
+    ))
+  );
+}
+
 /**
  * Deterministic match of a student request against block ids, titles and
  * aliases. Returns ONLY the specifically requested block(s) — never dragging
