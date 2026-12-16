@@ -111,6 +111,7 @@ async function callFindings(body: Record<string, unknown>) {
       source: "physical" | "diagnostic";
     }>;
     notRecorded: string[];
+    blockedByStage: string[];
     heldForWorkup: Array<{ key: string; label: string }>;
   };
 }
@@ -126,6 +127,48 @@ describe("Peggy FWEC request tracking, Tutor->Nurse handover retry, separation &
       supabase: db,
       adminSupabase: db,
     });
+  });
+
+  const bloodStage = {
+    caseId: "case-peggy-repro", stageId: "blood", stageType: "laboratory", stageIndex: 1,
+    allStageTitles: ["History", "Haematology and biochemistry", "Faecal worm egg count", "Baermann"],
+    personaRoleKey: "veterinary-nurse", enforceWorkupOrder: true,
+  };
+
+  it("holds a named FWEC at the bloodwork handover and releases it at its own stage", async () => {
+    const query = "Haematology, biochemistry and FWEC";
+    const early = await callFindings({ ...bloodStage, userText: query, latestUserText: query, isTutorHandover: true });
+    expect(early.items.some(item => item.panelId === "haematology")).toBe(true);
+    expect(early.items.some(item => item.panelId === "biochemistry")).toBe(true);
+    expect(JSON.stringify(early.items)).not.toMatch(/fwec|egg count|parasite ova|epg/i);
+    expect(early.blockedByStage.join(" ")).toContain("FWEC");
+    expect(early.notRecorded.join(" ")).not.toMatch(/fwec|worm egg/i);
+    const later = await callFindings({ ...bloodStage, stageId: "eggs", stageIndex: 2, userText: "FWEC" });
+    expect(later.items.map(item => item.panelId)).toEqual(["fwec"]);
+    expect(later.items[0].value).toContain("Negative");
+  });
+
+  it("does not create a simulated count when the FWEC is reserved for later", async () => {
+    const db = makeMockDb({ ...makePeggyLikeCase(), settings: { selected_persona_roles: ["veterinarian", "veterinary-nurse"] } });
+    mockRequireUser.mockResolvedValue({ user: { id: "u" }, role: "student", supabase: db, adminSupabase: db });
+    const early = await callFindings({ ...bloodStage, userText: "FWEC", isToolCall: true });
+    expect(early.items).toEqual([]);
+    expect(early.blockedByStage.join(" ")).toContain("FWEC");
+    expect(early.notRecorded).toEqual([]);
+  });
+
+  it("blocks an exact nurse report ID before the FWEC stage", async () => {
+    const row = makePeggyLikeCase();
+    const db = makeMockDb({ ...row, settings: { ...row.settings, structured_findings: [
+      { id: "eggs", title: "FWEC", content: "Result: 150 epg" },
+    ] } });
+    mockRequireUser.mockResolvedValue({ user: { id: "u" }, role: "student", supabase: db, adminSupabase: db });
+    const lookup = { ...bloodStage, userText: "FWEC", isToolCall: true, requestedReportIds: ["eggs"] };
+    const early = await callFindings(lookup);
+    expect(early.items).toEqual([]);
+    expect(early.blockedByStage.join(" ")).toContain("FWEC");
+    const current = await callFindings({ ...lookup, stageIndex: 2, stageId: "eggs" });
+    expect(current.items.map(item => item.value)).toEqual(["150 epg"]);
   });
 
   it("1) direct FWEC request keeps separate 'Result:' headings intact and isolates FWEC, Baermann, cytology, and culture", async () => {

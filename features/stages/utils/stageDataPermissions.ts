@@ -1,5 +1,14 @@
 import { normalizeStageType } from "@/features/live/utils/normalizeStageType";
 
+export function namesFwec(text: string): boolean {
+  return /\b(?:f[\s.-]*w[\s.-]*e[\s.-]*c|fweck?|fec|(?:fa?ecal\s+)?(?:worm\s+)?egg\s+counts?|fa?ecal\s+worm\s+eggs?|mcmaster)\b/i.test(text);
+}
+
+/** An explicitly named teaching stage reserves the first FWEC, never a later repeat. */
+export function fwecStageDelay(titles: readonly string[], currentIndex: number): number {
+  return Math.max(0, titles.findIndex(namesFwec) - currentIndex);
+}
+
 export type StageDataPermissions = {
   allowPhysical: boolean;
   allowDiagnostics: boolean;

@@ -37,6 +37,7 @@ import {
   extractEarlierDeferredTests,
   extractPendingVetRequestQuery,
   hasReceivedStageResultsFromNurse,
+  nurseInvitationId,
 } from "../utils/nurseHandover";
 import {
   buildClinicalLookupQueries,
@@ -303,6 +304,9 @@ export function LiveSession({
     [currentStage, currentStagePermissions, hasClinicalDataTeam],
   );
   const awaitingNurseResultsRef = useRef(false);
+  const [acknowledgedInvite, setAcknowledgedInvite] = useState<string | null>(null);
+  const nurseInvite = isViewingVet && visiblePersonaRoles.includes("veterinary-nurse")
+    ? nurseInvitationId(live.messages, progress.currentStageIndex) : null;
 
   // F5.4: Mobile drawer for the case progress sidebar (desktop keeps it fixed).
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -605,7 +609,7 @@ export function LiveSession({
   const [pendingNurseAnnouncementNonce, setPendingNurseAnnouncementNonce] = useState(0);
 
   const allStageTitles = useMemo(
-    () => progress.stages.map((s) => s.title || "").filter(Boolean),
+    () => progress.stages.map((s) => s.title || ""),
     [progress.stages],
   );
 
@@ -2596,6 +2600,9 @@ export function LiveSession({
           });
         }
 
+        if (Array.isArray(data.blockedByStage) && data.blockedByStage.length) {
+          setBlockedByStage(data.blockedByStage.filter((label: unknown) => typeof label === "string"));
+        }
         const triggerText = buildNurseHandoverAnnouncementTrigger({
           tutorDisplayName,
           releasedItems: freshItems,
@@ -2874,7 +2881,11 @@ export function LiveSession({
         <div className="flex-shrink-0 px-4 pt-2">
           <PersonaTabs
             activePersona={activePersonaKey}
-            onChange={(key) => setActivePersonaRole(key)}
+            cueNurse={Boolean(nurseInvite && nurseInvite !== acknowledgedInvite)}
+            onChange={(key) => {
+              if (key === "veterinary-nurse" && nurseInvite) setAcknowledgedInvite(nurseInvite);
+              setActivePersonaRole(key);
+            }}
             extendedTabs={extendedTabs}
             className="mb-2"
           />

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import { PersonaTabs } from "@/features/chat/components/PersonaTabs";
+import { useAudioPlayer } from "../hooks/useAudioPlayer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -46,8 +48,66 @@ vi.mock("@/app/api/_lib/rateLimit", () => ({
 
 const mountedCleanups: Array<() => void> = [];
 
-function mountPanel(findings: RevealedFinding[]) {
+beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+it("shows the tutor cue only on the available Nurse tab and clears it on selection", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  function Tabs() {
+    const [active, select] = React.useState("veterinarian");
+    return <PersonaTabs activePersona={active} onChange={select} cueNurse extendedTabs={[
+      { key: "veterinarian", label: "Tutor" }, { key: "veterinary-nurse", label: "Nurse" },
+    ]} />;
+  }
+  act(() => root.render(<Tabs />));
+  const nurse = container.querySelector<HTMLButtonElement>('[data-testid="persona-veterinary-nurse"]')!;
+  expect(nurse.querySelector('[role="status"]')?.textContent).toContain("collect results");
+  expect(container.querySelectorAll("svg")).toHaveLength(1);
+  act(() => nurse.click());
+  expect(nurse.getAttribute("aria-selected")).toBe("true");
+  expect(container.querySelector("svg")).toBeNull();
+  act(() => root.unmount());
+});
+
+it("schedules adjacent 0.9x speech chunks without overlapping playback", () => {
+  const start = vi.fn();
+  const sources: Array<{ playbackRate: { value: number } }> = [];
+  class TestContext {
+    currentTime = 1;
+    createAnalyser() { return { connect: vi.fn() }; }
+    createBuffer(_channels: number, size: number, rate: number) {
+      return { duration: size / rate, getChannelData: () => new Float32Array(size) };
+    }
+    createBufferSource() {
+      const source = { playbackRate: { value: 1 }, connect: vi.fn(), start, stop: vi.fn(), disconnect: vi.fn() };
+      sources.push(source);
+      return source;
+    }
+    async close() {}
+  }
+  vi.stubGlobal("AudioContext", TestContext);
+  const root = createRoot(document.createElement("div"));
+  function Player() {
+    const { enqueue } = useAudioPlayer();
+    React.useEffect(() => {
+      enqueue(new ArrayBuffer(4320)); // 90 ms of 24 kHz mono PCM16
+      enqueue(new ArrayBuffer(4320));
+    }, [enqueue]);
+    return null;
+  }
+  try {
+    act(() => root.render(<Player />));
+    expect(sources.map(node => node.playbackRate.value)).toEqual([0.9, 0.9]);
+    expect(start.mock.calls[1][0] - start.mock.calls[0][0]).toBeCloseTo(0.1, 6);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+function mountPanel(findings: RevealedFinding[]) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);

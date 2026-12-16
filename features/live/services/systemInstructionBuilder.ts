@@ -6,6 +6,8 @@ import { resolveLiveStageType } from "../utils/normalizeStageType";
 import { resolveLivePersonaRoleKey } from "../utils/resolveLivePersonaRoleKey";
 import {
   isNonOwnerTutorTeamRoles,
+  fwecStageDelay,
+  namesFwec,
   resolveStageDataPermissions,
   type StageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
@@ -323,9 +325,15 @@ export function buildPersonaSystemInstruction(params: {
     isNonOwnerTutorCase,
   });
 
+  const fwecDelay = isNonOwnerTutorCase && stages && currentStageIndex !== undefined
+    ? fwecStageDelay(stages.map(s => s.title), currentStageIndex) : 0;
+  const fwecTiming = fwecDelay === 1 ? "in the next stage" : "in the later FWEC stage";
+  const currentReports = fwecDelay && isNurseOrLab
+    ? caseItem.structuredFindings?.filter(block => !namesFwec(block.title))
+    : caseItem.structuredFindings;
   const liveTools = buildNurseFindingsToolDeclarations({
     personaRoleKey,
-    structuredFindings: caseItem.structuredFindings,
+    structuredFindings: currentReports,
     stagePermissions,
     currentStageIndex,
   });
@@ -340,7 +348,9 @@ export function buildPersonaSystemInstruction(params: {
       : "";
 
   const clinicalData = buildClinicalDataSection(
-    caseItem,
+    currentReports !== caseItem.structuredFindings
+      ? { ...caseItem, structuredFindings: currentReports, diagnosticFindings: undefined }
+      : caseItem,
     personaRoleKey,
     stageType,
     tutorDelegatesDataToNurse,
@@ -496,6 +506,12 @@ export function buildPersonaSystemInstruction(params: {
     personaRules,
     ...(liveToolRuleSection ? [liveToolRuleSection] : []),
     ...(authorOverrideTailSection ? ["", authorOverrideTailSection] : []),
+    ...(fwecDelay && (isTutor || isNurseOrLab) ? [
+      "FWEC IS RESERVED FOR A LATER STAGE. Do not suggest or include it in the current list, nurse handover or panel. Never give the result or ask the student to advance early.",
+      isTutor
+        ? `Only if the student proposes a faecal worm egg count, acknowledge it once: "Yes, an FWEC is appropriate. We'll discuss it ${fwecTiming}." Continue with the current stage.`
+        : `If asked for FWEC, say it will be discussed ${fwecTiming}. Confirm only the other tests actually released.`,
+    ] : []),
     ...(ownerYardHandoff ? [
       "When the student first raises possible spread to other horses or precautions across the yard, briefly suggest speaking directly with the yard manager. For example, 'Could you speak to the yard manager about the other horses?' Wait for the student to arrange it. Stay the owner. Never play the manager, recommend a measure, or repeat a referral already made.",
     ] : []),

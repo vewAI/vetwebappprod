@@ -786,7 +786,7 @@ export function TestResultsPanel({
                       Available in a later diagnostic stage
                     </p>
                     <p className="text-[1em] text-muted-foreground mt-0.5">
-                      {blockedByStage.join(" · ")} — advance stage or enable Labs &amp; diagnostics in Stage Manager.
+                      {blockedByStage.join(" · ")}
                     </p>
                   </div>
                 )}

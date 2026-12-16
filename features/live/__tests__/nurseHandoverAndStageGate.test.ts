@@ -3,6 +3,8 @@ import {
   buildNurseHandoverAnnouncementTrigger,
   doesStageExpectNurseResults,
   extractPendingVetRequestQuery,
+  extractEarlierDeferredTests,
+  nurseInvitationId,
   hasReceivedStageResultsFromNurse,
   summarizeHandoverPanelLabels,
 } from "@/features/live/utils/nurseHandover";
@@ -27,6 +29,35 @@ function msg(overrides: Partial<Message>): Message {
 }
 
 describe("Nurse-results prerequisite gate & automatic Vet -> Nurse test handover", () => {
+  it.each([
+    "Click the Nurse icon to pick up your results.",
+    "Please switch to the nurse tab now.",
+    "Go over to the nurse and collect the blood results.",
+    "Collect the results from the nurse.",
+    "You can now ask the nurse for those.",
+  ])("points to Nurse on a live tutor invitation: %s", content => {
+    const invitation = msg({ role: "assistant", content });
+    expect(nurseInvitationId([invitation], 1)).toBe(invitation.id);
+    expect(nurseInvitationId([invitation], 2)).toBeNull();
+    expect(nurseInvitationId([invitation, msg({ role: "assistant", content: "What did you notice?" })], 1)).toBeNull();
+  });
+
+  it.each([
+    "Don't click the Nurse tab yet.",
+    "Before you go to the nurse, what else would you check?",
+    "Let's not ask the nurse just yet.",
+    "The nurse will have those results later.",
+    "You can ask the nurse in the next stage.",
+  ])("ignores a mention or a postponed handover: %s", content => {
+    expect(nurseInvitationId([msg({ role: "assistant", content })], 1)).toBeNull();
+  });
+
+  it("ignores requests from a student or another persona", () => {
+    const content = "Go to the Nurse tab";
+    expect(nurseInvitationId([msg({ content })], 1)).toBeNull();
+    expect(nurseInvitationId([msg({ content, role: "assistant", personaRoleKey: "owner" })], 1)).toBeNull();
+  });
+
   it("requires nurse results on exam/investigation/test stages but not on pure immunology or summary stages", () => {
     expect(
       doesStageExpectNurseResults({
@@ -256,6 +287,16 @@ describe("Nurse-results prerequisite gate & automatic Vet -> Nurse test handover
     expect(vetPrompt).toContain(DISCLAIMER_SUPPRESSION);
     expect(vetPrompt).toContain("PREREQUISITE BEFORE PROPOSING NEXT STAGE");
     expect(vetPrompt).toContain("passed over to the nurse automatically");
+    expect(vetPrompt).toContain("Yes, an FWEC is appropriate. We'll discuss it in the next stage.");
+    const later = buildPersonaSystemInstruction({
+      caseItem, stage: stages[1], stages, currentStageIndex: 1,
+      personaRoleKey: "veterinarian", hasClinicalDataTeam: true,
+    });
+    expect(later.systemInstruction).not.toContain("FWEC IS RESERVED");
+    expect(extractEarlierDeferredTests({
+      messages: [msg({ content: "Haematology and FWEC", stageIndex: 0 })],
+      stages, currentStageIndex: 1, isNonOwnerTutorCase: true,
+    })).toEqual(["faecal worm egg count (FWEC)"]);
 
     const nursePrompt = buildPersonaSystemInstruction({
       caseItem,

@@ -3,6 +3,8 @@
 import { useRef, useState, useCallback, useEffect } from "react";
 import { LIVE_AUDIO_CONFIG } from "../types";
 
+const LIVE_PLAYBACK_RATE = 0.9;
+
 export type UseAudioPlayerResult = {
   isPlaying: boolean;
   play: (chunks: ArrayBuffer[]) => void;
@@ -82,6 +84,7 @@ export function useAudioPlayer(): UseAudioPlayerResult {
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
+    source.playbackRate.value = LIVE_PLAYBACK_RATE;
     source.connect(analyserRef.current);
 
     const currentTime = ctx.currentTime;
@@ -94,7 +97,7 @@ export function useAudioPlayer(): UseAudioPlayerResult {
     const startTime = Math.max(currentTime + leadTime, nextStartTimeRef.current);
 
     source.start(startTime);
-    nextStartTimeRef.current = startTime + buffer.duration;
+    nextStartTimeRef.current = startTime + buffer.duration / LIVE_PLAYBACK_RATE;
 
     activeSourcesRef.current.add(source);
     setIsPlaying(true);

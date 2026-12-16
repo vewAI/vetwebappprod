@@ -9,7 +9,7 @@
 
 import type { Message } from "@/features/chat/models/chat";
 import type { Stage } from "@/features/stages/types";
-import { resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
+import { fwecStageDelay, namesFwec, resolveStageDataPermissions } from "@/features/stages/utils/stageDataPermissions";
 import { resolveLiveStageType } from "./normalizeStageType";
 import type { HeldWorkupItem } from "./clinicalWorkupGuard";
 import { classifyFindingPanel } from "./resultPanelGrouping";
@@ -127,6 +127,22 @@ export function stripNegatedClauses(rawText: string): string {
     kept.push(clause);
   }
   return kept.join(", ").trim();
+}
+
+/** Only a current, affirmative tutor invitation should point students at the Nurse tab. */
+export function nurseInvitationId(messages: readonly Message[], stageIndex: number): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.stageIndex !== stageIndex || m.role !== "assistant") continue;
+    if (!isVeterinarianRoleKey(m.personaRoleKey) && !/^professor(?:-|$)/.test(m.personaRoleKey ?? "")) return null;
+    const invited = m.content.split(/[.!?;\n]+/).some(sentence => {
+      if (/\b(?:don['’]?t|not|before|later|once you|when you have|next stage|no need|shouldn['’]?t|avoid|wait|already)\b/i.test(sentence)) return false;
+      return /\b(?:click(?: on)?|tap(?: on)?|select|switch to|go (?:over )?to|head (?:over )?to|visit|speak (?:with|to)|ask|check with|see|open)\s+(?:the |our |your )?(?:veterinary )?nurse\b/i.test(sentence) ||
+        /\b(?:collect|get|obtain|request|pick up|check|fetch)\b.{0,85}\b(?:from|with|via)\s+(?:the |our |your )?nurse\b/i.test(sentence);
+    });
+    return invited ? m.id : null;
+  }
+  return null;
 }
 
 function extractNurseDirectiveFromTutorReply(tutorText: string): string {
@@ -406,29 +422,28 @@ export function extractEarlierDeferredTests(params: {
     });
     if (!p.allowDiagnostics) lockedStageIndices.add(i);
   }
-  if (lockedStageIndices.size === 0) return [];
+  const stageTitles = stages.map(stage => stage.title);
+  const fwecDue = isNonOwnerTutorCase && stageTitles.findIndex(namesFwec) === currentStageIndex;
+  if (!lockedStageIndices.size && !fwecDue) return [];
 
   const revealedDiagBlob = revealedFindings
     .filter((f) => f.source === "diagnostic")
     .map((f) => `${f.panelTitle ?? ""} ${f.label}`)
     .join(" ");
 
-  const earlyUserText = messages
+  const earlyTurns = messages
     .filter(
       (m) =>
         m.role === "user" &&
         typeof m.stageIndex === "number" &&
-        lockedStageIndices.has(m.stageIndex) &&
+        m.stageIndex < currentStageIndex &&
         typeof m.content === "string" &&
         m.content.trim().length > 0 &&
         !m.content.startsWith("[SYS_TRIGGER]") &&
         !m.content.startsWith("[HANDOFF]"),
     )
-    .map((m) => stripNegatedClauses(m.content))
-    .filter(Boolean)
-    .join(" . ");
-
-  if (!earlyUserText) return [];
+    .map(m => ({ stage: m.stageIndex!, text: stripNegatedClauses(m.content) }));
+  const earlyUserText = earlyTurns.filter(m => lockedStageIndices.has(m.stage)).map(m => m.text).join(" . ");
 
   const matchedIds = new Set<string>();
   const labels: string[] = [];
@@ -436,7 +451,11 @@ export function extractEarlierDeferredTests(params: {
     if (spec.id === "bloodwork" && (matchedIds.has("haematology") || matchedIds.has("biochemistry"))) {
       continue;
     }
-    if (!spec.re.test(earlyUserText)) continue;
+    if (spec.id === "fwec" && isNonOwnerTutorCase && fwecStageDelay(stageTitles, currentStageIndex)) continue;
+    const mentioned = spec.id === "fwec" && fwecDue
+      ? earlyTurns.some(m => spec.re.test(m.text))
+      : spec.re.test(earlyUserText);
+    if (!mentioned) continue;
     if (revealedDiagBlob && spec.revealedRe.test(revealedDiagBlob)) continue;
     matchedIds.add(spec.id);
     labels.push(spec.label);

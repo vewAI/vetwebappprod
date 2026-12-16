@@ -343,6 +343,8 @@ import {
 } from "@/features/cases/models/structuredFindings";
 import {
   isNonOwnerTutorTeamRoles,
+  fwecStageDelay,
+  namesFwec,
   resolveStageDataPermissions,
 } from "@/features/stages/utils/stageDataPermissions";
 import { isPlaceholderCaseFieldValue } from "@/features/cases/utils/caseFieldPlaceholders";
@@ -2342,9 +2344,8 @@ export async function POST(request: Request) {
     const stageTitle = typeof body?.stageTitle === "string" ? body.stageTitle.slice(0, 200) : "";
     const allStageTitles: string[] = Array.isArray(body?.allStageTitles)
       ? body.allStageTitles
-          .filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
           .slice(0, 30)
-          .map((s: string) => s.trim().slice(0, 160))
+          .map((s: unknown) => typeof s === "string" ? s.trim().slice(0, 160) : "")
       : [];
     const alreadyRevealed: Array<WorkupFindingRef & { category?: string; panelId?: string }> = Array.isArray(body?.revealedFindings)
       ? body.revealedFindings
@@ -2419,6 +2420,7 @@ export async function POST(request: Request) {
       isNonOwnerTutorCase: isNonOwnerTutorTeamNurseRequest,
     });
 
+    const fwecDelay = isNonOwnerTutorTeamNurseRequest ? fwecStageDelay(allStageTitles, stageIndex) : 0;
     const physAllowed = stagePermissions.allowPhysical;
     const diagAllowed = stagePermissions.allowDiagnostics;
 
@@ -2551,12 +2553,10 @@ export async function POST(request: Request) {
     // for diagnostic tests when structured blocks exist.
     const hasStructuredFindings =
       diagAllowed && structuredFindings.length > 0 && !isGenericSingleFindingBlock(structuredFindings);
-    const availableStructuredFindings = structuredFindings.filter((block) =>
-      isStructuredBlockAvailableAtStage(block, stageIndex),
-    );
-    const stageLockedStructuredFindings = structuredFindings.filter(
-      (block) => !isStructuredBlockAvailableAtStage(block, stageIndex),
-    );
+    const availableNow = (block: StructuredFindingBlock) =>
+      isStructuredBlockAvailableAtStage(block, stageIndex) && !(fwecDelay && namesFwec(block.title));
+    const availableStructuredFindings = structuredFindings.filter(availableNow);
+    const stageLockedStructuredFindings = structuredFindings.filter(block => !availableNow(block));
     let structuredMatchedBlocks: StructuredFindingBlock[] = [];
     const stageLockedMatchedBlocks: StructuredFindingBlock[] = [];
     const deferredHandoverSkippedBlocks: StructuredFindingBlock[] = [];
@@ -2608,7 +2608,7 @@ export async function POST(request: Request) {
       if (requestedReportIds.length > 0) {
         const explicitReports = includePcrSiblings(matchStructuredFindingsByIds(structuredFindings, requestedReportIds));
         for (const block of explicitReports) {
-          if (isStructuredBlockAvailableAtStage(block, stageIndex)) structuredMatchedBlocks.push(block);
+          if (availableNow(block)) structuredMatchedBlocks.push(block);
           else stageLockedMatchedBlocks.push(block);
         }
         // Match additional names individually. Never broaden a precise ID by
@@ -3100,6 +3100,10 @@ export async function POST(request: Request) {
     // (e.g. Stage 1 "History and examination" configured with allow_diagnostics: false) so the
     // UI displays a clear stage notice instead of a silently empty Result Panel.
     const blockedByStage: string[] = [];
+    const fwecRequestedEarly = fwecDelay > 0 && (
+      userDiagKeys.has("fwec") || namesFwec(positiveQuery) || stageLockedMatchedBlocks.some(b => namesFwec(b.title))
+    );
+    if (fwecRequestedEarly) blockedByStage.push(DIAG_DISPLAY_LABELS.fwec);
     if (!isTutorHandover && !diagAllowed && (userDiagKeys.size > 0 || isBloodwork || requestedReportIds.length > 0)) {
       if (isBloodwork) blockedByStage.push("Bloodwork (haematology / biochemistry)");
       for (const dk of userDiagKeys) {
@@ -3115,6 +3119,7 @@ export async function POST(request: Request) {
 
     if (!isTutorHandover && stageLockedMatchedBlocks.length > 0) {
       for (const lb of stageLockedMatchedBlocks) {
+        if (fwecRequestedEarly && namesFwec(lb.title)) continue;
         const cleanLockedTitle = stripInitialQualifierForStudent(lb.title);
         if (cleanLockedTitle && !blockedByStage.includes(cleanLockedTitle)) {
           blockedByStage.push(cleanLockedTitle);
@@ -3492,6 +3497,7 @@ export async function POST(request: Request) {
     //    deferred card intentionally skipped during automatic Tutor->Nurse handover.
     const suppressedSimBlocks = [...stageLockedMatchedBlocks, ...deferredHandoverSkippedBlocks];
     const suppressedDiagKeys = new Set<string>();
+    if (fwecDelay) suppressedDiagKeys.add("fwec");
     const suppressedModalities = new Set<SpecialisedModalityKey>();
     const suppressedCompartments = new Set<string>();
     for (const sb of suppressedSimBlocks) {
@@ -3610,6 +3616,9 @@ export async function POST(request: Request) {
         source: item.source,
         category: item.category,
       });
+      // Legacy notes, merged reports and normal simulation can bypass structured report locks.
+      if (fwecDelay && item.source === "diagnostic" &&
+          (panel.id.split("::")[0] === "fwec" || namesFwec(normalizedRow.label) || /\bepg\b/i.test(split.value))) continue;
       const abnormalFlag = evaluateAbnormalFlag(split.value, refRange, item.simulated);
       const nextEnriched: FindingItem = {
         key: item.key,

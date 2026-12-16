@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export type LivePersonaKey = string;
@@ -19,12 +20,14 @@ export type PersonaTabsProps = {
   /** Optional extended tabs for Live (includes LAB and any additional case personas). Falls back to OWNER/NURSE only. */
   extendedTabs?: PersonaTabDef[];
   className?: string;
+  cueNurse?: boolean;
 };
 
 export const PersonaTabs: React.FC<PersonaTabsProps> = ({
   activePersona,
   onChange,
   extendedTabs,
+  cueNurse,
   className,
 }) => {
   const tabs: PersonaTabDef[] = extendedTabs ?? [
@@ -63,6 +66,7 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
       {tabs.map((tab) => {
         const isActive = activePersona === tab.key;
         const isDisabled = tab.disabled && !isActive;
+        const showCue = cueNurse && tab.key === "veterinary-nurse" && !isActive && !isDisabled;
 
         return (
           <button
@@ -76,6 +80,7 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
             title={isDisabled ? tab.disabledReason : undefined}
             className={cn(
               "relative px-3 py-1 rounded-md transition-all",
+              showCue && "ring-2 ring-red-500 ring-offset-1",
               isActive && "bg-blue-600 text-white",
               !isActive && !isDisabled && "bg-muted hover:bg-muted/80 cursor-pointer",
               isDisabled && "bg-muted/50 text-muted-foreground cursor-not-allowed opacity-60"
@@ -86,6 +91,12 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
               }
             }}
           >
+            {showCue && (
+              <span role="status" className="mr-1 inline-flex align-middle text-red-600 dark:text-red-400">
+                <ArrowRight aria-hidden="true" strokeWidth={3} className="h-5 w-5 motion-safe:animate-[pulse_1s_ease-in-out_3]" />
+                <span className="sr-only">Select the Nurse tab to collect results.</span>
+              </span>
+            )}
             {tab.label}
             {/* Speaking indicator dot */}
             {tab.isSpeaking && !isActive && (
