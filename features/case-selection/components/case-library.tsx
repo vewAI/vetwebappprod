@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Check, X } from "lucide-react";
@@ -21,6 +21,13 @@ import {
   getCaseStatus,
   type CaseStatusKey,
 } from "@/features/case-selection/components/case-status-filter";
+import { CaseSearchBar } from "@/features/case-selection/components/case-search-bar";
+import {
+  createDefaultCaseSearchFilters,
+  extractAvailableTags,
+  filterCasesBySearch,
+  type CaseSearchFilters,
+} from "@/features/case-selection/utils/caseSearch";
 import { cn } from "@/lib/utils";
 
 type CaseSortKey = "case" | "species" | "discipline" | "difficulty" | "time" | "published" | "author" | "institution" | "created" | "edited";
@@ -53,7 +60,7 @@ export function CaseLibrary({
   const [selectedDiscipline, setSelectedDiscipline] = useState<string>("all");
   const [selectedSpecies, setSelectedSpecies] = useState<string>("all");
   const [selectedStatuses, setSelectedStatuses] = useState<CaseStatusKey[]>([...DEFAULT_CASE_STATUSES]);
-  const [institutionQuery, setInstitutionQuery] = useState("");
+  const [searchFilters, setSearchFilters] = useState<CaseSearchFilters>(() => createDefaultCaseSearchFilters());
   const { user, role } = useAuth();
   const canTest = showTestAction && role === "admin";
   const [hasAssignedCases, setHasAssignedCases] = useState<boolean>(false);
@@ -117,22 +124,25 @@ export function CaseLibrary({
     return () => { cancelled = true; };
   }, [selectedDiscipline, selectedSpecies, user, role, includeUnpublished, showAuthorship, showStatusFilter]);
 
-  const institutionFilteredCases = showAuthorship && institutionQuery.trim()
-    ? cases.filter((caseItem) => (caseItem.institutionName ?? "").toLowerCase().includes(institutionQuery.trim().toLowerCase()))
-    : cases;
+  const availableTags = useMemo(() => extractAvailableTags(cases), [cases]);
+
+  const searchedCases = useMemo(
+    () => (showAuthorship ? filterCasesBySearch(cases, searchFilters) : cases),
+    [cases, searchFilters, showAuthorship],
+  );
 
   const statusCounts: Record<CaseStatusKey, number> = {
     published: 0,
     draft: 0,
     archived: 0,
   };
-  for (const caseItem of institutionFilteredCases) {
+  for (const caseItem of searchedCases) {
     statusCounts[getCaseStatus(caseItem)] += 1;
   }
 
   const visibleCases = showStatusFilter
-    ? institutionFilteredCases.filter((caseItem) => selectedStatuses.includes(getCaseStatus(caseItem)))
-    : institutionFilteredCases;
+    ? searchedCases.filter((caseItem) => selectedStatuses.includes(getCaseStatus(caseItem)))
+    : searchedCases;
 
   const { sort, toggle, sorted: sortedCases } = useTableSort<Case, CaseSortKey>(
     visibleCases,
@@ -195,17 +205,12 @@ export function CaseLibrary({
           )}
         </div>
         {showAuthorship && (
-          <div className={cn("mx-auto mt-3 w-full text-start", showStatusFilter ? "max-w-3xl" : "max-w-2xl")}>
-            <label htmlFor="case-institution-search" className="mb-1 block text-sm font-medium text-muted-foreground">Search by institution</label>
-            <input
-              id="case-institution-search"
-              type="search"
-              value={institutionQuery}
-              onChange={(event) => setInstitutionQuery(event.target.value)}
-              placeholder="Type an institution name"
-              className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 dark:border-gray-700 dark:bg-gray-900 dark:text-white"
-            />
-          </div>
+          <CaseSearchBar
+            filters={searchFilters}
+            onChange={setSearchFilters}
+            availableTags={availableTags}
+            className={cn("mx-auto mt-3", showStatusFilter ? "max-w-3xl" : "max-w-2xl")}
+          />
         )}
       </header>
 
