@@ -114,6 +114,11 @@ function setSelectValue(select: HTMLSelectElement, value: string) {
   select.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+function submitSearchForm(container: HTMLElement) {
+  const form = container.querySelector('[role="search"] form') as HTMLFormElement;
+  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+}
+
 describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
@@ -134,7 +139,7 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
     container.remove();
   });
 
-  it("searches curated metadata (diagnosis, tags, title, institution) without noisy full-text matches unless Full case text is enabled", async () => {
+  it("waits for explicit Search submission and searches curated metadata without noisy full-text matches unless Full case text is enabled", async () => {
     await act(async () => {
       root = createRoot(container);
       root.render(
@@ -153,17 +158,32 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
     const searchInput = container.querySelector(
       '[data-testid="case-keyword-search-input"]',
     ) as HTMLInputElement;
+    const submitBtn = container.querySelector(
+      '[data-testid="case-search-submit"]',
+    ) as HTMLButtonElement;
     const advancedBtn = container.querySelector(
       '[data-testid="case-search-advanced-toggle"]',
     ) as HTMLButtonElement;
 
     expect(searchInput).not.toBeNull();
+    expect(submitBtn.type).toBe("submit");
     expect(advancedBtn.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector('[data-testid="case-search-advanced-panel"]')).toBeNull();
 
-    // Searching "rhabdomyolysis" matches Storm (primary condition), NOT Peggy (only mentioned inside body details)
+    // Typing alone does not filter until Search is submitted
     await act(async () => {
       setInputValue(searchInput, "rhabdomyolysis");
+      await flush();
+    });
+    expect(getRowTitles(container)).toEqual([
+      "Milo — Acute Vomiting",
+      "Peggy — Chronic Cough",
+      "Storm — Stiff Gait After Exercise",
+    ]);
+
+    // Submitting search matches Storm (primary condition), NOT Peggy (only in body details)
+    await act(async () => {
+      submitSearchForm(container);
       await flush();
     });
     expect(getRowTitles(container)).toEqual(["Storm — Stiff Gait After Exercise"]);
@@ -173,9 +193,13 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
       setInputValue(searchInput, "muscle disease");
       await flush();
     });
+    await act(async () => {
+      submitSearchForm(container);
+      await flush();
+    });
     expect(getRowTitles(container)).toEqual(["Storm — Stiff Gait After Exercise"]);
 
-    // Open Advanced panel and enable Full case text -> now "rhabdomyolysis" also finds Peggy
+    // Open Advanced panel and enable Full case text -> now "rhabdomyolysis" also finds Peggy after clicking Search
     await act(async () => {
       advancedBtn.click();
       await flush();
@@ -191,10 +215,14 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
       fullTextBox.click();
       await flush();
     });
+    await act(async () => {
+      submitSearchForm(container);
+      await flush();
+    });
     expect(getRowTitles(container)).toEqual(["Peggy — Chronic Cough", "Storm — Stiff Gait After Exercise"]);
     expect(container.querySelector('[data-testid="case-search-advanced-count"]')?.textContent).toBe("1");
 
-    // Clear all resets both query and advanced filters
+    // Clear all resets both query and advanced filters immediately
     const clearAllBtn = container.querySelector('[data-testid="case-search-clear-all"]') as HTMLButtonElement;
     await act(async () => {
       clearAllBtn.click();
@@ -209,7 +237,7 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
     ]);
   });
 
-  it("supports filtering by institution, author, difficulty, date range, and clickable tags inside Advanced", async () => {
+  it("clearly labels Date created vs Date edited radio options and dynamic from/to labels, and applies Advanced filters on Search", async () => {
     await act(async () => {
       root = createRoot(container);
       root.render(
@@ -233,31 +261,59 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
       await flush();
     });
 
-    // Filter by Institution
+    // Default date filter labels clearly specify "Date created"
+    const createdRadio = container.querySelector(
+      '[data-testid="advanced-date-field-created"]',
+    ) as HTMLInputElement;
+    const editedRadio = container.querySelector(
+      '[data-testid="advanced-date-field-edited"]',
+    ) as HTMLInputElement;
+    expect(createdRadio.checked).toBe(true);
+    expect(editedRadio.checked).toBe(false);
+    expect(container.querySelector('[data-testid="advanced-date-from-label"]')?.textContent).toBe(
+      "Date created — from",
+    );
+    expect(container.querySelector('[data-testid="advanced-date-to-label"]')?.textContent).toBe(
+      "Date created — to",
+    );
+
+    // Filter by Institution -> applies once Search is submitted
     const instInput = container.querySelector('[data-testid="advanced-institution-input"]') as HTMLInputElement;
     await act(async () => {
       setInputValue(instInput, "Royal Veterinary");
       await flush();
     });
+    expect(getRowTitles(container)).toHaveLength(3); // not applied yet
+    await act(async () => {
+      submitSearchForm(container);
+      await flush();
+    });
     expect(getRowTitles(container)).toEqual(["Milo — Acute Vomiting"]);
 
-    // Clear institution, filter by Date edited range (Storm edited 18 Dec, Peggy edited 10 Dec, Milo never edited)
+    // Switch to Date edited -> labels update dynamically to "Date edited — from" / "Date edited — to"
     await act(async () => {
       setInputValue(instInput, "");
-      const dateFieldSelect = container.querySelector(
-        '[data-testid="advanced-date-field-select"]',
-      ) as HTMLSelectElement;
+      editedRadio.click();
       const dateFrom = container.querySelector('[data-testid="advanced-date-from-input"]') as HTMLInputElement;
-      setSelectValue(dateFieldSelect, "edited");
       setInputValue(dateFrom, "2026-12-15");
+      await flush();
+    });
+    expect(container.querySelector('[data-testid="advanced-date-from-label"]')?.textContent).toBe(
+      "Date edited — from",
+    );
+    expect(container.querySelector('[data-testid="advanced-date-to-label"]')?.textContent).toBe(
+      "Date edited — to",
+    );
+    await act(async () => {
+      submitSearchForm(container);
       await flush();
     });
     expect(getRowTitles(container)).toEqual(["Storm — Stiff Gait After Exercise"]);
 
-    // Reset and filter by clickable tag chip + difficulty
-    const clearAllBtn = container.querySelector('[data-testid="case-search-clear-all"]') as HTMLButtonElement;
+    // Reset and filter by clickable tag chip + difficulty, then submit
+    const resetBtn = container.querySelector('[data-testid="case-search-advanced-reset"]') as HTMLButtonElement;
     await act(async () => {
-      clearAllBtn.click();
+      resetBtn.click();
       await flush();
     });
 
@@ -271,6 +327,11 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
       await flush();
     });
     expect(equineTag.getAttribute("aria-pressed")).toBe("true");
+    expect(getRowTitles(container)).toHaveLength(3); // still waiting for Search
+    await act(async () => {
+      submitSearchForm(container);
+      await flush();
+    });
     expect(getRowTitles(container)).toEqual(["Peggy — Chronic Cough"]);
     expect(container.querySelector('[data-testid="case-search-advanced-count"]')?.textContent).toBe("2");
   });
@@ -283,6 +344,7 @@ describe("CaseLibrary keyword search bar and collapsible Advanced panel", () => 
     });
 
     expect(container.querySelector('[data-testid="case-keyword-search-input"]')).toBeNull();
+    expect(container.querySelector('[data-testid="case-search-submit"]')).toBeNull();
     expect(container.querySelector('[data-testid="case-search-advanced-toggle"]')).toBeNull();
   });
 });
