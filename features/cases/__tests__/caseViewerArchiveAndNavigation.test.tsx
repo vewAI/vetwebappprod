@@ -94,18 +94,38 @@ describe("CaseViewerClient archive state & return-to-list navigation", () => {
     expect(findButton("Unpublish")).toBeTruthy();
     expect(findButton("Archive")).toBeTruthy();
 
+    const form = container.querySelector("form");
+    expect(form).not.toBeNull();
+    const submitSpy = vi.fn();
+    form!.addEventListener("submit", submitSpy);
+
     // Open two-step archive confirmation
     await act(async () => {
       findButton("Archive")!.click();
     });
+    const cancelBtn = findButton("Cancel")!;
+    const proceedBtn = findButton("Proceed to Archive")!;
+    expect(cancelBtn.type).toBe("button");
+    expect(proceedBtn.type).toBe("button");
+    expect(proceedBtn.closest("form")).toBeNull();
+
     await act(async () => {
-      findButton("Proceed to Archive")!.click();
+      proceedBtn.click();
     });
+    const backBtn = findButton("Back")!;
+    const archiveCaseBtn = findButton("Archive Case")!;
+    expect(backBtn.type).toBe("button");
+    expect(archiveCaseBtn.type).toBe("button");
+    expect(archiveCaseBtn.closest("form")).toBeNull();
+
     await act(async () => {
-      findButton("Archive Case")!.click();
+      archiveCaseBtn.click();
       await Promise.resolve();
       await Promise.resolve();
     });
+
+    // Archiving MUST NEVER trigger a native HTML form submit (which aborts the DELETE request in real browsers)
+    expect(submitSpy).not.toHaveBeenCalled();
 
     expect(axios.delete).toHaveBeenCalledWith(
       "/api/cases?id=peggy-case&mode=archive",

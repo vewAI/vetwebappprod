@@ -1580,7 +1580,7 @@ export default function CaseViewerClient() {
           </div>
         </div>
       )}
-      <form className="space-y-4">
+      <form className="space-y-4" onSubmit={(event) => event.preventDefault()}>
         <div className="rounded-lg border border-border bg-muted/20 p-4">
           <div className="text-sm font-medium">Author / Institution</div>
           <div className="mt-1 text-sm">{formatValue(formState?.["author_name"]).trim() || "Unknown"} / {formatValue(formState?.["author_institution"]).trim() || "Unknown"}</div>
@@ -1943,147 +1943,152 @@ export default function CaseViewerClient() {
           </div>
         )}
 
-        {/* Modal for expanded field */}
-        {expandedField && (() => {
-          const expandedMeta = getCaseFieldDisplayMeta(expandedField, selectedPersonaRoles);
-          return (
-            <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-              <div className="bg-background text-foreground rounded-lg shadow-lg max-h-[90vh] overflow-y-auto max-w-2xl w-full p-6">
-                <h2 className="text-lg font-bold mb-2">{expandedMeta?.label ?? expandedField}</h2>
-                <textarea
-                  value={formatValue(formState?.[expandedField], true)}
-                  id={`${expandedField}-expanded`}
-                  name={expandedField}
-                  autoComplete="off"
-                  readOnly={!editable}
-                  onChange={(e) => updateField(expandedField, e.target.value)}
-                  className={`${textareaFieldClass} h-64`}
-                  rows={expandedMeta?.rows ?? 12}
-                />
-                {expandedField === "physical_exam_findings" && <PhysicalExamPreview text={formatValue(formState?.[expandedField], true)} />}
-                {expandedMeta?.help && <p className="mt-2 text-sm text-muted-foreground">{expandedMeta.help}</p>}
-                <div className="flex justify-end mt-4">
-                  {editable && undoButton}
-                  <Button type="button" onClick={() => setExpandedField(null)}>
-                    Close
-                  </Button>
-                </div>
+      </form>
+
+      {/* Modal for expanded field */}
+      {expandedField && (() => {
+        const expandedMeta = getCaseFieldDisplayMeta(expandedField, selectedPersonaRoles);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-background text-foreground rounded-lg shadow-lg max-h-[90vh] overflow-y-auto max-w-2xl w-full p-6">
+              <h2 className="text-lg font-bold mb-2">{expandedMeta?.label ?? expandedField}</h2>
+              <textarea
+                value={formatValue(formState?.[expandedField], true)}
+                id={`${expandedField}-expanded`}
+                name={expandedField}
+                autoComplete="off"
+                readOnly={!editable}
+                onChange={(e) => updateField(expandedField, e.target.value)}
+                className={`${textareaFieldClass} h-64`}
+                rows={expandedMeta?.rows ?? 12}
+              />
+              {expandedField === "physical_exam_findings" && <PhysicalExamPreview text={formatValue(formState?.[expandedField], true)} />}
+              {expandedMeta?.help && <p className="mt-2 text-sm text-muted-foreground">{expandedMeta.help}</p>}
+              <div className="flex justify-end mt-4">
+                {editable && undoButton}
+                <Button type="button" onClick={() => setExpandedField(null)}>
+                  Close
+                </Button>
               </div>
             </div>
-          );
-        })()}
-
-        <WarningAlertModal
-          isOpen={publishModal !== null}
-          onClose={() => {
-            if (!publishing) setPublishModal(null);
-          }}
-          title={publishModal === "unpublish" ? "Unpublish this case?" : "Publish this case?"}
-          message={
-            publishModal === "unpublish"
-              ? "This case will be hidden from students and cannot be started in new sessions. Existing attempts are not affected. You can publish it again later."
-              : "This case will be visible to students and available in sessions. You can unpublish it later."
-          }
-          confirmLabel={publishModal === "unpublish" ? "Unpublish" : "Publish"}
-          confirming={publishing}
-          onConfirm={() => void handleConfirmPublish()}
-        />
-
-        {/* Delete confirmation modal (two-step) */}
-        {showDeleteModal && formState && (
-          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-            <div className={`rounded-lg shadow-lg max-w-md w-full p-6 ${deleteStep === 2 ? "bg-amber-500 text-black" : "bg-white text-black"}`}>
-              {deleteStep === 1 ? (
-                <>
-                  <h3 className="text-xl font-bold mb-2">Confirm Archive</h3>
-                  <p className="mb-4">
-                    Are you sure you want to archive the case <strong>{formatValue(formState["id"])}</strong>?
-                  </p>
-                  <div className="flex justify-end gap-2">
-                    <Button variant="ghost" onClick={() => setShowDeleteModal(false)}>
-                      Cancel
-                    </Button>
-                    <Button className="bg-yellow-500 text-black hover:bg-yellow-600" onClick={() => setDeleteStep(2)}>
-                      Proceed to Archive
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <h3 className="text-xl font-bold mb-2">Final Confirmation</h3>
-                  <p className="mb-4">This case will be archived and removed from the active list. You can restore it later from the database if needed.</p>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="ghost"
-                      onClick={() => {
-                        setDeleteStep(1);
-                      }}
-                    >
-                      Back
-                    </Button>
-                    <Button
-                      className="ml-auto bg-white text-red-600 hover:bg-red-100"
-                      onClick={async () => {
-                        const id = formatValue(formState["id"]);
-                        if (!id) return;
-                        if (!authHeaders) {
-                          alert("You must be signed in to archive cases.");
-                          return;
-                        }
-                        try {
-                          setIsDeleting(true);
-                          console.log(`[ARCHIVE] Starting archive for case: ${id}`);
-                          const resp = await axios.delete(`/api/cases?id=${encodeURIComponent(id)}&mode=archive`, {
-                            headers: authHeaders,
-                          });
-                          console.log(`[ARCHIVE] Response received:`, resp.data);
-                          const respData = resp.data as unknown;
-                          const respObj = respData as Record<string, unknown>;
-                          if (respObj && respObj["success"]) {
-                            console.log(`[ARCHIVE] Success confirmed, updating UI`);
-                            const markArchived = (entry: CaseRecord): CaseRecord => {
-                              const settings =
-                                entry["settings"] && typeof entry["settings"] === "object" && !Array.isArray(entry["settings"])
-                                  ? ({ ...(entry["settings"] as Record<string, unknown>) } as Record<string, unknown>)
-                                  : {};
-                              settings.archived = true;
-                              return { ...entry, is_published: false, settings };
-                            };
-                            setCaseRecord((prev) => (prev ? markArchived(prev) : prev));
-                            clearHistory();
-                            setFormState((prev) => (prev ? markArchived(prev) : prev));
-                            setShowDeleteModal(false);
-                            setDeleteStep(1);
-                            setEditable(false);
-                            setExpandedField(null);
-                            console.log(`[ARCHIVE] Archive completed successfully`);
-                          } else {
-                            const errMsg = typeof respObj["error"] === "string" ? respObj["error"] : undefined;
-                            const fullMsg = errMsg ?? "Archive failed";
-                            console.error(`[ARCHIVE] API returned error: ${fullMsg}`);
-                            throw new Error(fullMsg);
-                          }
-                        } catch (err) {
-                          const errMsg = err instanceof Error ? err.message : String(err);
-                          console.error(`[ARCHIVE] Error archiving case:`, err);
-                          alert(`Error archiving case: ${errMsg}\n\nPlease check your permissions and try again. Make sure you are logged in as an admin.`);
-                          // Keep modal open so user can try again
-                          return;
-                        } finally {
-                          setIsDeleting(false);
-                        }
-                      }}
-                      disabled={isDeleting}
-                    >
-                      {isDeleting ? "Archiving..." : "Archive Case"}
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
           </div>
-        )}
-      </form>
+        );
+      })()}
+
+      <WarningAlertModal
+        isOpen={publishModal !== null}
+        onClose={() => {
+          if (!publishing) setPublishModal(null);
+        }}
+        title={publishModal === "unpublish" ? "Unpublish this case?" : "Publish this case?"}
+        message={
+          publishModal === "unpublish"
+            ? "This case will be hidden from students and cannot be started in new sessions. Existing attempts are not affected. You can publish it again later."
+            : "This case will be visible to students and available in sessions. You can unpublish it later."
+        }
+        confirmLabel={publishModal === "unpublish" ? "Unpublish" : "Publish"}
+        confirming={publishing}
+        onConfirm={() => void handleConfirmPublish()}
+      />
+
+      {/* Archive confirmation modal (two-step) */}
+      {showDeleteModal && formState && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className={`rounded-lg shadow-lg max-w-md w-full p-6 ${deleteStep === 2 ? "bg-amber-500 text-black" : "bg-white text-black"}`}>
+            {deleteStep === 1 ? (
+              <>
+                <h3 className="text-xl font-bold mb-2">Confirm Archive</h3>
+                <p className="mb-4">
+                  Are you sure you want to archive the case <strong>{formatValue(formState["id"])}</strong>?
+                </p>
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="ghost" onClick={() => setShowDeleteModal(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="button" className="bg-yellow-500 text-black hover:bg-yellow-600" onClick={() => setDeleteStep(2)}>
+                    Proceed to Archive
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3 className="text-xl font-bold mb-2">Final Confirmation</h3>
+                <p className="mb-4">
+                  This case will be moved to the archive and removed from Active Cases (both Published and Unpublished Drafts). You can restore it anytime from Status → Archived.
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setDeleteStep(1);
+                    }}
+                  >
+                    Back
+                  </Button>
+                  <Button
+                    type="button"
+                    className="ml-auto bg-white text-red-600 hover:bg-red-100"
+                    onClick={async () => {
+                      const id = formatValue(formState["id"]);
+                      if (!id) return;
+                      if (!authHeaders) {
+                        alert("You must be signed in to archive cases.");
+                        return;
+                      }
+                      try {
+                        setIsDeleting(true);
+                        console.log(`[ARCHIVE] Starting archive for case: ${id}`);
+                        const resp = await axios.delete(`/api/cases?id=${encodeURIComponent(id)}&mode=archive`, {
+                          headers: authHeaders,
+                        });
+                        console.log(`[ARCHIVE] Response received:`, resp.data);
+                        const respData = resp.data as unknown;
+                        const respObj = respData as Record<string, unknown>;
+                        if (respObj && respObj["success"]) {
+                          console.log(`[ARCHIVE] Success confirmed, updating UI`);
+                          const markArchived = (entry: CaseRecord): CaseRecord => {
+                            const settings =
+                              entry["settings"] && typeof entry["settings"] === "object" && !Array.isArray(entry["settings"])
+                                ? ({ ...(entry["settings"] as Record<string, unknown>) } as Record<string, unknown>)
+                                : {};
+                            settings.archived = true;
+                            return { ...entry, is_published: false, settings };
+                          };
+                          setCaseRecord((prev) => (prev ? markArchived(prev) : prev));
+                          clearHistory();
+                          setFormState((prev) => (prev ? markArchived(prev) : prev));
+                          setShowDeleteModal(false);
+                          setDeleteStep(1);
+                          setEditable(false);
+                          setExpandedField(null);
+                          console.log(`[ARCHIVE] Archive completed successfully`);
+                        } else {
+                          const errMsg = typeof respObj["error"] === "string" ? respObj["error"] : undefined;
+                          const fullMsg = errMsg ?? "Archive failed";
+                          console.error(`[ARCHIVE] API returned error: ${fullMsg}`);
+                          throw new Error(fullMsg);
+                        }
+                      } catch (err) {
+                        const errMsg = err instanceof Error ? err.message : String(err);
+                        console.error(`[ARCHIVE] Error archiving case:`, err);
+                        alert(`Error archiving case: ${errMsg}\n\nPlease check your permissions and try again. Make sure you are logged in as an admin.`);
+                        // Keep modal open so user can try again
+                        return;
+                      } finally {
+                        setIsDeleting(false);
+                      }
+                    }}
+                    disabled={isDeleting}
+                  >
+                    {isDeleting ? "Archiving..." : "Archive Case"}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
