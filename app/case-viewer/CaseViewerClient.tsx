@@ -112,6 +112,7 @@ export default function CaseViewerClient() {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [personas, setPersonas] = useState<PersonaRow[]>([]);
@@ -514,8 +515,11 @@ export default function CaseViewerClient() {
   );
 
   useEffect(() => {
+    let cancelled = false;
+
     async function fetchCase() {
       if (!isAdmin) {
+        if (cancelled) return;
         setCaseRecord(null);
         loadCaseIntoForm(null);
         setPersonas([]);
@@ -524,6 +528,7 @@ export default function CaseViewerClient() {
       }
 
       if (!authHeaders) {
+        if (cancelled) return;
         setCaseRecord(null);
         loadCaseIntoForm(null);
         setError("You must be signed in to view cases.");
@@ -532,6 +537,7 @@ export default function CaseViewerClient() {
       }
 
       if (!caseIdParam) {
+        if (cancelled) return;
         setCaseRecord(null);
         loadCaseIntoForm(null);
         setPersonas([]);
@@ -547,6 +553,7 @@ export default function CaseViewerClient() {
           headers: authHeaders,
           params: { id: caseIdParam },
         });
+        if (cancelled) return;
         const data = response.data as unknown;
         const parsed = Array.isArray(data) ? (data as CaseRecord[]) : data ? [data as CaseRecord] : [];
         const record = parsed[0] ?? null;
@@ -566,6 +573,7 @@ export default function CaseViewerClient() {
           setPersonas([]);
         }
       } catch (err) {
+        if (cancelled) return;
         const axiosErr = err as AxiosErrorLike;
         const status = (axiosErr.response as { status?: number } | undefined)?.status;
         const message = err instanceof Error ? err.message : String(err);
@@ -574,18 +582,29 @@ export default function CaseViewerClient() {
         setPersonas([]);
         setError(status === 404 ? "Case not found." : `Error loading case: ${message}`);
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
 
     if (authLoading || profileLoading) return;
     void fetchCase();
+    return () => {
+      cancelled = true;
+    };
   }, [authHeaders, authLoading, caseIdParam, isAdmin, loadCaseIntoForm, loadPersonas, profileLoading]);
 
   useEffect(() => {
     setAutomationState({});
     setEditable(false);
     setExpandedField(null);
+    setPublishModal(null);
+    setShowDeleteModal(false);
+    setDeleteStep(1);
+    setIsDeleting(false);
+    setIsRestoring(false);
+    setCoverModalOpen(false);
   }, [caseIdParam]);
 
   const updateField = (field: string, value: string) => {
@@ -1359,8 +1378,11 @@ export default function CaseViewerClient() {
         modalOpen={coverModalOpen}
         onModalOpenChange={setCoverModalOpen}
       />
-      <div className="sticky top-20 z-30 -mx-4 mb-4 bg-background/90 backdrop-blur-sm p-4 flex justify-between items-center">
-        <div className="flex items-center gap-3">
+      <div className="sticky top-20 z-30 -mx-4 mb-4 bg-background/90 backdrop-blur-sm p-4 flex flex-wrap justify-between items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/case-viewer">← Back to cases</Link>
+          </Button>
           <Badge
             variant={isCasePublished(formState) ? "default" : "secondary"}
             className={
@@ -1371,8 +1393,16 @@ export default function CaseViewerClient() {
           >
             {isCasePublished(formState) ? "Published" : "Draft"}
           </Badge>
+          {currentCaseArchived && (
+            <Badge
+              variant="secondary"
+              className="border border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200 font-medium"
+            >
+              Archived
+            </Badge>
+          )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {caseIdValue && (
             <Button variant="outline" asChild>
               <Link href={caseAttemptHref(caseIdValue, { test: true })} target="_blank" rel="noopener noreferrer">
@@ -1387,7 +1417,8 @@ export default function CaseViewerClient() {
           ) : (
             <Button
               className="bg-brand-500 text-white hover:bg-brand-600"
-              disabled={publishing}
+              disabled={publishing || currentCaseArchived}
+              title={currentCaseArchived ? "Restore this case before publishing" : undefined}
               onClick={() => setPublishModal("publish")}
             >
               Publish
@@ -1411,16 +1442,18 @@ export default function CaseViewerClient() {
               Save
             </Button>
           ) : null}
-          {currentCaseArchived && (
+          {currentCaseArchived ? (
             <Button
               variant="outline"
+              disabled={isRestoring}
               onClick={async () => {
                 const id = formatValue(formState?.["id"]);
-                if (!id) return;
+                if (!id || isRestoring) return;
                 if (!authHeaders) {
                   alert("You must be signed in to restore cases.");
                   return;
                 }
+                setIsRestoring(true);
                 try {
                   const resp = await axios.delete(`/api/cases?id=${encodeURIComponent(id)}&mode=restore`, {
                     headers: authHeaders,
@@ -1442,40 +1475,41 @@ export default function CaseViewerClient() {
                   };
                   setCaseRecord((prev) => (prev && formatValue(prev["id"]) === id ? clearArchiveFlags(prev) : prev));
                   clearHistory();
-                  setFormState((prev) => {
-                    if (!prev || formatValue(prev["id"]) !== id) return prev;
-                    const settings =
-                      prev["settings"] && typeof prev["settings"] === "object" && !Array.isArray(prev["settings"])
-                        ? ({ ...(prev["settings"] as Record<string, unknown>) } as Record<string, unknown>)
-                        : {};
-                    delete settings.archived;
-                    delete settings.archivedAt;
-                    delete settings.archivedBy;
-                    return {
-                      ...prev,
-                      settings,
-                    };
-                  });
+                  setFormState((prev) => (prev && formatValue(prev["id"]) === id ? clearArchiveFlags(prev) : prev));
                 } catch (err) {
                   console.error("Error restoring case:", err);
                   alert("Error restoring case. See console for details.");
+                } finally {
+                  setIsRestoring(false);
                 }
               }}
             >
-              Restore
+              {isRestoring ? "Restoring..." : "Restore"}
+            </Button>
+          ) : (
+            <Button
+              className="bg-amber-500 text-black hover:bg-amber-600"
+              onClick={() => {
+                setDeleteStep(1);
+                setShowDeleteModal(true);
+              }}
+            >
+              Archive
             </Button>
           )}
-          <Button
-            className="bg-amber-500 text-black hover:bg-amber-600"
-            onClick={() => {
-              setDeleteStep(1);
-              setShowDeleteModal(true);
-            }}
-          >
-            Archive
-          </Button>
         </div>
       </div>
+      {currentCaseArchived && (
+        <div
+          role="status"
+          className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          <span>This case is archived and unpublished. It is hidden from Active Cases until restored.</span>
+          <Link href="/case-viewer" className="font-medium underline underline-offset-4 hover:opacity-80">
+            Return to Review and Edit Cases
+          </Link>
+        </div>
+      )}
       {/* Unified Flexible Personas Section */}
       {formState && caseIdValue && (
         <div className="mb-8 space-y-2">
@@ -1996,19 +2030,19 @@ export default function CaseViewerClient() {
                           const respObj = respData as Record<string, unknown>;
                           if (respObj && respObj["success"]) {
                             console.log(`[ARCHIVE] Success confirmed, updating UI`);
-                            await new Promise((resolve) => setTimeout(resolve, 500));
                             const markArchived = (entry: CaseRecord): CaseRecord => {
                               const settings =
                                 entry["settings"] && typeof entry["settings"] === "object" && !Array.isArray(entry["settings"])
                                   ? ({ ...(entry["settings"] as Record<string, unknown>) } as Record<string, unknown>)
                                   : {};
                               settings.archived = true;
-                              return { ...entry, settings };
+                              return { ...entry, is_published: false, settings };
                             };
                             setCaseRecord((prev) => (prev ? markArchived(prev) : prev));
                             clearHistory();
                             setFormState((prev) => (prev ? markArchived(prev) : prev));
                             setShowDeleteModal(false);
+                            setDeleteStep(1);
                             setEditable(false);
                             setExpandedField(null);
                             console.log(`[ARCHIVE] Archive completed successfully`);
@@ -2022,14 +2056,10 @@ export default function CaseViewerClient() {
                           const errMsg = err instanceof Error ? err.message : String(err);
                           console.error(`[ARCHIVE] Error archiving case:`, err);
                           alert(`Error archiving case: ${errMsg}\n\nPlease check your permissions and try again. Make sure you are logged in as an admin.`);
-                          setIsDeleting(false);
                           // Keep modal open so user can try again
                           return;
                         } finally {
-                          // Only set isDeleting false here if we're not keeping modal open on error
-                          if (isDeleting) {
-                            setIsDeleting(false);
-                          }
+                          setIsDeleting(false);
                         }
                       }}
                       disabled={isDeleting}

@@ -75,7 +75,7 @@ Clinical Author and Institution appear together in case information and can be e
 ### Critical Rules
 - Non-admins cannot view `/case-viewer`.
 - `/case-viewer` with no `id` uses the `/cases` table plus a Published column (tick or cross), and includes unpublished cases. Row links go to `/case-viewer?id={caseId}`.
-- With `?id=`, breadcrumb is Home > Admin > Review and Edit Cases > case id. The page title is the case title and the subtitle is the case id. The listing title is Review and Edit Cases. Admins publish or unpublish with buttons next to Edit/Archive. A warning alert modal confirms the change.
+- With `?id=`, breadcrumb is Home > Admin > Review and Edit Cases > case id, and the sticky bar includes a `← Back to cases` link to `/case-viewer`. The page title is the case title and the subtitle is the case id. The listing title is Review and Edit Cases. Admins publish or unpublish with buttons next to Edit/Archive (a warning alert modal confirms the change); archiving marks the case both archived and unpublished in local state immediately and swaps Archive for Restore. `/case-viewer` renders dynamically (`force-dynamic`) so query-string navigation between `/case-viewer?id={caseId}` and `/case-viewer` never serves a stale route-cache entry.
 - `/cases` has no edit-case link. Rows open case instructions.
 
 ## Timepoint Critical Rules

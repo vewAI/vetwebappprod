@@ -53,15 +53,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [institutionId, setInstitutionId] = useState<string | null>(null);
   const [institutionName, setInstitutionName] = useState<string | null>(null);
   const [profileLoading, setProfileLoading] = useState<boolean>(false);
-  const [isInitialized, setIsInitialized] = useState(false);
+  const [loadedProfileUserId, setLoadedProfileUserId] = useState<string | null>(null);
+  const isInitializedRef = useRef(false);
   const lastUserIdRef = useRef<string | null>(null);
   const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
   const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
 
   useEffect(() => {
+    let active = true;
     const getInitialSession = async () => {
       try {
         const { data, error } = await supabase.auth.getSession();
+        if (!active) return;
 
         if (error) {
           const errObj: any = error ?? {};
@@ -76,10 +83,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             await clearInvalidRefreshTokenState(supabase);
 
             // Redirect to login so the developer can sign in again (skip public pages)
-            const isPublicPage = pathname === "/" || pathname === "/login" || pathname === "/auth/callback";
+            const currentPath = pathnameRef.current;
+            const isPublicPage = currentPath === "/" || currentPath === "/login" || currentPath === "/auth/callback";
             if (!isPublicPage) {
               try {
-                router.push("/login");
+                routerRef.current.push("/login");
               } catch (__) {}
             }
           } else {
@@ -94,7 +102,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         console.error("Unexpected error during getSession:", error);
       } finally {
-        setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       }
     };
 
@@ -102,29 +112,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // Set up a listener for auth state changes
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+      if (!active) return;
       setSession(newSession);
       setLoading(false);
 
-      const isPublicPage = pathname === "/" || pathname === "/login" || pathname === "/auth/callback";
+      const currentPath = pathnameRef.current;
+      const isPublicPage = currentPath === "/" || currentPath === "/login" || currentPath === "/auth/callback";
 
       // Only handle redirects during initial auth events or explicit sign-in/out actions
-      if (!isInitialized) {
-        setIsInitialized(true);
+      if (!isInitializedRef.current) {
+        isInitializedRef.current = true;
         // Initial auth check - redirect only if on a protected route
         if (!newSession && event === "INITIAL_SESSION" && !isPublicPage) {
-          router.push("/login");
+          routerRef.current.push("/login");
         }
       } else {
         // Handle explicit auth state changes
         if (event === "SIGNED_IN") {
           // Avoid forcing a redirect when the user is already on an authenticated page
           // such as /admin or /case-entry. Only redirect after explicit sign-in flows.
-          if (pathname === "/login" || pathname === "/auth/callback") {
-            router.push("/dashboard");
+          if (currentPath === "/login" || currentPath === "/auth/callback") {
+            routerRef.current.push("/dashboard");
           }
         } else if (event === "SIGNED_OUT") {
-          if (pathname !== "/") {
-            router.push("/login");
+          if (currentPath !== "/") {
+            routerRef.current.push("/login");
           }
         }
       }
@@ -132,31 +144,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // Clean up the listener when the component unmounts
     return () => {
+      active = false;
       authListener.subscription.unsubscribe();
     };
-  }, [router, pathname]);
+  }, []);
 
   // Fetch profile (role) whenever session changes
   useEffect(() => {
+    let cancelled = false;
     const fetchProfile = async () => {
       const currentUserId = session?.user?.id;
-      const isSameUser = currentUserId && currentUserId === lastUserIdRef.current;
-
-      // Only show loading state if user changed or we don't have a role yet
-      if (!isSameUser || !role) {
-        setProfileLoading(true);
-      }
+      const isSameUser = Boolean(currentUserId && currentUserId === lastUserIdRef.current);
 
       // If we don't have a user id or an access token, skip fetching
       if (!currentUserId || !session?.access_token) {
         setRole(null);
+        setForcePasswordChange(false);
         setYearGroupId(null);
         setYearGroupName(null);
         setInstitutionId(null);
         setInstitutionName(null);
+        setLoadedProfileUserId(null);
         setProfileLoading(false);
         lastUserIdRef.current = null;
         return;
+      }
+
+      // Only show loading state if user changed or we don't have a role yet
+      if (!isSameUser || !role) {
+        setProfileLoading(true);
       }
 
       try {
@@ -167,19 +183,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             Accept: "application/json",
           },
         });
+        if (cancelled) return;
 
         if (!res.ok) {
-          const txt = await res.text().catch(() => "");
+          await res.text().catch(() => "");
+          if (cancelled) return;
           setRole(null);
           setYearGroupId(null);
           setYearGroupName(null);
           setInstitutionId(null);
           setInstitutionName(null);
+          setLoadedProfileUserId(currentUserId);
           setProfileLoading(false);
           return;
         }
 
         const json = await res.json();
+        if (cancelled) return;
         const profile = json?.profile ?? null;
         setRole(profile?.role ?? null);
         setForcePasswordChange(profile?.force_password_change ?? false);
@@ -189,12 +209,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setInstitutionName(profile?.institutionName ?? null);
 
         if (profile?.force_password_change) {
-          router.push("/change-password");
+          routerRef.current.push("/change-password");
         }
 
-        setProfileLoading(false);
         lastUserIdRef.current = currentUserId;
+        setLoadedProfileUserId(currentUserId);
+        setProfileLoading(false);
       } catch (err) {
+        if (cancelled) return;
         console.error("Unexpected error fetching profile via /api/profile:", err);
         // If the profile endpoint is temporarily unreachable (network error),
         // fall back to any role present in the session JWT metadata so that
@@ -207,6 +229,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setYearGroupName(null);
         setInstitutionId(null);
         setInstitutionName(null);
+        setLoadedProfileUserId(currentUserId);
         setProfileLoading(false);
       }
     };
@@ -217,14 +240,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // but this ensures any unexpected rejection is logged and doesn't
     // surface as an uncaught TypeError in the console.
     fetchProfile().catch((err) => {
+      if (cancelled) return;
       console.error("fetchProfile unexpected rejection:", err);
       setRole(null);
       setYearGroupId(null);
       setYearGroupName(null);
       setInstitutionId(null);
       setInstitutionName(null);
+      setLoadedProfileUserId(session?.user?.id ?? null);
       setProfileLoading(false);
     });
+
+    return () => {
+      cancelled = true;
+    };
   }, [session]);
 
   const refreshProfile = async () => {
@@ -273,6 +302,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     router.push("/login");
   };
 
+  // Treat the profile as loading synchronously as soon as a session arrives
+  // whose user hasn't finished a profile fetch yet, preventing ProtectedRoute
+  // from seeing a transient `isAdmin === false` frame on page refresh and
+  // kicking signed-in admins to `/dashboard`.
+  const activeSessionUserId = session?.user?.id ?? null;
+  const effectiveProfileLoading =
+    profileLoading ||
+    Boolean(activeSessionUserId && session?.access_token && loadedProfileUserId !== activeSessionUserId);
+
   // Provide the auth context value to children
   return (
     <AuthContext.Provider
@@ -282,7 +320,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         role,
         isAdmin: role === "admin",
-        profileLoading,
+        profileLoading: effectiveProfileLoading,
         forcePasswordChange,
         yearGroupId,
         yearGroupName,
