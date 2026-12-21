@@ -112,24 +112,30 @@ describe("CaseViewerClient archive state & return-to-list navigation", () => {
       expect.objectContaining({ headers: { Authorization: "Bearer admin-token" } }),
     );
 
-    // Local UI matches DB immediately: no stale "Unpublish" button, Draft + Archived shown, Restore replaces Archive
+    // Strictly single mutually-exclusive Archived status: only Archived badge, no Publish/Unpublish buttons, Restore replaces Archive
+    const statusBadges = Array.from(container.querySelectorAll('[data-testid="case-status-badge"]')).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(statusBadges).toEqual(["Archived"]);
     expect(findButton("Unpublish")).toBeUndefined();
-    const publishBtn = findButton("Publish");
-    expect(publishBtn).toBeTruthy();
-    expect(publishBtn!.disabled).toBe(true);
+    expect(findButton("Publish")).toBeUndefined();
     expect(findButton("Archive")).toBeUndefined();
     expect(findButton("Restore")).toBeTruthy();
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      "This case is archived and unpublished",
+      "This case is archived and hidden from Active Cases",
     );
 
-    // Restore and reopen archive modal to verify isDeleting was NOT left stuck at true
+    // Restore returns case cleanly to Draft with Publish + Archive available and isDeleting NOT stuck
     vi.mocked(axios.delete).mockResolvedValueOnce({ data: { success: true, restored: true } });
     await act(async () => {
       findButton("Restore")!.click();
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(
+      Array.from(container.querySelectorAll('[data-testid="case-status-badge"]')).map((el) => el.textContent?.trim()),
+    ).toEqual(["Draft"]);
+    expect(findButton("Publish")).toBeTruthy();
     expect(findButton("Archive")).toBeTruthy();
     await act(async () => {
       findButton("Archive")!.click();

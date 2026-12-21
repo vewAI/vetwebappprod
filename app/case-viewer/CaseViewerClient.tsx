@@ -1110,11 +1110,19 @@ export default function CaseViewerClient() {
 
   const isArchivedCase = (record: CaseRecord | null): boolean => {
     if (!record) return false;
-    const settings = record["settings"];
+    let settings: unknown = record["settings"];
+    if (typeof settings === "string") {
+      try {
+        settings = JSON.parse(settings);
+      } catch {
+        return false;
+      }
+    }
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
       return false;
     }
-    return (settings as Record<string, unknown>)["archived"] === true;
+    const archived = (settings as Record<string, unknown>)["archived"];
+    return archived === true || archived === "true";
   };
 
   const extraEntries = useMemo(() => {
@@ -1383,22 +1391,25 @@ export default function CaseViewerClient() {
           <Button variant="outline" size="sm" asChild>
             <Link href="/case-viewer">← Back to cases</Link>
           </Button>
-          <Badge
-            variant={isCasePublished(formState) ? "default" : "secondary"}
-            className={
-              isCasePublished(formState)
-                ? "bg-emerald-600 text-white hover:bg-emerald-700 font-medium"
-                : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 font-medium"
-            }
-          >
-            {isCasePublished(formState) ? "Published" : "Draft"}
-          </Badge>
-          {currentCaseArchived && (
+          {currentCaseArchived ? (
             <Badge
               variant="secondary"
+              data-testid="case-status-badge"
               className="border border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200 font-medium"
             >
               Archived
+            </Badge>
+          ) : (
+            <Badge
+              variant={isCasePublished(formState) ? "default" : "secondary"}
+              data-testid="case-status-badge"
+              className={
+                isCasePublished(formState)
+                  ? "bg-emerald-600 text-white hover:bg-emerald-700 font-medium"
+                  : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 font-medium"
+              }
+            >
+              {isCasePublished(formState) ? "Published" : "Draft"}
             </Badge>
           )}
         </div>
@@ -1410,20 +1421,20 @@ export default function CaseViewerClient() {
               </Link>
             </Button>
           )}
-          {isCasePublished(formState) ? (
-            <Button variant="outline" disabled={publishing} onClick={() => setPublishModal("unpublish")}>
-              Unpublish
-            </Button>
-          ) : (
-            <Button
-              className="bg-brand-500 text-white hover:bg-brand-600"
-              disabled={publishing || currentCaseArchived}
-              title={currentCaseArchived ? "Restore this case before publishing" : undefined}
-              onClick={() => setPublishModal("publish")}
-            >
-              Publish
-            </Button>
-          )}
+          {!currentCaseArchived &&
+            (isCasePublished(formState) ? (
+              <Button variant="outline" disabled={publishing} onClick={() => setPublishModal("unpublish")}>
+                Unpublish
+              </Button>
+            ) : (
+              <Button
+                className="bg-brand-500 text-white hover:bg-brand-600"
+                disabled={publishing}
+                onClick={() => setPublishModal("publish")}
+              >
+                Publish
+              </Button>
+            ))}
           <Button
             variant={editable ? "ghost" : "default"}
             disabled={saving || uploadingResult}
@@ -1504,7 +1515,7 @@ export default function CaseViewerClient() {
           role="status"
           className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
         >
-          <span>This case is archived and unpublished. It is hidden from Active Cases until restored.</span>
+          <span>This case is archived and hidden from Active Cases. Restore it to move it back to Drafts.</span>
           <Link href="/case-viewer" className="font-medium underline underline-offset-4 hover:opacity-80">
             Return to Review and Edit Cases
           </Link>

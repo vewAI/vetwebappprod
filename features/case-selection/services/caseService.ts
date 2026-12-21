@@ -265,8 +265,16 @@ export async function fetchAssignedCases(userId: string): Promise<Case[]> {
 }
 
 function isCaseArchivedFromSettings(settings: unknown): boolean {
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return false;
-  const archived = (settings as Record<string, unknown>).archived;
+  let resolved: unknown = settings;
+  if (typeof resolved === "string") {
+    try {
+      resolved = JSON.parse(resolved);
+    } catch {
+      return false;
+    }
+  }
+  if (!resolved || typeof resolved !== "object" || Array.isArray(resolved)) return false;
+  const archived = (resolved as Record<string, unknown>).archived;
   return archived === true || archived === "true";
 }
 

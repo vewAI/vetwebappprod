@@ -168,9 +168,15 @@ describe("CaseLibrary multi-select Status filter on Review and Edit Cases", () =
       trigger?.click();
       await flush();
     });
-    expect(container.querySelector('[data-testid="case-status-filter-panel"]')).not.toBeNull();
+    const panel = container.querySelector('[data-testid="case-status-filter-panel"]') as HTMLElement | null;
+    expect(panel).not.toBeNull();
+    expect(panel?.className).toContain("sm:min-w-[330px]");
+    const quickRow = container.querySelector('[data-testid="status-quick-select-row"]') as HTMLElement | null;
+    expect(quickRow?.className).toContain("flex-nowrap");
+    expect(quickRow?.className).toContain("whitespace-nowrap");
 
-    // Uncheck Published AND check Archived — dropdown stays open across both clicks
+    // Uncheck Published first -> ONLY Unpublished (Drafts) is checked.
+    // Archived cases MUST NOT appear under Unpublished (Drafts) even though isPublished is false.
     const pubBox = container.querySelector('[data-testid="status-checkbox-published"]') as HTMLInputElement;
     const archBox = container.querySelector('[data-testid="status-checkbox-archived"]') as HTMLInputElement;
     expect(pubBox.checked).toBe(true);
@@ -181,7 +187,10 @@ describe("CaseLibrary multi-select Status filter on Review and Edit Cases", () =
       await flush();
     });
     expect(container.querySelector('[data-testid="case-status-filter-panel"]')).not.toBeNull();
+    expect(trigger?.textContent).toContain("Unpublished / Drafts (1)");
+    expect(getRowTitles(container)).toEqual(["Catalina Draft"]);
 
+    // Now also check Archived -> Drafts & Archived (2)
     await act(async () => {
       archBox.click();
       await flush();
@@ -248,9 +257,10 @@ describe("CaseLibrary multi-select Status filter on Review and Edit Cases", () =
     );
   });
 
-  it("maps settings.archived onto Case.isArchived in mapDbCaseToCase", () => {
+  it("maps settings.archived (object or JSON string) onto Case.isArchived in mapDbCaseToCase", () => {
     expect(mapDbCaseToCase({ id: "a", title: "A", settings: { archived: true } }).isArchived).toBe(true);
     expect(mapDbCaseToCase({ id: "b", title: "B", settings: { archived: "true" } }).isArchived).toBe(true);
+    expect(mapDbCaseToCase({ id: "b2", title: "B2", settings: JSON.stringify({ archived: true }) }).isArchived).toBe(true);
     expect(mapDbCaseToCase({ id: "c", title: "C", settings: { archived: false } }).isArchived).toBe(false);
     expect(mapDbCaseToCase({ id: "d", title: "D" }).isArchived).toBe(false);
   });

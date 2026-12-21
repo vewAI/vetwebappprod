@@ -58,12 +58,12 @@ const STATUS_OPTIONS: Array<{
   {
     key: "draft",
     label: "Unpublished (Drafts)",
-    description: "Work in progress, hidden from students",
+    description: "Active drafts only (excludes archived)",
   },
   {
     key: "archived",
     label: "Archived",
-    description: "Retired cases hidden from active lists",
+    description: "Retired cases kept separate from active drafts",
   },
 ];
 
@@ -167,10 +167,13 @@ export function CaseStatusFilter({
         <div
           id={panelId}
           data-testid="case-status-filter-panel"
-          className="absolute right-0 left-0 z-40 mt-1.5 min-w-[260px] rounded-lg border border-gray-200 bg-white p-2.5 text-start shadow-lg dark:border-gray-700 dark:bg-gray-900"
+          className="absolute right-0 z-40 mt-1.5 w-max min-w-full sm:min-w-[330px] max-w-[calc(100vw-2rem)] rounded-lg border border-gray-200 bg-white p-3 text-start shadow-lg dark:border-gray-700 dark:bg-gray-900"
         >
-          <div className="flex flex-wrap items-center gap-1.5 pb-2">
-            <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 mr-0.5">
+          <div
+            data-testid="status-quick-select-row"
+            className="flex flex-nowrap items-center gap-1.5 pb-2 whitespace-nowrap"
+          >
+            <span className="mr-0.5 shrink-0 text-[11px] font-medium text-gray-500 dark:text-gray-400">
               Quick select:
             </span>
             <button
@@ -178,7 +181,7 @@ export function CaseStatusFilter({
               data-testid="status-preset-active"
               onClick={() => applyPreset(DEFAULT_CASE_STATUSES)}
               className={cn(
-                "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+                "shrink-0 rounded-md border px-2.5 py-0.5 text-xs font-medium transition-colors",
                 isPresetActive(DEFAULT_CASE_STATUSES)
                   ? "border-brand-400 bg-brand-50 text-brand-700 dark:border-brand-700 dark:bg-brand-500/15 dark:text-brand-300"
                   : "border-gray-200 text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800",
@@ -191,7 +194,7 @@ export function CaseStatusFilter({
               data-testid="status-preset-published"
               onClick={() => applyPreset(["published"])}
               className={cn(
-                "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+                "shrink-0 rounded-md border px-2.5 py-0.5 text-xs font-medium transition-colors",
                 isPresetActive(["published"])
                   ? "border-brand-400 bg-brand-50 text-brand-700 dark:border-brand-700 dark:bg-brand-500/15 dark:text-brand-300"
                   : "border-gray-200 text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800",
@@ -204,7 +207,7 @@ export function CaseStatusFilter({
               data-testid="status-preset-all"
               onClick={() => applyPreset(ALL_CASE_STATUSES)}
               className={cn(
-                "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
+                "shrink-0 rounded-md border px-2.5 py-0.5 text-xs font-medium transition-colors",
                 isPresetActive(ALL_CASE_STATUSES)
                   ? "border-brand-400 bg-brand-50 text-brand-700 dark:border-brand-700 dark:bg-brand-500/15 dark:text-brand-300"
                   : "border-gray-200 text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800",
