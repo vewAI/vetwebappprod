@@ -15,6 +15,7 @@ export type Case = {
     gifUrl?: string
     tags?: string[]
     isPublished?: boolean
+    isArchived?: boolean
     createdAt?: string
     updatedAt?: string
     creatorUserId?: string

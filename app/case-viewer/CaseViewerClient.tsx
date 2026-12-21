@@ -1160,6 +1160,7 @@ export default function CaseViewerClient() {
           subtitle="Select a case to edit"
           showPublished
           showAuthorship
+          showStatusFilter
           includeUnpublished
           getCaseHref={(caseItem) => `/case-viewer?id=${encodeURIComponent(caseItem.id)}`}
         />

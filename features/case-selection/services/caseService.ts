@@ -153,11 +153,7 @@ export async function fetchCases(options: FetchCasesOptions = {}): Promise<Case[
 
   // Exclude archived cases unless explicitly requested (stored in settings.archived)
   if (!options.includeArchived) {
-    rows = rows.filter((row: any) => {
-      const settings = typeof row.settings === "object" && row.settings !== null ? row.settings : {};
-      const isArchived = settings.archived === true || settings.archived === "true";
-      return !isArchived;
-    });
+    rows = rows.filter((row: any) => !isCaseArchivedFromSettings(row.settings));
   }
 
   // Apply smart category / discipline matching
@@ -268,6 +264,12 @@ export async function fetchAssignedCases(userId: string): Promise<Case[]> {
   return cases.map(mapDbCaseToCase);
 }
 
+function isCaseArchivedFromSettings(settings: unknown): boolean {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return false;
+  const archived = (settings as Record<string, unknown>).archived;
+  return archived === true || archived === "true";
+}
+
 export function mapDbCaseToCase(dbCase: DbCase): Case {
   return {
     id: dbCase.id ?? "",
@@ -287,6 +289,7 @@ export function mapDbCaseToCase(dbCase: DbCase): Case {
     gifUrl: dbCase.gif_url ?? undefined,
     tags: dbCase.tags ?? [],
     isPublished: dbCase.is_published ?? false,
+    isArchived: isCaseArchivedFromSettings(dbCase.settings),
     createdAt: dbCase.created_at ?? undefined,
     updatedAt: getCaseLastEditedAt(dbCase.settings, dbCase.updated_at),
     creatorUserId: getCaseCreatorUserId(dbCase.settings) ?? undefined,

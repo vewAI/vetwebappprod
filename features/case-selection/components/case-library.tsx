@@ -15,6 +15,13 @@ import { Select } from "@/features/navigation/components/select";
 import { SortHeader } from "@/features/navigation/components/sort-header";
 import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
+import {
+  CaseStatusFilter,
+  DEFAULT_CASE_STATUSES,
+  getCaseStatus,
+  type CaseStatusKey,
+} from "@/features/case-selection/components/case-status-filter";
+import { cn } from "@/lib/utils";
 
 type CaseSortKey = "case" | "species" | "discipline" | "difficulty" | "time" | "published" | "author" | "institution" | "created" | "edited";
 
@@ -27,6 +34,7 @@ export function CaseLibrary({
   subtitle = "Explore the full library of OSCE-style veterinary cases.",
   showPublished = false,
   showAuthorship = false,
+  showStatusFilter = false,
   includeUnpublished = false,
   showTestAction = false,
 }: {
@@ -35,6 +43,7 @@ export function CaseLibrary({
   subtitle?: string;
   showPublished?: boolean;
   showAuthorship?: boolean;
+  showStatusFilter?: boolean;
   includeUnpublished?: boolean;
   showTestAction?: boolean;
 }) {
@@ -43,6 +52,7 @@ export function CaseLibrary({
   const [disciplines, setDisciplines] = useState<string[]>([]);
   const [selectedDiscipline, setSelectedDiscipline] = useState<string>("all");
   const [selectedSpecies, setSelectedSpecies] = useState<string>("all");
+  const [selectedStatuses, setSelectedStatuses] = useState<CaseStatusKey[]>([...DEFAULT_CASE_STATUSES]);
   const [institutionQuery, setInstitutionQuery] = useState("");
   const { user, role } = useAuth();
   const canTest = showTestAction && role === "admin";
@@ -91,7 +101,8 @@ export function CaseLibrary({
           const result = await fetchCases({
             category: selectedDiscipline === "all" ? undefined : selectedDiscipline,
             species: selectedSpecies === "all" ? undefined : selectedSpecies,
-            includeUnpublished,
+            includeUnpublished: includeUnpublished || showStatusFilter,
+            includeArchived: showStatusFilter,
           });
           if (!cancelled) setCases(result);
         }
@@ -104,11 +115,25 @@ export function CaseLibrary({
     }
     loadCases();
     return () => { cancelled = true; };
-  }, [selectedDiscipline, selectedSpecies, user, role, includeUnpublished, showAuthorship]);
+  }, [selectedDiscipline, selectedSpecies, user, role, includeUnpublished, showAuthorship, showStatusFilter]);
 
-  const visibleCases = showAuthorship && institutionQuery.trim()
+  const institutionFilteredCases = showAuthorship && institutionQuery.trim()
     ? cases.filter((caseItem) => (caseItem.institutionName ?? "").toLowerCase().includes(institutionQuery.trim().toLowerCase()))
     : cases;
+
+  const statusCounts: Record<CaseStatusKey, number> = {
+    published: 0,
+    draft: 0,
+    archived: 0,
+  };
+  for (const caseItem of institutionFilteredCases) {
+    statusCounts[getCaseStatus(caseItem)] += 1;
+  }
+
+  const visibleCases = showStatusFilter
+    ? institutionFilteredCases.filter((caseItem) => selectedStatuses.includes(getCaseStatus(caseItem)))
+    : institutionFilteredCases;
+
   const { sort, toggle, sorted: sortedCases } = useTableSort<Case, CaseSortKey>(
     visibleCases,
     (caseItem, key) => {
@@ -116,7 +141,10 @@ export function CaseLibrary({
       if (key === "species") return caseItem.species;
       if (key === "discipline") return caseItem.category;
       if (key === "difficulty") return difficultyRank[caseItem.difficulty] ?? 0;
-      if (key === "published") return caseItem.isPublished ? 1 : 0;
+      if (key === "published") {
+        const status = getCaseStatus(caseItem);
+        return status === "published" ? 2 : status === "draft" ? 1 : 0;
+      }
       if (key === "author") return caseItem.authorName ?? "";
       if (key === "institution") return caseItem.institutionName ?? "";
       if (key === "created") return caseItem.createdAt ?? "";
@@ -135,7 +163,12 @@ export function CaseLibrary({
         <h1 className="text-3xl font-bold tracking-tight text-primary md:text-4xl lg:text-5xl">{title}</h1>
         <p className="mt-4 text-xl text-muted-foreground">{subtitle}</p>
 
-        <div className="mx-auto mt-6 grid w-full max-w-2xl grid-cols-1 gap-3 text-start sm:grid-cols-2">
+        <div
+          className={cn(
+            "mx-auto mt-6 grid w-full grid-cols-1 gap-3 text-start",
+            showStatusFilter ? "max-w-3xl sm:grid-cols-3" : "max-w-2xl sm:grid-cols-2",
+          )}
+        >
           <Select
             value={selectedDiscipline}
             onChange={setSelectedDiscipline}
@@ -153,9 +186,16 @@ export function CaseLibrary({
               ...(caseFieldMeta.species.options ?? []).map((species) => ({ value: species, label: species })),
             ]}
           />
+          {showStatusFilter && (
+            <CaseStatusFilter
+              selected={selectedStatuses}
+              counts={statusCounts}
+              onChange={setSelectedStatuses}
+            />
+          )}
         </div>
         {showAuthorship && (
-          <div className="mx-auto mt-3 w-full max-w-2xl text-start">
+          <div className={cn("mx-auto mt-3 w-full text-start", showStatusFilter ? "max-w-3xl" : "max-w-2xl")}>
             <label htmlFor="case-institution-search" className="mb-1 block text-sm font-medium text-muted-foreground">Search by institution</label>
             <input
               id="case-institution-search"
@@ -283,7 +323,14 @@ export function CaseLibrary({
                         ) : null}
                         {showPublished ? (
                           <TableCell className="px-4 py-3">
-                            {caseItem.isPublished ? (
+                            {caseItem.isArchived ? (
+                              <span
+                                aria-label="Archived"
+                                className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 dark:border-amber-700/70 dark:bg-amber-950/50 dark:text-amber-200"
+                              >
+                                Archived
+                              </span>
+                            ) : caseItem.isPublished ? (
                               <Check className="size-5 text-brand-600" strokeWidth={2.5} aria-label="Published" />
                             ) : (
                               <X className="size-5 text-gray-400" strokeWidth={2.5} aria-label="Unpublished" />
