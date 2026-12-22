@@ -1223,6 +1223,24 @@ export default function CaseStageManagerPage() {
                   />
                 </label>
 
+                {(detectStageType(stage) === "recheck_transition" || index === stages.findIndex(s => s.is_active)) && (
+                  <label className="text-sm">
+                    <div className="mb-1 font-medium">Result Panel visit label (optional)</div>
+                    <input
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      placeholder={detectStageType(stage) === "recheck_transition" ? "e.g. Day 2, 10 am" : "Initial consultation"}
+                      maxLength={40}
+                      value={typeof stage.settings?.result_visit_label === "string" ? stage.settings.result_visit_label : ""}
+                      onChange={(e) => updateStage(index, {
+                        settings: { ...stage.settings, result_visit_label: e.target.value },
+                      })}
+                    />
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      Students see this tab after the first recheck begins. Leave blank for automatic labels.
+                    </div>
+                  </label>
+                )}
+
                 {detectStageType(stage) !== "recheck_transition" && <label className="text-sm">
                   <div className="mb-1 font-medium">Starting / lead persona</div>
                   <select

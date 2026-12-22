@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ResultMedia } from "@/features/cases/models/caseMedia";
 import { ResultAttachments } from "./result-attachments";
+import { INITIAL_VISIT, resultsForVisit, type ResultVisit } from "../utils/resultVisits";
 
 import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
 import {
@@ -21,6 +22,8 @@ export type RevealedFinding = {
   revealedAt: number;
   /** Stage index during which this finding was first released. */
   stageIndex?: number;
+  visitStart?: number;
+  sourceKey?: string;
   category?: string;
   panelId?: string;
   panelTitle?: string;
@@ -32,12 +35,15 @@ export type RevealedFinding = {
 
 type TestResultsPanelProps = {
   findings: RevealedFinding[];
+  visits?: readonly ResultVisit[];
   notRecorded?: string[];
   heldForWorkup?: HeldWorkupItem[];
   blockedByStage?: string[];
   onReleaseHeldItem?: (key: string) => void;
   defaultOpen?: boolean;
 };
+
+const DEFAULT_VISITS = [INITIAL_VISIT];
 
 const LEGACY_PANEL_SIZE_STORAGE_KEY = "vewai:result-panel-size";
 const PANEL_TEXT_SCALE_STORAGE_KEY = "vewai:result-panel-text-scale";
@@ -127,6 +133,7 @@ function abnormalBadgeText(flag: AbnormalFlag | undefined): string | null {
 
 export function TestResultsPanel({
   findings,
+  visits = DEFAULT_VISITS,
   notRecorded = [],
   heldForWorkup = [],
   blockedByStage = [],
@@ -317,6 +324,28 @@ export function TestResultsPanel({
     [announceStatus],
   );
 
+  const currentVisit = visits[visits.length - 1] ?? INITIAL_VISIT;
+  // A manual selection is local to this encounter. Entering a new visit must never flash old values.
+  const [visitChoice, setVisitChoice] = useState<{ during: number; selected: number } | null>(null);
+  const setSelectedVisit = useCallback((selected: number) => {
+    setVisitChoice({ during: currentVisit.start, selected });
+  }, [currentVisit.start]);
+  const selectedVisit = visitChoice?.during === currentVisit.start ? visitChoice.selected : currentVisit.start;
+  const previousVisit = useRef(currentVisit.start);
+  const visitBar = useRef<HTMLDivElement>(null);
+  const activeVisit = visits.find(v => v.start === selectedVisit) ?? currentVisit;
+  const isCurrentVisit = activeVisit.start === currentVisit.start;
+  const visitFindings = useMemo(
+    () => resultsForVisit(findings, visits, activeVisit.start),
+    [findings, visits, activeVisit.start],
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const selected = visitBar.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [isOpen, activeVisit.start]);
+
   const totalNotices = notRecorded.length + heldForWorkup.length + blockedByStage.length;
   const activeTextScale = TEXT_SCALE_STEPS[textScaleIdx] ?? TEXT_SCALE_STEPS[0];
 
@@ -325,6 +354,8 @@ export function TestResultsPanel({
     const hasNewFinding = findings.length > prevCountRef.current;
     const hasNewNotice = totalNotices > prevNoticeCountRef.current;
     if (hasNewFinding || hasNewNotice) {
+      const incoming = hasNewFinding ? findings[findings.length - 1] : undefined;
+      setSelectedVisit(incoming?.visitStart ?? currentVisit.start);
       setIsOpen(true);
       setGlow(true);
       if (glowTimerRef.current) clearTimeout(glowTimerRef.current);
@@ -332,7 +363,7 @@ export function TestResultsPanel({
     }
     prevCountRef.current = findings.length;
     prevNoticeCountRef.current = totalNotices;
-  }, [findings.length, totalNotices]);
+  }, [findings, totalNotices, currentVisit.start, setSelectedVisit]);
 
   useEffect(() => {
     return () => {
@@ -354,8 +385,8 @@ export function TestResultsPanel({
   }, [isOpen]);
 
   const sorted = useMemo(
-    () => [...findings].sort((a, b) => a.revealedAt - b.revealedAt),
-    [findings],
+    () => [...visitFindings].sort((a, b) => a.revealedAt - b.revealedAt),
+    [visitFindings],
   );
   const groupedPanels = useMemo(() => groupFindingsIntoPanels(sorted), [sorted]);
 
@@ -365,8 +396,9 @@ export function TestResultsPanel({
   const prevPanelIdsRef = useRef<string[]>(groupedPanels.map((p) => p.id));
   useEffect(() => {
     const currentIds = groupedPanels.map((p) => p.id);
-    if (currentIds.length === 0) {
-      prevPanelIdsRef.current = [];
+    if (previousVisit.current !== activeVisit.start || currentIds.length === 0) {
+      previousVisit.current = activeVisit.start;
+      prevPanelIdsRef.current = currentIds;
       setActiveTab("all");
       return;
     }
@@ -384,7 +416,7 @@ export function TestResultsPanel({
       if (prev === "all") return prev;
       return currentIds.includes(prev) ? prev : currentIds[0] ?? "all";
     });
-  }, [groupedPanels]);
+  }, [activeVisit.start, groupedPanels]);
 
   const sheetTabs = useMemo(() => {
     if (groupedPanels.length === 0) return [];
@@ -458,6 +490,12 @@ export function TestResultsPanel({
     panelDims.height !== null ||
     panelDims.width !== DEFAULT_PANEL_WIDTH;
 
+  const visitPanelProps = visits.length > 1 ? {
+    id: `${idPrefix}-visit-results`,
+    role: "tabpanel",
+    "aria-labelledby": `${idPrefix}-visit-${activeVisit.start}`,
+  } : {};
+
   const rightOffsetPx =
     viewportBounds?.hasMeasuredAnchor && panelDims.width > viewportBounds.availLeft
       ? -Math.min(viewportBounds.availRight, panelDims.width - viewportBounds.availLeft)
@@ -467,7 +505,10 @@ export function TestResultsPanel({
     <div className="relative" ref={panelRef}>
       <Button
         variant="ghost"
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={() => {
+          if (!isOpen) setSelectedVisit(currentVisit.start);
+          setIsOpen(prev => !prev);
+        }}
         className={cn(
           "h-10 gap-2 px-3",
           glow && "ring-2 ring-emerald-700 dark:ring-emerald-400 shadow-[0_0_20px_rgba(4,120,87,0.55)] animate-pulse",
@@ -581,17 +622,60 @@ export function TestResultsPanel({
             </Button>
           </div>
 
-          {sorted.length === 0 && totalNotices === 0 ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center py-4 text-center">
+          {visits.length > 1 && (
+            <div
+              ref={visitBar}
+              role="tablist"
+              aria-label="Clinical visits"
+              className="mb-2 flex shrink-0 gap-1 overflow-x-auto rounded-lg bg-muted p-1"
+            >
+              {visits.map((visit, index) => (
+                <button
+                  key={visit.start}
+                  id={`${idPrefix}-visit-${visit.start}`}
+                  role="tab"
+                  type="button"
+                  aria-selected={visit.start === activeVisit.start}
+                  aria-controls={`${idPrefix}-visit-results`}
+                  tabIndex={visit.start === activeVisit.start ? 0 : -1}
+                  onClick={() => setSelectedVisit(visit.start)}
+                  onKeyDown={event => {
+                    const next = event.key === "ArrowRight" ? (index + 1) % visits.length
+                      : event.key === "ArrowLeft" ? (index + visits.length - 1) % visits.length
+                      : event.key === "Home" ? 0 : event.key === "End" ? visits.length - 1 : -1;
+                    if (next < 0) return;
+                    event.preventDefault();
+                    setSelectedVisit(visits[next].start);
+                    visitBar.current?.querySelectorAll("button")[next]?.focus();
+                  }}
+                  className={cn(
+                    "grow shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold focus-visible:outline-offset-[-2px]",
+                    visit.start === activeVisit.start
+                      ? "bg-emerald-800 text-white shadow-sm dark:bg-emerald-300 dark:text-emerald-950"
+                      : "text-muted-foreground hover:bg-background hover:text-foreground",
+                  )}
+                >
+                  {visit.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {sorted.length === 0 && (!isCurrentVisit || totalNotices === 0) ? (
+            <div {...visitPanelProps} className="flex min-h-0 flex-1 items-center justify-center py-4 text-center">
               <p
                 style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.5 }}
                 className="text-muted-foreground"
               >
-                Request a test or examination finding to see its results, images and videos here.
+                {isCurrentVisit
+                  ? "Request a test or examination finding to see its results, images and videos here."
+                  : "No results were released during this visit."}
               </p>
             </div>
           ) : (
             <div
+              key={activeVisit.start}
+              {...visitPanelProps}
               data-testid="result-panel-content"
               style={{ fontSize: `${activeTextScale.bodyRem}rem`, lineHeight: 1.45 }}
               className="min-h-0 flex-1 overflow-y-auto space-y-3 pr-0.5"
@@ -747,7 +831,7 @@ export function TestResultsPanel({
                 })}
 
                 {/* Invasive/advanced procedures held pending first-opinion baseline steps */}
-                {heldForWorkup.length > 0 && (
+                {isCurrentVisit && heldForWorkup.length > 0 && (
                   <div className="space-y-1.5">
                     {heldForWorkup.map((item) => (
                       <div
@@ -780,7 +864,7 @@ export function TestResultsPanel({
                 )}
 
                 {/* Diagnostic requests blocked because the current stage only unlocks physical exam */}
-                {blockedByStage.length > 0 && (
+                {isCurrentVisit && blockedByStage.length > 0 && (
                   <div className="rounded-md border border-slate-300/70 dark:border-slate-700 bg-muted/40 px-2.5 py-2">
                     <p className="text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
                       Available in a later diagnostic stage
@@ -792,7 +876,7 @@ export function TestResultsPanel({
                 )}
 
                 {/* Explicitly requested parameters that have no entry in the case record */}
-                {notRecorded.length > 0 && (
+                {isCurrentVisit && notRecorded.length > 0 && (
                   <div className="rounded-md border border-dashed border-muted-foreground/40 bg-muted/30 px-2.5 py-2">
                     <p className="text-[0.83em] font-semibold uppercase tracking-wide text-muted-foreground">
                       Not recorded in case file

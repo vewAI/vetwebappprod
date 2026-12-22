@@ -14,6 +14,12 @@ The system reads stage definitions from the database at runtime, falling back to
 - An optional future case map section records a monitoring window, repeatable checks, time pattern, treatment timing effects, and exit conditions. The map editor and repeat-monitoring engine are planned; the notes do not alter Live progression.
 - Outcome tabs are authoring data only for now. Live does not select an outcome from a student's free-text treatment orders or serve outcome-specific recheck findings. The stages API removes author-only outcome and map settings from student responses. Activation needs treatment-order extraction, verified selection, persistence per attempt, and result-panel integration.
 
+### Result Panel visits
+
+- After a learner continues past an active recheck notice, the Live Result Panel opens a new visit. Older results stay accessible in separate tabs. Future visits are hidden. The existing test sheets and All filter operate within the selected visit.
+- Authors may set a short student-facing `settings.result_visit_label` on the first active stage and each recheck notice. Defaults are Initial consultation and Recheck #1, #2 and so on. Use visit labels when several visits occur on the same day.
+- Repeated finding keys are distinct across visits. Dated reports with an explicit starting stage retain their original visit when reviewed later. Stage access rules and clinical values still come from the findings service. A new visit does not generate new measurements or choose an outcome.
+
 ---
 
 ## Current Architecture (What Exists)

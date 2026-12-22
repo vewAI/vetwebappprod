@@ -23,6 +23,7 @@ import { ResizableSidebar } from "@/features/chat/components/resizable-sidebar";
 import { LiveTranscript } from "./live-transcript";
 import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
 import { TestResultsPanel, type RevealedFinding } from "./test-results-panel";
+import { reachedResultVisits, resultsForVisit, scopeVisitResults } from "../utils/resultVisits";
 import { Notepad } from "@/features/chat/components/notepad";
 import { emitStageEvaluation } from "@/features/chat/utils/stage-eval";
 import {
@@ -168,6 +169,12 @@ export function LiveSession({
   });
 
   const progress = useLiveProgress(initialStages, initialStageIndex);
+  const resultVisits = useMemo(
+    () => reachedResultVisits(progress.stages, progress.currentStageIndex),
+    [progress.stages, progress.currentStageIndex],
+  );
+  const resultVisitsRef = useRef(resultVisits);
+  resultVisitsRef.current = resultVisits;
   const persona = usePersonaSwitcher(
     caseItem,
     progress.stages,
@@ -942,7 +949,7 @@ export function LiveSession({
             enforceWorkupOrder: true,
             overriddenWorkupKeys,
             revealedFindings: revealedFindingsRef.current.map((f) => ({
-              key: f.key,
+              key: f.sourceKey ?? f.key,
               label: f.label,
               source: f.source,
               category: f.category,
@@ -997,7 +1004,10 @@ export function LiveSession({
           }
           return;
         }
-        const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
+        const items = scopeVisitResults(
+          Array.isArray(data.items) ? data.items : [], resultVisitsRef.current,
+          requestStageIndex, structuredFindingsRef.current,
+        );
         if (action === "merge_items_only") {
           // Preserve valid revealed results found by an earlier same-stage lookup
           // even after another transcript update started a newer request, without
@@ -1069,11 +1079,14 @@ export function LiveSession({
         ) {
           lastEmptyRequestMsgIdRef.current = null;
         }
+        const currentResults = resultsForVisit(
+          revealedFindingsRef.current, resultVisits, resultVisits[resultVisits.length - 1].start,
+        );
         const nextKnownLabels = new Set(
-          revealedFindingsRef.current.map((f) => f.label.trim().toLowerCase()),
+          currentResults.map((f) => f.label.trim().toLowerCase()),
         );
         const nextKnownPanels = new Set(
-          revealedFindingsRef.current
+          currentResults
             .map((f) => (f.panelId || f.panelTitle || "").trim().toLowerCase())
             .filter(Boolean),
         );
@@ -1137,6 +1150,7 @@ export function LiveSession({
     overriddenWorkupKeys,
     mergeRevealedFindings,
     emptyRequestSyncNonce,
+    resultVisits,
   ]);
 
   // Auto-save messages debounced 2s after last change
@@ -1303,7 +1317,7 @@ export function LiveSession({
               enforceWorkupOrder: true,
               overriddenWorkupKeys: overriddenWorkupKeysRef.current,
               revealedFindings: revealedFindingsRef.current.map((f) => ({
-                key: f.key,
+                key: f.sourceKey ?? f.key,
                 label: f.label,
                 source: f.source,
                 category: f.category,
@@ -1353,7 +1367,10 @@ export function LiveSession({
           }
 
           const data = await res.json();
-          const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
+          const items = scopeVisitResults(
+            Array.isArray(data.items) ? data.items : [], resultVisitsRef.current,
+            requestStageIndex, structuredFindingsRef.current,
+          );
           const rawHeld: HeldWorkupItem[] = Array.isArray(data.heldForWorkup)
             ? data.heldForWorkup.filter(
                 (h: unknown): h is HeldWorkupItem =>
@@ -2552,7 +2569,7 @@ export function LiveSession({
             isTutorHandover: true,
             overriddenWorkupKeys,
             revealedFindings: revealedFindingsRef.current.map((f) => ({
-              key: f.key,
+              key: f.sourceKey ?? f.key,
               label: f.label,
               source: f.source,
               category: f.category,
@@ -2565,7 +2582,10 @@ export function LiveSession({
         const data = await res.json();
         if (prevStageIndexRef.current !== stageIdx) return;
 
-        const items: RevealedFinding[] = Array.isArray(data.items) ? data.items : [];
+        const items = scopeVisitResults(
+          Array.isArray(data.items) ? data.items : [], resultVisitsRef.current,
+          stageIdx, structuredFindingsRef.current,
+        );
         const rawHeld: HeldWorkupItem[] = Array.isArray(data.heldForWorkup)
           ? data.heldForWorkup.filter(
               (h: unknown): h is HeldWorkupItem =>
@@ -3008,6 +3028,7 @@ export function LiveSession({
             {/* Test results panel */}
             <TestResultsPanel
               findings={revealedFindings}
+              visits={resultVisits}
               notRecorded={notRecordedFindings}
               heldForWorkup={heldForWorkup}
               blockedByStage={blockedByStage}
