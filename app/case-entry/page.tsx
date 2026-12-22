@@ -43,6 +43,7 @@ import {
 import { PERSONA_CLASS_BY_ID } from "@/features/personas/models/personaClass";
 import type { CaseMediaItem } from "@/features/cases/models/caseMedia";
 import { VerificationChatbot } from "@/features/case-intake/components/VerificationChatbot";
+import { AutoFillSuggestionsPanel } from "@/features/case-intake/components/AutoFillSuggestionsPanel";
 import NurseIntroModal from "@/features/personas/components/NurseIntroModal";
 import { AnalysisLoadingOverlay } from "@/features/case-intake/components/AnalysisLoadingOverlay";
 import { caseVerificationService } from "@/features/case-intake/services/caseVerificationService";
@@ -1081,97 +1082,6 @@ Remain collaborative, use everyday language, and avoid offering your own medical
     );
   }
 
-  // Auto-fill suggestions panel component
-  const AutoFillSuggestionsPanel = ({
-    suggestions,
-    isLoading,
-    onApply,
-    onCancel,
-  }: {
-    suggestions: Record<string, string | null>;
-    isLoading: boolean;
-    onApply: (selected: Record<string, boolean>) => void;
-    onCancel: () => void;
-  }) => {
-    console.log("[AUTO-FILL-PANEL] Rendering with suggestions:", suggestions);
-
-    const [selected, setSelected] = useState<Record<string, boolean>>(
-      Object.keys(suggestions).reduce(
-        (acc, field) => {
-          acc[field] = true; // Pre-select all
-          return acc;
-        },
-        {} as Record<string, boolean>,
-      ),
-    );
-
-    const fieldNames: Record<string, string> = {
-      description: "Learner-Facing Summary",
-      owner_background: "Owner Personality & Context",
-      get_history_feedback_prompt: "History Feedback AI Rules",
-      owner_follow_up: "Owner Post-Exam Questions",
-      get_owner_follow_up_feedback_prompt: "Diagnostic Planning Feedback AI Rules",
-      owner_diagnosis: "Owner Diagnosis Reaction",
-      get_owner_prompt: "Owner AI Behaviour",
-      owner_follow_up_feedback: "Diagnostic Planning Rubric",
-      details: "Full Clinical History",
-      physical_exam_findings: "Physical Exam Findings",
-      diagnostic_findings: "Lab & Diagnostic Results",
-      get_physical_exam_prompt: "Nurse AI Behaviour",
-      get_diagnostic_prompt: "Lab Technician AI Behaviour",
-      get_owner_follow_up_prompt: "Owner Follow-Up AI Behaviour",
-      get_owner_diagnosis_prompt: "Owner Diagnosis AI Behaviour",
-      get_overall_feedback_prompt: "Final Case Summary AI Rules",
-    };
-
-    const handleApply = () => {
-      console.log("[AUTO-FILL-PANEL] Apply clicked with selected:", selected);
-      onApply(selected);
-    };
-
-    return (
-      <div className="space-y-4">
-        {Object.entries(suggestions).map(([field, suggestion]) => {
-          console.log(`[AUTO-FILL-PANEL] Field ${field}: has content = ${suggestion ? "YES" : "NO"}`);
-
-          return suggestion ? (
-            <div key={field} className="border rounded-lg p-4 space-y-2 bg-muted/50">
-              <div className="flex items-center gap-3">
-                <input
-                  type="checkbox"
-                  id={`select-${field}`}
-                  checked={selected[field]}
-                  onChange={(e) =>
-                    setSelected((prev) => ({
-                      ...prev,
-                      [field]: e.target.checked,
-                    }))
-                  }
-                  className="w-4 h-4"
-                />
-                <label htmlFor={`select-${field}`} className="font-medium text-sm">
-                  {fieldNames[field] || field}
-                </label>
-              </div>
-              <pre className="text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-3 max-h-32 overflow-y-auto whitespace-pre-wrap break-words">
-                {suggestion}
-              </pre>
-            </div>
-          ) : null;
-        })}
-
-        <div className="flex gap-2 justify-end">
-          <Button variant="outline" onClick={onCancel} disabled={isLoading}>
-            Cancel
-          </Button>
-          <Button onClick={handleApply} disabled={isLoading || Object.values(selected).every((v) => !v)}>
-            {isLoading ? "Generating..." : "Apply Selected"}
-          </Button>
-        </div>
-      </div>
-    );
-  };
-
   return (
     <div className="container mx-auto px-4 pb-8">
       {pageHeader}
@@ -1614,8 +1524,8 @@ Remain collaborative, use everyday language, and avoid offering your own medical
 
       {/* Auto-Fill Suggestions Modal */}
       <Dialog open={showAutoFillModal} onOpenChange={setShowAutoFillModal}>
-        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col overflow-hidden">
+          <DialogHeader className="shrink-0">
             <DialogTitle>AI-Generated Field Suggestions</DialogTitle>
             <DialogDescription>
               Review the AI suggestions for empty fields and select which ones to apply to your case. NO WORRIES! You&apos;ll be able to edit each field
