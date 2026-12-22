@@ -320,6 +320,11 @@ export function CasePersonaSelector({
     onAdditionalPersonasChange(additionalPersonas.filter((_, idx) => idx !== index));
   };
 
+  const ownerLibraryOptions = libraryPersonas.filter((row) => {
+    const cls = extractPersonaClass(row.role_key, row.metadata);
+    return cls === "owner" || cls === "producer";
+  });
+
   const vetLibraryOptions = libraryPersonas.filter((row) => {
     const cls = extractPersonaClass(row.role_key, row.metadata);
     return cls === "veterinarian" || cls === "professor";
@@ -473,6 +478,7 @@ export function CasePersonaSelector({
                 readOnly={readOnly}
                 takenVoiceIds={getTakenVoicesExcluding("owner")}
                 otherPersonaRoleName="another selected persona"
+                libraryOptions={ownerLibraryOptions}
               />
             </div>
           )}

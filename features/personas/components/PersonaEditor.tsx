@@ -29,6 +29,18 @@ import type { PersonaSex } from "@/features/personas/models/persona";
 import type { BundledTestsMap } from "@/features/personas/utils/bundledTests";
 import { LabReferenceRangesTable } from "@/features/personas/components/LabReferenceRangesTable";
 import { findDistinctAlternativeVoice, normalizeVoiceId } from "@/features/personas/utils/personaVoiceValidation";
+import {
+  CaseMentalStateFields,
+  OwnerPersonalityFields,
+} from "@/features/personas/components/OwnerBehaviorProfileFields";
+import {
+  extractOwnerPersonality,
+  hasActiveOwnerBehaviorProfile,
+  summarizeOwnerBehaviorProfile,
+  type CaseMentalStateProfile,
+  type OwnerPersonalityProfile,
+} from "@/features/personas/utils/ownerBehaviorProfile";
+import type { LibraryPersonaRow } from "@/features/personas/components/PersonaLibrarySection";
 
 // Avatar templates fetched from existing case_personas
 type AvatarTemplate = {
@@ -49,6 +61,10 @@ export type PersonaConfig = {
   sourcePersonaId?: string;
   /** Custom behavior prompt that defines persona personality and responses */
   behaviorPrompt?: string;
+  /** Layer 1: Enduring owner personality profile (inherited from library or configured per case) */
+  ownerPersonality?: OwnerPersonalityProfile;
+  /** Layer 2: Case-specific situational mental/emotional state for this encounter */
+  caseMentalState?: CaseMentalStateProfile;
 };
 
 type PersonaEditorProps = {
@@ -66,6 +82,8 @@ type PersonaEditorProps = {
   takenVoiceIds?: string[];
   /** Label for other persona in conflict messages (e.g. "Veterinary Nurse") */
   otherPersonaRoleName?: string;
+  /** Optional reusable owner/producer personas from global_personas for quick selection */
+  libraryOptions?: LibraryPersonaRow[];
 };
 
 /**
@@ -82,6 +100,7 @@ export function PersonaEditor({
   specializationData,
   takenVoiceIds,
   otherPersonaRoleName,
+  libraryOptions,
 }: PersonaEditorProps) {
   const [avatarTemplates, setAvatarTemplates] = useState<AvatarTemplate[]>([]);
   const [loadingTemplates, setLoadingTemplates] = useState(false);
@@ -89,6 +108,12 @@ export function PersonaEditor({
   const [genderFilter, setGenderFilter] = useState<"all" | "male" | "female">("all");
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [behaviorProfileOpen, setBehaviorProfileOpen] = useState<boolean>(() =>
+    hasActiveOwnerBehaviorProfile({
+      personality: value.ownerPersonality,
+      mentalState: value.caseMentalState,
+    }),
+  );
   const [behaviorPromptOpen, setBehaviorPromptOpen] = useState(false);
   const [expandedPromptOpen, setExpandedPromptOpen] = useState(false);
 
@@ -100,6 +125,41 @@ export function PersonaEditor({
     voiceId: value.voiceId ?? (role === "owner" ? "shimmer" : "nova"),
     sourcePersonaId: value.sourcePersonaId,
     behaviorPrompt: value.behaviorPrompt,
+    ownerPersonality: value.ownerPersonality,
+    caseMentalState: value.caseMentalState,
+  };
+
+  const handleSelectLibraryOwner = (rowId: string) => {
+    const found = libraryOptions?.find((r) => r.id === rowId);
+    if (!found) return;
+    const meta = (found.metadata ?? {}) as Record<string, unknown>;
+    const identity = (meta.identity ?? {}) as Record<string, unknown>;
+    const rawSex = String(meta.sex ?? identity.sex ?? config.sex ?? "neutral").toLowerCase();
+    const nextSex: PersonaSex =
+      rawSex === "male" || rawSex === "female" ? rawSex : "neutral";
+    let nextVoice = String(
+      meta.voiceId ?? identity.voiceId ?? (nextSex === "female" ? "alice" : "george"),
+    );
+    if (
+      takenVoiceIds &&
+      takenVoiceIds.some((taken) => normalizeVoiceId(taken) === normalizeVoiceId(nextVoice))
+    ) {
+      nextVoice = findDistinctAlternativeVoice(takenVoiceIds, nextSex, nextVoice);
+    }
+    const inheritedPersonality = extractOwnerPersonality(meta);
+    onChange({
+      ...config,
+      displayName: found.display_name ?? config.displayName,
+      imageUrl: found.image_url ?? config.imageUrl,
+      sex: nextSex,
+      voiceId: nextVoice,
+      behaviorPrompt: found.behavior_prompt ?? config.behaviorPrompt,
+      sourcePersonaId: `global:${found.id}`,
+      ownerPersonality: inheritedPersonality,
+    });
+    if (inheritedPersonality) {
+      setBehaviorProfileOpen(true);
+    }
   };
 
   const filteredTemplates = useMemo(() => {
@@ -313,6 +373,43 @@ export function PersonaEditor({
           </div>
         </div>
 
+        {/* Owner Behaviour Profile Summary (Read-Only) */}
+        {role === "owner" &&
+          hasActiveOwnerBehaviorProfile({
+            personality: config.ownerPersonality,
+            mentalState: config.caseMentalState,
+          }) && (
+            <div className="border-t pt-3 space-y-1.5">
+              <h5 className="text-xs font-medium text-muted-foreground uppercase">
+                Owner Behaviour Profile
+              </h5>
+              <div className="flex flex-wrap gap-1.5">
+                {summarizeOwnerBehaviorProfile({
+                  personality: config.ownerPersonality,
+                  mentalState: config.caseMentalState,
+                }).map((badge) => (
+                  <span
+                    key={badge}
+                    className="text-xs bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200 px-2 py-0.5 rounded-full font-medium"
+                  >
+                    {badge}
+                  </span>
+                ))}
+              </div>
+              {config.caseMentalState?.situationalPressures?.length ? (
+                <p className="text-xs text-muted-foreground">
+                  <strong>Pressures:</strong>{" "}
+                  {config.caseMentalState.situationalPressures.join("; ")}
+                </p>
+              ) : null}
+              {config.caseMentalState?.unspokenWorry ? (
+                <p className="text-xs text-muted-foreground">
+                  <strong>Unspoken worry:</strong> {config.caseMentalState.unspokenWorry}
+                </p>
+              ) : null}
+            </div>
+          )}
+
         {/* Species Specialization Details */}
         {role === "nurse" && specData && (
           <div className="border-t pt-3 space-y-2">
@@ -369,6 +466,42 @@ export function PersonaEditor({
   // Edit mode
   return (
     <div className="space-y-4 p-4 border rounded-lg">
+      {/* Reusable Owner Library Picker (Layer 1) */}
+      {role === "owner" && libraryOptions && libraryOptions.length > 0 && (
+        <div className="rounded-md border border-border bg-muted/25 p-3 space-y-1.5">
+          <Label className="text-xs font-semibold">
+            Load Owner from Persona Library (optional)
+          </Label>
+          <Select
+            value={
+              config.sourcePersonaId?.startsWith("global:")
+                ? config.sourcePersonaId.slice("global:".length)
+                : ""
+            }
+            onValueChange={handleSelectLibraryOwner}
+          >
+            <SelectTrigger className="h-8 text-xs">
+              <SelectValue placeholder="Choose a reusable owner persona (imports name, voice & personality)..." />
+            </SelectTrigger>
+            <SelectContent>
+              {libraryOptions.map((opt) => {
+                const optMeta = (opt.metadata ?? {}) as Record<string, unknown>;
+                const sp = typeof optMeta.speciesKey === "string" && optMeta.speciesKey ? ` · ${optMeta.speciesKey}` : "";
+                return (
+                  <SelectItem key={opt.id} value={opt.id}>
+                    {opt.display_name || opt.role_key}
+                    {sp}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+          <p className="text-[11px] text-muted-foreground">
+            Imports the owner’s enduring personality from the Persona Library; set their case-specific mental state below.
+          </p>
+        </div>
+      )}
+
       {/* Avatar Section */}
       <div className="flex items-start gap-4">
         <Dialog open={avatarDialogOpen} onOpenChange={setAvatarDialogOpen}>
@@ -587,6 +720,66 @@ export function PersonaEditor({
           {VOICE_PRESETS.find((v) => v.id === config.voiceId)?.provider ?? ""} provider
         </p>
       </div>
+
+      {/* Two-Layer Owner Behaviour Profile (Personality × Case Mental State) */}
+      {role === "owner" && (
+        <div className="space-y-2 border-t pt-4">
+          <button
+            type="button"
+            className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors w-full"
+            onClick={() => setBehaviorProfileOpen(!behaviorProfileOpen)}
+          >
+            {behaviorProfileOpen ? (
+              <ChevronDown className="h-4 w-4" />
+            ) : (
+              <ChevronRight className="h-4 w-4" />
+            )}
+            Owner Behaviour Profile (Personality × Case Mental State)
+            {hasActiveOwnerBehaviorProfile({
+              personality: config.ownerPersonality,
+              mentalState: config.caseMentalState,
+            }) && (
+              <span className="text-xs bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 px-2 py-0.5 rounded-full ml-auto mr-2">
+                Configured
+              </span>
+            )}
+          </button>
+          {behaviorProfileOpen && (
+            <div className="space-y-4 mt-2">
+              <div className="rounded-md border border-amber-300/60 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/15 p-3 space-y-2">
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-foreground">
+                    Layer 2 — Case Mental &amp; Situational State (This Case)
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    How this owner is doing today (e.g. calm for a chronic check-up vs. panicking in an emergency or personally strained).
+                  </p>
+                </div>
+                <CaseMentalStateFields
+                  value={config.caseMentalState}
+                  onChange={(next) => onChange({ ...config, caseMentalState: next })}
+                />
+              </div>
+
+              <div className="rounded-md border border-border bg-muted/20 p-3 space-y-2">
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-foreground">
+                    Layer 1 — Baseline Personality (Enduring Traits)
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Auto-filled when you pick an owner from the Persona Library, or customize here for this case.
+                  </p>
+                </div>
+                <OwnerPersonalityFields
+                  value={config.ownerPersonality}
+                  onChange={(next) => onChange({ ...config, ownerPersonality: next })}
+                  compact
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Behavior Prompt Section (Collapsible) */}
       <div className="space-y-2 border-t pt-4">

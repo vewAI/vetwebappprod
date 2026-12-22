@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  normalizeCaseMentalState,
+  normalizeOwnerPersonality,
+} from "@/features/personas/utils/ownerBehaviorProfile";
 
 import { requireUser } from "@/app/api/_lib/auth";
 import { normalizeSpeciesKey } from "@/features/cases/services/caseCompletion";
@@ -310,6 +314,8 @@ export async function PUT(request: NextRequest) {
     sex,
     voiceId,
     sourcePersonaId,
+    ownerPersonality,
+    caseMentalState,
   } = payload as Record<string, unknown>;
 
   // Normalize field names (support both camelCase and snake_case)
@@ -326,20 +332,82 @@ export async function PUT(request: NextRequest) {
     );
   }
 
-  // Build metadata with identity info
-  let metadata = rawMetadata as Record<string, unknown> | null | undefined;
-  if (sex || voiceId) {
-    metadata = metadata ?? {};
-    const identity = (metadata.identity as Record<string, unknown>) ?? {};
-    if (sex) {
-      identity.sex = sex;
-      metadata.sex = sex;
+  // Preserve existing metadata keys when updating so structured fields (e.g. behaviour profiles)
+  // are never accidentally wiped by partial updates.
+  let existingMetadata: Record<string, unknown> = {};
+  try {
+    let existingQuery = supabase.from("case_personas").select("metadata");
+    if (id && typeof id === "string") {
+      existingQuery = existingQuery.eq("id", id);
+    } else if (effectiveCaseId && effectiveRoleKey) {
+      existingQuery = existingQuery.eq("case_id", effectiveCaseId).eq("role_key", effectiveRoleKey);
     }
-    if (voiceId) {
-      identity.voiceId = voiceId;
-      metadata.voiceId = voiceId;
+    const { data: existingRow } = await existingQuery.maybeSingle();
+    if (existingRow?.metadata && typeof existingRow.metadata === "object" && !Array.isArray(existingRow.metadata)) {
+      existingMetadata = existingRow.metadata as Record<string, unknown>;
     }
-    metadata.identity = identity;
+  } catch (metaReadErr) {
+    console.warn("[personas PUT] Could not read existing metadata before merge", metaReadErr);
+  }
+
+  const hasExplicitMetadata =
+    rawMetadata !== undefined ||
+    Boolean(sex) ||
+    Boolean(voiceId) ||
+    sourcePersonaId !== undefined ||
+    ownerPersonality !== undefined ||
+    caseMentalState !== undefined;
+
+  let metadata: Record<string, unknown> | null | undefined = undefined;
+  if (rawMetadata === null) {
+    metadata = null;
+  } else if (hasExplicitMetadata) {
+    const incomingMeta =
+      rawMetadata && typeof rawMetadata === "object" && !Array.isArray(rawMetadata)
+        ? (rawMetadata as Record<string, unknown>)
+        : {};
+    metadata = {
+      ...existingMetadata,
+      ...incomingMeta,
+    };
+    if (sex || voiceId) {
+      const identity =
+        metadata.identity && typeof metadata.identity === "object" && !Array.isArray(metadata.identity)
+          ? { ...(metadata.identity as Record<string, unknown>) }
+          : {};
+      if (sex) {
+        identity.sex = sex;
+        metadata.sex = sex;
+      }
+      if (voiceId) {
+        identity.voiceId = voiceId;
+        metadata.voiceId = voiceId;
+      }
+      metadata.identity = identity;
+    }
+    if (typeof sourcePersonaId === "string" && sourcePersonaId.trim()) {
+      metadata.sourcePersonaId = sourcePersonaId.trim();
+    } else if (sourcePersonaId === null) {
+      delete metadata.sourcePersonaId;
+    }
+    if (ownerPersonality !== undefined) {
+      const normalizedPersonality =
+        ownerPersonality === null ? undefined : normalizeOwnerPersonality(ownerPersonality);
+      if (normalizedPersonality) {
+        metadata.ownerPersonality = normalizedPersonality;
+      } else {
+        delete metadata.ownerPersonality;
+      }
+    }
+    if (caseMentalState !== undefined) {
+      const normalizedState =
+        caseMentalState === null ? undefined : normalizeCaseMentalState(caseMentalState);
+      if (normalizedState) {
+        metadata.caseMentalState = normalizedState;
+      } else {
+        delete metadata.caseMentalState;
+      }
+    }
   }
 
   // Enforce voice uniqueness rule across case personas

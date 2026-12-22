@@ -14,6 +14,7 @@ import {
 } from "../utils/resolveLivePersonas";
 import { formatSpeciesKnowledgePrompt, extractSpecializationFromMetadata } from "@/features/personas/services/speciesKnowledgeFormatter";
 import { extractPersonaClass } from "@/features/personas/models/personaClass";
+import { extractOwnerBehaviorProfile } from "@/features/personas/utils/ownerBehaviorProfile";
 
 /**
  * Build the active PersonaInstruction for the live session.
@@ -101,6 +102,7 @@ export function usePersonaSwitcher(
             portraitUrl: personaEntry.portraitUrl,
             sex: personaEntry.sex,
             behaviorPrompt: personaEntry.behaviorPrompt,
+            ownerBehaviorProfile: extractOwnerBehaviorProfile(personaEntry.metadata),
             personaClass,
             speciesKnowledge,
             voiceName: personaEntry.sex ? GEMINI_VOICE_MAP[personaEntry.sex] ?? "Aoede" : "Aoede",

@@ -270,5 +270,77 @@ describe("buildPersonaSystemInstruction", () => {
       expect(vetResult.systemInstruction).toContain("You are Aaron Smith, an equine referring veterinarian.");
       expect(vetResult.systemInstruction).toContain("DISCLAIMER SUPPRESSION");
     });
+
+    it("applies two-layer owner behaviour profiles (personality × case mental state) while preserving DISCLAIMER_SUPPRESSION and clinical boundaries", () => {
+      const farmPersonality = {
+        animalDomain: "farm" as const,
+        relationshipOrientation: "commercial-pragmatic" as const,
+        communicationStyle: "analytical-data" as const,
+        traitTendencies: ["control-detail" as const],
+        healthLiteracy: "experienced-keeper" as const,
+        backgroundNote: "Dairy producer balancing herd welfare and farm margins.",
+      };
+
+      const calmChronic = buildPersonaSystemInstruction({
+        caseItem,
+        stage: { ...stage, settings: { stage_type: "history" } },
+        personaRoleKey: "owner",
+        persona: {
+          displayName: "Tom Davies",
+          sex: "male",
+          ownerBehaviorProfile: {
+            personality: farmPersonality,
+            mentalState: {
+              mentalState: "calm-receptive",
+              intensity: "subtle",
+            },
+          },
+        },
+      });
+
+      expect(calmChronic.systemInstruction).toContain("OWNER BEHAVIOUR PROFILE");
+      expect(calmChronic.systemInstruction).toContain("LAYER 1 — ENDURING PERSONALITY");
+      expect(calmChronic.systemInstruction).toContain("LAYER 2 — SITUATIONAL MENTAL STATE");
+      expect(calmChronic.systemInstruction).toContain("calm, grounded, and receptive");
+      expect(calmChronic.systemInstruction).not.toContain("sleep-deprived");
+      expect(calmChronic.systemInstruction).toContain("DISCLAIMER SUPPRESSION");
+      expect(calmChronic.systemInstruction).toContain("GROUNDED LAY OBSERVATIONS");
+      expect(calmChronic.systemInstruction).toContain("TREATMENT DECISIONS BELONG TO THE VET");
+
+      const acuteEmergency = buildPersonaSystemInstruction({
+        caseItem,
+        stage: { ...stage, settings: { stage_type: "history" } },
+        personaRoleKey: "owner",
+        persona: {
+          displayName: "Tom Davies",
+          sex: "male",
+          ownerBehaviorProfile: {
+            personality: farmPersonality,
+            mentalState: {
+              mentalState: "panicking-acute",
+              intensity: "heightened",
+              unspokenWorry: "Afraid of losing half the milking herd.",
+            },
+          },
+        },
+      });
+
+      expect(acuteEmergency.systemInstruction).toContain("acutely distressed and panicking");
+      expect(acuteEmergency.systemInstruction).toContain("Afraid of losing half the milking herd.");
+      expect(acuteEmergency.systemInstruction).toContain("Dairy producer balancing herd welfare");
+      expect(acuteEmergency.systemInstruction).toContain("DISCLAIMER SUPPRESSION");
+    });
+
+    it("preserves legacy default owner prompt unchanged when no ownerBehaviourProfile is configured", () => {
+      const legacyOwner = buildPersonaSystemInstruction({
+        caseItem,
+        stage: { ...stage, settings: { stage_type: "history" } },
+        personaRoleKey: "owner",
+      });
+
+      expect(legacyOwner.systemInstruction).toContain("deeply worried, anxious animal owner");
+      expect(legacyOwner.systemInstruction).not.toContain("OWNER BEHAVIOUR PROFILE");
+      expect(legacyOwner.systemInstruction).toContain("DISCLAIMER SUPPRESSION");
+    });
   });
 });

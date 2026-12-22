@@ -1009,7 +1009,13 @@ Remain collaborative, use everyday language, and avoid offering your own medical
       if (createdId) {
         setSavedCaseId(createdId);
         // Persist owner persona configuration to case_personas table ONLY if Owner is selected
-        if (selectedPersonaRoles.includes("owner") && (ownerPersonaConfig.imageUrl || ownerPersonaConfig.displayName)) {
+        if (
+          selectedPersonaRoles.includes("owner") &&
+          (ownerPersonaConfig.imageUrl ||
+            ownerPersonaConfig.displayName ||
+            ownerPersonaConfig.ownerPersonality ||
+            ownerPersonaConfig.caseMentalState)
+        ) {
           try {
             await axios.put(
               "/api/personas",
@@ -1022,6 +1028,8 @@ Remain collaborative, use everyday language, and avoid offering your own medical
                 voiceId: ownerPersonaConfig.voiceId,
                 sourcePersonaId: ownerPersonaConfig.sourcePersonaId,
                 behaviorPrompt: ownerPersonaConfig.behaviorPrompt ?? null,
+                ownerPersonality: ownerPersonaConfig.ownerPersonality ?? null,
+                caseMentalState: ownerPersonaConfig.caseMentalState ?? null,
               },
               { headers },
             );

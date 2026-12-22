@@ -30,6 +30,12 @@ import {
   isLibraryPersonaRow,
   type PersonaClassId,
 } from "@/features/personas/models/personaClass";
+import {
+  extractOwnerPersonality,
+  summarizeOwnerBehaviorProfile,
+  type OwnerPersonalityProfile,
+} from "@/features/personas/utils/ownerBehaviorProfile";
+import { OwnerPersonalityFields } from "@/features/personas/components/OwnerBehaviorProfileFields";
 
 export interface LibraryPersonaRow {
   id: string;
@@ -47,6 +53,9 @@ export interface LibraryPersonaRow {
 const SPECIES_FOCUS_OPTIONS = [
   { key: "", label: "All / General" },
   { key: "equine", label: "Equine" },
+  { key: "small-animal", label: "Small Animal (Canine / Feline)" },
+  { key: "exotic", label: "Exotic (Avian / Reptile / Small Mammal)" },
+  { key: "farm", label: "Farm / Production Livestock" },
   { key: "bovine", label: "Bovine" },
   { key: "canine", label: "Canine" },
   { key: "feline", label: "Feline" },
@@ -67,6 +76,7 @@ type PersonaFormState = {
   voice_id: string;
   behavior_prompt: string;
   image_url: string;
+  owner_personality?: OwnerPersonalityProfile;
 };
 
 const emptyPersonaForm = (defaultClass: PersonaClassId = "veterinarian"): PersonaFormState => ({
@@ -78,6 +88,7 @@ const emptyPersonaForm = (defaultClass: PersonaClassId = "veterinarian"): Person
   voice_id: "george",
   behavior_prompt: "",
   image_url: "",
+  owner_personality: undefined,
 });
 
 interface PersonaLibrarySectionProps {
@@ -173,6 +184,7 @@ export function PersonaLibrarySection({
       voice_id: voiceId,
       behavior_prompt: row.behavior_prompt ?? "",
       image_url: row.image_url ?? "",
+      owner_personality: extractOwnerPersonality(meta),
     });
     setFormError("");
     setDialogOpen(true);
@@ -193,6 +205,9 @@ export function PersonaLibrarySection({
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       };
 
+      const isOwnerOrProducer =
+        form.persona_class === "owner" || form.persona_class === "producer";
+
       if (editingRow) {
         const existingMeta = (editingRow.metadata ?? {}) as Record<string, unknown>;
         const existingIdentity = (existingMeta.identity ?? {}) as Record<string, unknown>;
@@ -212,6 +227,13 @@ export function PersonaLibrarySection({
             voiceId: form.voice_id,
           },
         };
+        if (isOwnerOrProducer) {
+          if (form.owner_personality) {
+            updatedMetadata.ownerPersonality = form.owner_personality;
+          } else {
+            delete updatedMetadata.ownerPersonality;
+          }
+        }
 
         const res = await fetch("/api/global-personas", {
           method: "PUT",
@@ -244,6 +266,9 @@ export function PersonaLibrarySection({
             sex: form.sex,
             voice_id: form.voice_id,
             behavior_prompt: form.behavior_prompt.trim(),
+            ...(isOwnerOrProducer && form.owner_personality
+              ? { metadata: { ownerPersonality: form.owner_personality } }
+              : {}),
           }),
         });
 
@@ -402,11 +427,30 @@ export function PersonaLibrarySection({
                     )}
                   </div>
                 </div>
-                <div className="p-4">
+                <div className="p-4 space-y-2">
+                  {(() => {
+                    const personality = extractOwnerPersonality(meta);
+                    const badges = summarizeOwnerBehaviorProfile(
+                      personality ? { personality } : null,
+                    );
+                    if (badges.length === 0) return null;
+                    return (
+                      <div className="flex flex-wrap gap-1.5">
+                        {badges.map((badge) => (
+                          <span
+                            key={badge}
+                            className="text-[11px] bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200 px-2 py-0.5 rounded-full font-medium"
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   <p className="text-sm text-muted-foreground whitespace-pre-wrap">
                     {row.behavior_prompt || "No role description provided yet."}
                   </p>
-                  <p className="mt-2 text-[11px] text-muted-foreground font-mono">
+                  <p className="text-[11px] text-muted-foreground font-mono">
                     Role key: {row.role_key}
                   </p>
                 </div>
@@ -537,6 +581,24 @@ export function PersonaLibrarySection({
                 </Select>
               </div>
             </div>
+
+            {(form.persona_class === "owner" || form.persona_class === "producer") && (
+              <div className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-2.5">
+                <div>
+                  <h4 className="text-sm font-semibold">
+                    Layer 1 — Baseline Personality Profile
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Enduring traits and priorities for this reusable owner across cases. You can set their case-specific mental state separately when assigning them to each case.
+                  </p>
+                </div>
+                <OwnerPersonalityFields
+                  value={form.owner_personality}
+                  onChange={(next) => setForm((prev) => ({ ...prev, owner_personality: next }))}
+                  compact
+                />
+              </div>
+            )}
 
             <div>
               <div className="flex items-center justify-between">

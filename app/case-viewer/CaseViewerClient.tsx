@@ -17,6 +17,10 @@ import { CaseMediaEditor } from "@/features/cases/components/case-media-editor";
 import { AvatarSelector } from "@/features/cases/components/avatar-selector";
 import type { PersonaConfig } from "@/features/personas/components/PersonaEditor";
 import {
+  extractCaseMentalState,
+  extractOwnerPersonality,
+} from "@/features/personas/utils/ownerBehaviorProfile";
+import {
   BASE_CASE_PERSONA_ROLES,
   buildAdditionalPersonaRoleKey,
   CasePersonaSelector,
@@ -306,6 +310,9 @@ export default function CaseViewerClient() {
       sex: (identity?.sex ?? meta.sex) as PersonaConfig["sex"] | undefined,
       voiceId: (identity?.voiceId ?? meta.voiceId) as string | undefined,
       behaviorPrompt: row.behavior_prompt ?? undefined,
+      sourcePersonaId: typeof meta.sourcePersonaId === "string" ? meta.sourcePersonaId : undefined,
+      ownerPersonality: extractOwnerPersonality(meta),
+      caseMentalState: extractCaseMentalState(meta),
     };
   }, []);
 
@@ -677,7 +684,15 @@ export default function CaseViewerClient() {
       }
 
       const config = ownerPersonaConfig;
-      if (!config.imageUrl && !config.displayName && !config.sex && !config.voiceId && !config.behaviorPrompt) {
+      if (
+        !config.imageUrl &&
+        !config.displayName &&
+        !config.sex &&
+        !config.voiceId &&
+        !config.behaviorPrompt &&
+        !config.ownerPersonality &&
+        !config.caseMentalState
+      ) {
         return;
       }
 
@@ -693,6 +708,8 @@ export default function CaseViewerClient() {
             voiceId: config.voiceId,
             sourcePersonaId: config.sourcePersonaId,
             behaviorPrompt: config.behaviorPrompt ?? null,
+            ownerPersonality: config.ownerPersonality ?? null,
+            caseMentalState: config.caseMentalState ?? null,
           },
           { headers: authHeaders },
         );

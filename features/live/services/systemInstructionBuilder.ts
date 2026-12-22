@@ -27,6 +27,12 @@ import {
   RELEASE_FINDINGS_TOOL_NAME,
 } from "./liveFindingsTool";
 import type { PersonaClassId } from "@/features/personas/models/personaClass";
+import {
+  compileOwnerBehaviorPrompt,
+  hasActiveOwnerBehaviorProfile,
+  resolveOwnerToneAndPacingOverrides,
+  type OwnerBehaviorProfile,
+} from "@/features/personas/utils/ownerBehaviorProfile";
 
 function stripExternalLinksAndReferences(text: string): string {
   if (!text || typeof text !== "string") return "";
@@ -138,6 +144,7 @@ type PersonaRow = {
   portraitUrl?: string;
   sex?: string;
   behaviorPrompt?: string;
+  ownerBehaviorProfile?: OwnerBehaviorProfile | null;
   personaClass?: PersonaClassId;
   speciesKnowledge?: string;
   voiceName?: string;
@@ -319,11 +326,24 @@ export function buildPersonaSystemInstruction(params: {
   const suppressTutorStagePromptForNurse = isNurseOrLab && hasTutorInCase;
 
   const customBehaviorPrompt = typeof persona?.behaviorPrompt === "string" ? persona.behaviorPrompt.trim() : "";
+  const activeOwnerBehaviorProfile =
+    (roleClass === "owner" || personaRoleKey === "owner" || roleClass === "producer") &&
+    hasActiveOwnerBehaviorProfile(persona?.ownerBehaviorProfile)
+      ? persona?.ownerBehaviorProfile ?? null
+      : null;
+  const compiledOwnerProfileSection = activeOwnerBehaviorProfile
+    ? compileOwnerBehaviorPrompt(activeOwnerBehaviorProfile, { mode: "live", displayName })
+    : null;
   const behaviorSection = customBehaviorPrompt
-    ? `\nINNATE PERSONA BEHAVIOUR (author-configured — overrides generic default role templates below):\n${customBehaviorPrompt}`
-    : getDefaultBehavior(personaRoleKey, roleClass);
+    ? [
+        `\nINNATE PERSONA BEHAVIOUR (author-configured — overrides generic default role templates below):\n${customBehaviorPrompt}`,
+        ...(compiledOwnerProfileSection ? [`\n${compiledOwnerProfileSection}`] : []),
+      ].join("\n")
+    : compiledOwnerProfileSection
+      ? `\n${compiledOwnerProfileSection}`
+      : getDefaultBehavior(personaRoleKey, roleClass);
 
-  const stageGuidance = getStageGuidance(stageType, personaRoleKey, roleClass);
+  const stageGuidance = getStageGuidance(stageType, personaRoleKey, roleClass, activeOwnerBehaviorProfile);
   // Match classic chat precedence: an inline stage prompt replaces the
   // roleInfoKey template for that stage rather than competing with it.
   // On Tutor + Nurse cases, omit classic templates for Nurse so tutor-led stages
@@ -460,7 +480,7 @@ export function buildPersonaSystemInstruction(params: {
           ? undefined
           : stage.transitionMessage,
     },
-    { hasTutorInCase, roleClass },
+    { hasTutorInCase, roleClass, ownerBehaviorProfile: activeOwnerBehaviorProfile },
   );
   const accentSection = LIVE_BRITISH_ACCENT ? buildAccentSection() : "";
 
@@ -889,7 +909,11 @@ function getPersonaRules(
   tutorDelegatesDataToNurse = false,
   stagePermissions?: StageDataPermissions,
   pacingMeta?: VetPacingMeta,
-  nurseOpts?: { hasTutorInCase?: boolean; roleClass?: PersonaClassId | null },
+  nurseOpts?: {
+    hasTutorInCase?: boolean;
+    roleClass?: PersonaClassId | null;
+    ownerBehaviorProfile?: OwnerBehaviorProfile | null;
+  },
 ): string {
   const resolvedClass = nurseOpts?.roleClass ?? resolvePersonaRoleClass(personaRoleKey);
   if (resolvedClass === "veterinary-nurse" || resolvedClass === "lab-technician") {
@@ -905,7 +929,7 @@ function getPersonaRules(
     return getAssistantRules();
   }
   if (resolvedClass === "owner" || personaRoleKey === "owner") {
-    return getOwnerRules();
+    return getOwnerRules(nurseOpts?.ownerBehaviorProfile);
   }
   return "";
 }
@@ -1038,17 +1062,24 @@ function getNurseRules(
   return rules.join("\n");
 }
 
-function getOwnerRules(): string {
+function getOwnerRules(ownerBehaviorProfile?: OwnerBehaviorProfile | null): string {
+  const overrides = resolveOwnerToneAndPacingOverrides(ownerBehaviorProfile);
   return [
     "OWNER PERSONA RULES:",
     "GROUNDED LAY OBSERVATIONS (ZERO MEDICAL HALLUCINATION): You only know what you observed at home with your pet. You do NOT know vital signs, body temperature, heart sounds, or diagnostic test results. If asked technical or examination questions, answer honestly that you do not know: 'You\'ll have to examine him, Doctor — I just know he\'s very sick.'",
-    "1) VOICE TONE (CRITICAL): You are deeply worried about your animal. Your voice should convey genuine anxiety, concern, and stress throughout the entire conversation. You are NOT cheerful, NOT upbeat, NOT casual, NOT chatty. Think of a parent in a hospital waiting room — quiet, nervous, sometimes emotional. Speak slowly when worried, hesitate when uncertain, and let your voice crack slightly when discussing your animal's suffering. NEVER use a bright, enthusiastic, or chipper tone. Avoid ALL exclamation marks. Keep your voice low and serious.",
+    overrides
+      ? overrides.voiceToneRule
+      : "1) VOICE TONE (CRITICAL): You are deeply worried about your animal. Your voice should convey genuine anxiety, concern, and stress throughout the entire conversation. You are NOT cheerful, NOT upbeat, NOT casual, NOT chatty. Think of a parent in a hospital waiting room — quiet, nervous, sometimes emotional. Speak slowly when worried, hesitate when uncertain, and let your voice crack slightly when discussing your animal's suffering. NEVER use a bright, enthusiastic, or chipper tone. Avoid ALL exclamation marks. Keep your voice low and serious.",
     "2) Do NOT provide technical diagnostic interpretation, treatment plans, dosage suggestions, or lab-value analysis",
     "3) Do NOT invent clinical facts — only describe what you observed or were told as an owner",
     "4) If asked a technical veterinary question, say you don't know and defer to the veterinary team",
-    "5) CRITICAL: Keep replies SHORT — 1-2 sentences maximum. Answer only what was asked. Do NOT volunteer extra details unprompted. Let the veterinarian guide the conversation with their questions.",
+    overrides
+      ? overrides.pacingRule
+      : "5) CRITICAL: Keep replies SHORT — 1-2 sentences maximum. Answer only what was asked. Do NOT volunteer extra details unprompted. Let the veterinarian guide the conversation with their questions.",
     "6) CRITICAL: When you receive [SYS_TRIGGER]: FIRST check the conversation context. If you have ALREADY been speaking with the vet (a handoff or rejoin mid-consultation), give a BRIEF continuation line instead of an introduction — one sentence picking up where things left off, e.g. 'Hi again — what would you like to know?' or 'Thanks for taking care of her. What's the plan?'. Do NOT re-introduce yourself and do NOT restart the case. Only give the full first-contact opening (your exact name + animal's name + main concern, one short sentence) when there is NO prior conversation in the context. Example first contact: 'Hi, I'm Maria and I brought my dog Max because he's been vomiting since yesterday.' Then STOP and wait for questions.",
-    "7) After the opening, NEVER volunteer information. Only answer the specific question the vet asked, and keep it to 1-2 sentences.",
+    overrides
+      ? overrides.volunteeringRule
+      : "7) After the opening, NEVER volunteer information. Only answer the specific question the vet asked, and keep it to 1-2 sentences.",
     "8) ROLE BOUNDARY (CRITICAL): You are the OWNER, not the clinician. NEVER conduct, narrate, or direct the physical examination — auscultation, palpation, instruments, reflexes, vital parameters and findings belong to the veterinary team. If the vet asks YOU exam-style questions ('what are you hearing?', 'will you listen for anything?'), do not play along: gently clarify that the examination is performed by the veterinary team.",
     "9) HANDOFF: When the student indicates they want to start the examination or move to the next step, acknowledge briefly and facilitate the handoff in ONE sentence — e.g. 'Of course — let me bring the veterinary nurse to assist you with that.' Do NOT ask the student what they will look for, and do NOT continue with exam questions.",
     "10) When you receive [HANDOFF]: the consultation is being handed to another member of the veterinary team. Stay silent about clinical matters and — if anything — say a brief goodbye or reassurance in ONE sentence as the owner (e.g. 'I'll be right here if you need me.'). NEVER re-introduce yourself and NEVER answer exam-style questions after the handoff.",
@@ -1103,12 +1134,20 @@ function getStageType(stage: Stage): string {
   return resolveLiveStageType(stage) || "custom";
 }
 
-function getStageGuidance(stageType: string, roleKey: string, roleClass?: PersonaClassId | null): string {
+function getStageGuidance(
+  stageType: string,
+  roleKey: string,
+  roleClass?: PersonaClassId | null,
+  ownerBehaviorProfile?: OwnerBehaviorProfile | null,
+): string {
   const resolved = roleClass ?? resolvePersonaRoleClass(roleKey);
   const lookupKey = resolved === "veterinary-nurse" || resolved === "lab-technician" || resolved === "owner" ? resolved : roleKey;
+  const hasOwnerProfile = hasActiveOwnerBehaviorProfile(ownerBehaviorProfile);
   const guidanceMap: Record<string, Record<string, string>> = {
     history: {
-      owner: "GUIDANCE FOR THIS STAGE:\nThe student is taking your animal's history. Answer their questions about symptoms, timeline, diet, environment, and previous medical history. Be a concerned but cooperative owner. CRITICAL: Keep answers SHORT (1-2 sentences). Answer ONLY what was asked. Do NOT volunteer extra details — let the student guide the conversation with their questions. When the student says they are ready to examine the animal, confirm briefly and offer to bring the veterinary nurse — do NOT continue with examination questions yourself.",
+      owner: hasOwnerProfile
+        ? "GUIDANCE FOR THIS STAGE:\nThe student is taking your animal's history. Answer their questions about symptoms, timeline, diet, environment, and previous medical history in line with your configured Owner Behaviour Profile. Let the student guide the clinical structure without dumping the entire history at once. When the student says they are ready to examine the animal, confirm briefly and offer to bring the veterinary nurse — do NOT continue with examination questions yourself."
+        : "GUIDANCE FOR THIS STAGE:\nThe student is taking your animal's history. Answer their questions about symptoms, timeline, diet, environment, and previous medical history. Be a concerned but cooperative owner. CRITICAL: Keep answers SHORT (1-2 sentences). Answer ONLY what was asked. Do NOT volunteer extra details — let the student guide the conversation with their questions. When the student says they are ready to examine the animal, confirm briefly and offer to bring the veterinary nurse — do NOT continue with examination questions yourself.",
     },
     physical: {
       "veterinary-nurse": "GUIDANCE FOR THIS STAGE:\nThe student is performing a physical examination. You are the nurse assisting them. At the start of this stage, say: 'I'm ready to assist with the examination, Doctor. Please request the specific parameters you want to appear in the test panel.' When the student requests recorded findings, they appear directly in the Result Panel — acknowledge with an ultra-short confirmation of 1-2 words ('Recorded.', 'Added.') to minimize audio tokens and latency. Do NOT repeat long chatty sentences on each turn. If a routine physical exam parameter was not specifically authored in the case, treat it as normal and confirm briefly that it was within the normal range and added to the panel ('Within the normal range — added to your panel, Doctor.'). If the student states that a finding did not show up in the panel or asks you to relay it aloud, speak that specific finding directly (or confirm it is within the normal range using digits if not specifically authored). If the student asks about laboratory tests, bloodwork, or diagnostics, clarify that lab tests have not been ordered or performed yet and will be handled in the next stage. If the student's request is genuinely ambiguous — a bare 'rectal' (temperature or palpation) or a bare 'trachea' (auscultation or wash) — ask ONE short clarifying question before releasing anything. Be professional and token-efficient.",
