@@ -63,6 +63,9 @@ export const PHYSICAL_PARAMETER_IDS: readonly string[] = PHYSICAL_PARAMETER_KEYS
 
 const EXTRA_PHYSICAL_ID_ALIASES: Readonly<Record<string, string>> = {
   respiratory_auscultation: "thoracic_auscultation",
+  gi_auscultation: "gut_sounds",
+  gastrointestinal_auscultation: "gut_sounds",
+  abdominal_auscultation: "gut_sounds",
   thoracic_auscultation: "thoracic_auscultation",
   lung_auscultation: "thoracic_auscultation",
   lung_sounds: "thoracic_auscultation",
@@ -199,6 +202,7 @@ export function buildNurseFindingsToolDeclarations(params: {
     "Release explicitly requested clinical examination parameters or diagnostic/laboratory test reports to the student's Result Panel.",
     "Call this tool BEFORE confirming aloud whenever the student asks for any exam measurement, vital sign, or lab/diagnostic test, or asks you to check/update the Result Panel.",
     "Pass ONLY the exact items the student explicitly requested in this turn — NEVER bundle unrequested tests and NEVER include deferred, optional, or not-yet-indicated tests (such as radiography when only biochemistry was requested).",
+    "For GI, abdominal or intestinal auscultation request gut_sounds only. Abdominal palpation, rectal examination, nasogastric intubation and abdominocentesis are separate requests.",
     "If the wording is genuinely ambiguous — a bare 'rectal' (temperature or palpation), a bare 'trachea' (auscultation or wash), or a bare 'auscultation' (lungs or heart) — do NOT call this tool yet: ask ONE short clarifying question first.",
     "Keep auscultation sub-exams strictly separate: use thoracic_auscultation ONLY for lung/respiratory auscultation at rest, cardiac_auscultation ONLY when heart auscultation or murmurs were requested, tracheal_auscultation ONLY when tracheal auscultation/pinch/cough reflex was requested, and rebreathing ONLY when a rebreathing bag exam was requested — NEVER bundle cardiac_auscultation, tracheal_auscultation, or rebreathing with thoracic_auscultation unless explicitly asked.",
   ];

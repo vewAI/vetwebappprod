@@ -355,6 +355,7 @@ import {
   findMatchingReferenceEntry,
   NON_BLOOD_FLUID_COMPARTMENTS,
   parseAuthorLabDirectives,
+  resolveBloodDirective,
   reconcileWbcWithDifferential,
   resolveUnrecordedWithNormalSimulation,
   type AuthorLabOverride,
@@ -946,6 +947,25 @@ export type FindingItem = {
   media?: ResultMedia[];
 };
 
+
+// A grouped GI paragraph can contain several procedures with independent release conditions.
+function scopeGutAuscultation(entry: FindingsEntry, query: string): FindingsEntry | null {
+  const sounds = /\b(?:(?:gut|gi|gastrointestinal|bowel|abdominal|intestinal)\s+(?:sounds?|auscultation|motility)|borborygmi|peristalsis)\b/i;
+  const procedures = [/\b(?:ngt|naso[- ]?gastric|gastric reflux|stomach tube)\b/i,
+    /\b(?:abdominocentesis|abdominal tap|peritoneal (?:tap|fluid))\b/i,
+    /\brectal (?:exam\w*|palpation)\b/i, /\b(?:faeces|feces|droppings|manure)\b/i];
+  const clauses = entry.value.split(/(?<=[.;])\s+|,\s+(?=NGT|abdominocentesis|rectal palpation)/i);
+  const allowed = (s: string) => !procedures.some(re => re.test(s) && !re.test(query));
+  const gut = clauses.filter(part => sounds.test(part) && allowed(part));
+  if (gut.length && !procedures.some(re => re.test(query))) {
+    const value = gut.join(" ").replace(/^gut sounds?\s*(?:are\s+|:\s*)?/i, "").trim();
+    return { ...entry, label: "Gut sounds", value: value || gut.join(" ") };
+  }
+  if (!allowed(entry.label)) return null;
+  const kept = clauses.filter(allowed);
+  if (!kept.length) return null;
+  return kept.length === clauses.length ? entry : { ...entry, value: kept.join(" ") };
+}
 
 export function normalizeForMatch(s: string): string {
   return String(s || "")
@@ -2712,8 +2732,12 @@ export async function POST(request: Request) {
       }
     }
 
+    // Voice tools sometimes map "GI auscultation" to the broader abdomen exam.
+    const spokenKeys = studentRequest ? parseRequestedKeys(studentRequest).canonical : [];
+    const gutOnly = spokenKeys.length === 1 && spokenKeys[0] === "gut_sounds";
+    const physicalQuery = gutOnly ? studentRequest : positiveQuery;
     const requested = parseRequestedKeys(isToolCall && wantsPcr
-      ? positiveQuery.replace(/\bnasal\s+discharge\s+swab\b/gi, "swab") : positiveQuery);
+      ? physicalQuery.replace(/\bnasal\s+discharge\s+swab\b/gi, "swab") : physicalQuery);
     const allowedPhysKeys = new Set(Object.keys(PHYS_SYNONYMS));
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
     // Bare "auscultation" without a specific organ modifier covers both thoracic and cardiac
@@ -2791,6 +2815,7 @@ export async function POST(request: Request) {
       "biopsy",
     ]);
     const authoredMeasurements = new Set<string>();
+    const bloodTitles = new Map<string, string>();
     const diagEntries: FindingsEntry[] = (() => {
       if (!diagAllowed) return [];
       if (hasStructuredFindings) {
@@ -2803,6 +2828,8 @@ export async function POST(request: Request) {
             category: block.title,
           }).id.split("::")[0];
           const blockHasSpecificPanel = SPECIFIC_CANONICAL_PANELS.has(blockBasePanel);
+          const bloodPanel = blockBasePanel === "haematology" || blockBasePanel === "biochemistry";
+          if (bloodPanel) bloodTitles.set(blockBasePanel, block.title);
           const inRespiratoryPanel = pcrCards.has(block);
           for (const entry of structuredFindingEntries([block])) {
             const cultureRow = isCultureTest(entry.label);
@@ -2825,7 +2852,19 @@ export async function POST(request: Request) {
                 continue;
               }
             }
-            if (block.rows?.length && /\d/.test(entry.value)) {
+            if (bloodPanel && detectLabCompartment(entry.label, entry.category) === "blood") {
+              const ref = findMatchingReferenceEntry(entry.label, nurseProfile?.labReferenceRanges);
+              const range = entry.referenceRange || ref?.range;
+              const resolved = resolveBloodDirective(entry.value, range, caseId + "::directive::" + normalizeForMatch(ref?.label ?? entry.label));
+              if (resolved) {
+                entry.value = resolved;
+                entry.referenceRange = range;
+                authoredMeasurements.add("diag:" + diagEntryIdentityKey(entry.label, entry.category));
+              }
+            }
+            if ((block.rows?.length && /\d/.test(entry.value)) ||
+                (bloodPanel && /^(?:[<>≤≥~≈]\s*)?\d/.test(entry.value.trim()) &&
+                  !isLabGenerationInstructionRow(entry.label, entry.value) && !entry.value.includes(";"))) {
               authoredMeasurements.add("diag:" + diagEntryIdentityKey(entry.label, entry.category));
             }
             out.push(entry);
@@ -2913,7 +2952,11 @@ export async function POST(request: Request) {
       const detSeen = new Set<string>();
 
       if (physAllowed && (effectiveAuthoredPhysKeys.size > 0 || (!isTutorHandover && positiveQuery))) {
-        for (const entry of physEntries) {
+        for (const original of physEntries) {
+          const entry = effectiveAuthoredPhysKeys.has("gut_sounds")
+            ? scopeGutAuscultation(original, physicalQuery)
+            : original;
+          if (!entry) continue;
           if (isGarbageEntry(entry.label, entry.value)) continue;
           const entryKeys = canonicalKeysForLabel(entry.label);
           const canonicalHit = entryKeys.some((k) => effectiveAuthoredPhysKeys.has(k));
@@ -2923,8 +2966,8 @@ export async function POST(request: Request) {
           // (heart rate, musculoskeletal, cardiovascular...) even though the student
           // never asked for them.
           const vocabHit =
-            positiveQuery && effectiveAuthoredPhysKeys.size > 0
-              ? physicalEntryMatchesUserText(entry.label, positiveQuery, entry.value)
+            physicalQuery && effectiveAuthoredPhysKeys.size > 0
+              ? physicalEntryMatchesUserText(entry.label, physicalQuery, entry.value)
               : false;
           if (!canonicalHit && !vocabHit) continue;
           const cleanedEntryVal = entry.strict ? entry.value : cleanValue(entry.value);
@@ -3224,6 +3267,8 @@ export async function POST(request: Request) {
       if (semantic.usedLlm) {
         usedMatcher = "semantic";
         for (const it of semantic.items) {
+          if (it.source === "physical" && effectiveAuthoredPhysKeys.has("gut_sounds") &&
+              scopeGutAuscultation(it, physicalQuery) !== it) continue;
           const key = `${it.source === "physical" ? "phys" : "diag"}:${normalizeForMatch(it.label)}`;
           if (seen.has(key) || strictPhysicalKeys.has(key)) continue;
           if (it.source === "physical" && strictPhysicalKeys.size) {
@@ -3382,13 +3427,13 @@ export async function POST(request: Request) {
       const personaInstr = getCasePersonaInstructions((caseRow as Record<string, unknown>).settings);
       const overrideSources: Array<{ text: string; highPriority: boolean }> = hasStructuredFindings
         ? [
-            { text: clinicalDetailsText, highPriority: false },
-            ...matchedBloodBlockTexts.map((text) => ({ text, highPriority: true })),
             { text: personaInstr.veterinarian ?? "", highPriority: true },
             { text: stagePromptText, highPriority: true },
             { text: nurseProfile?.behaviorPrompt ?? "", highPriority: true },
             { text: personaInstr["lab-technician"] ?? "", highPriority: true },
             { text: personaInstr["veterinary-nurse"] ?? "", highPriority: true },
+            // Full case details may include subsequent visits. Use only unlocked, matched cards.
+            ...matchedBloodBlockTexts.map((text) => ({ text, highPriority: true })),
           ]
         : [
             { text: clinicalDetailsText, highPriority: false },
@@ -3450,6 +3495,7 @@ export async function POST(request: Request) {
             it.source === "diagnostic" &&
             detectLabCompartment(it.label, it.category) === "blood" &&
             (normalizeForMatch(it.label) === normalizeForMatch(ov.label) ||
+              findMatchingReferenceEntry(it.label, nurseProfile?.labReferenceRanges)?.label === ov.label ||
               normalizeForMatch(it.label) === normalizeForMatch(ov.aliasKey)),
         );
         const formattedVal = normalizeSpokenNumbersToDigits(ov.value);
@@ -3610,6 +3656,11 @@ export async function POST(request: Request) {
         }
       }
       const respiratoryReport = item.source === "diagnostic" && item.category && pcrTitles.has(item.category);
+      // Supplementary analytes belong to the requested dated report, too.
+      if (item.source === "diagnostic" && !item.category && bloodTitles.size) {
+        const base = classifyFindingPanel({ label: normalizedRow.label, source: item.source }).id;
+        item.category = bloodTitles.get(base);
+      }
       // Classify the assay once per specimen. The individual row names remain unchanged.
       const panel = classifyFindingPanel({
         label: respiratoryReport ? (isCultureTest(item.label) ? "Culture" : "PCR") : normalizedRow.label,

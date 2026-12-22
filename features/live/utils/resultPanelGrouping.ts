@@ -155,6 +155,7 @@ export function isLabGenerationInstructionRow(label: string, value: string): boo
   const lbl = String(label || "").replace(/\*\*/g, "").replace(/:\s*$/, "").trim();
   const val = String(value || "").trim();
   if (!val) return false;
+  if (/\b(?:generate|simulate|populate|fill in)(?:d)?\b.{0,100}\b(?:values?|parameters?|results?|reference|normal limits?|interval|range|analytes?)\b/i.test(val)) return true;
   if (LAB_GENERATION_INSTRUCTION_RE.test(val)) return true;
   if (
     BLOOD_PANEL_CONTAINER_LABEL_RE.test(lbl) &&

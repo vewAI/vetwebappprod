@@ -76,6 +76,7 @@ import {
   getStagePacingMilestone,
   resolveCaseStageDurationsSeconds,
   resolveExplicitStageDurationSeconds,
+  resolveLiveStageTimerMode,
   resolveStageDurationMinutes,
   type StageTimerMode,
 } from "@/features/stages/utils/stageTimer";
@@ -322,13 +323,7 @@ export function LiveSession({
   const [isRestarting, setIsRestarting] = useState(false);
   const [showResumeBanner, setShowResumeBanner] = useState(initialMessages.length > 0);
 
-  // Timed stations vs suggested pacing:
-  // - On Tutor + Nurse cases (or stages with timer_mode === "suggested"):
-  //   * If the stage has an explicit suggested duration (from the uploaded doc or Stage Manager),
-  //     display "Suggested time remaining for this stage" and keep running gently into overtime
-  //     without ever auto-advancing or cutting the student off.
-  //   * If no explicit duration is configured, hide the timer completely (no artificial 90s limit).
-  // - On standard Owner + Nurse OSCE cases, preserve the 180s history / 90s stage countdown.
+  // Stage durations guide pacing. Students control when the conversation ends.
   const caseTimingSourceText = useMemo(
     () =>
       [caseItem.details, caseItem.description, caseItem.learningObjectives]
@@ -341,16 +336,9 @@ export function LiveSession({
     [progress.stages, caseTimingSourceText],
   );
   const explicitStageSeconds = stageDurationsSeconds[progress.currentStageIndex] ?? null;
-  const stageTimerMode: StageTimerMode = useMemo(() => {
-    if (isRecheckTransition) return "none";
-    const settings = currentStage?.settings as Record<string, unknown> | undefined;
-    if (settings?.timer_mode === "none") return "none";
-    const explicitSuggestedMode = settings?.timer_mode === "suggested";
-    if (isTutorNurseCase || explicitSuggestedMode) {
-      return explicitStageSeconds !== null ? "suggested" : "none";
-    }
-    return "countdown";
-  }, [isRecheckTransition, currentStage?.settings, isTutorNurseCase, explicitStageSeconds]);
+  const stageTimerMode: StageTimerMode = resolveLiveStageTimerMode(
+    currentStage?.settings?.timer_mode, isRecheckTransition, isTutorNurseCase, explicitStageSeconds,
+  );
 
   const getStageDuration = useCallback(
     (stage?: typeof currentStage, stageIndex?: number): number => {
@@ -514,12 +502,6 @@ export function LiveSession({
         const nextLeft = stageDurationRef.current - stageElapsed;
         stageSecondsLeftRef.current = nextLeft;
         setStageSecondsLeft((prev) => (prev === nextLeft ? prev : nextLeft));
-      } else if (stageTimerMode === "countdown" && !isPausedRef.current) {
-        setStageSecondsLeft((s) => {
-          const nextLeft = s > 0 ? s - 1 : 0;
-          stageSecondsLeftRef.current = nextLeft;
-          return nextLeft;
-        });
       }
     };
     const timer = setInterval(syncTimers, 1000);
@@ -1973,35 +1955,21 @@ export function LiveSession({
 
   const handleCancelAdvance = useCallback(() => {
     setShowAdvanceConfirm(false);
-    if (timerExpiredRef.current && nextStage) {
-      // Timer has expired — "Stay" is not possible, force advance.
-      console.log("[Session] Stay clicked but timer expired — advancing anyway");
-      if (isPausedRef.current) {
-        isPausedRef.current = false;
-        setIsPaused(false);
-        player.setMuted(false);
-      }
-      const nextIndex = progress.currentStageIndex + 1;
-      resetStageTimerForIndex(nextIndex);
-      progress.advanceStage();
-      void saveProgress(nextIndex, live.messages, timeSpentRef.current).catch(() => {});
-    } else {
-      // Timer still running — resume the session if it was paused by the banner.
-      if (isPausedRef.current) {
-        isPausedRef.current = false;
-        setIsPaused(false);
-        player.setMuted(isMuted);
-        if (wasInTextModeBeforePauseRef.current) {
-          micEnabledRef.current = false;
-          live.setMicInputEnabled(false);
-          setTextMode(true);
-        } else {
-          micEnabledRef.current = true;
-          void startMicIfInteractive();
-        }
+    // Staying in the current stage also works during overtime.
+    if (isPausedRef.current) {
+      isPausedRef.current = false;
+      setIsPaused(false);
+      player.setMuted(isMuted);
+      if (wasInTextModeBeforePauseRef.current) {
+        micEnabledRef.current = false;
+        live.setMicInputEnabled(false);
+        setTextMode(true);
+      } else {
+        micEnabledRef.current = true;
+        void startMicIfInteractive();
       }
     }
-  }, [nextStage, progress, saveProgress, live, player, isMuted, setTextMode, startMicIfInteractive, resetStageTimerForIndex]);
+  }, [live, player, isMuted, setTextMode, startMicIfInteractive]);
 
   // MANUAL-ONLY STAGE TRANSITIONS: NLP intent detection still runs for
   // orientation hints and logging, but no longer auto-advances.
@@ -2170,39 +2138,6 @@ export function LiveSession({
     }
     window.location.reload();
   }, [stopMicExplicitly, live, attemptId]);
-
-  // Timed stations: when the countdown reaches zero, show the confirmation
-  // banner AND pause the session. The student must click a button to continue:
-  //   - "Advance" → proceeds to the next stage
-  //   - "Stay" → if time has expired, auto-advances immediately since the
-  //     stage time limit has been reached
-  // In the LAST stage, ending the countdown still ends the case (OSCE time limit).
-  const autoAdvancedRef = useRef(false);
-  const autoEndedRef = useRef(false);
-  // Track whether the timer expired so handleCancelAdvance knows to force-advance.
-  const timerExpiredRef = useRef(false);
-  useEffect(() => {
-    if (stageTimerMode !== "countdown") return;
-    if (effectiveStageSecondsLeft > 0) {
-      autoAdvancedRef.current = false;
-      timerExpiredRef.current = false;
-      return;
-    }
-    timerExpiredRef.current = true;
-    if (autoAdvancedRef.current) return;
-    autoAdvancedRef.current = true;
-
-    // Stage timer has ended: dismiss any advance prompt immediately
-    setShowAdvanceConfirm(false);
-
-    if (nextStage) {
-      console.log("[Session] Stage time expired, advancing automatically to:", nextStage.title);
-      handleConfirmAdvance();
-    } else {
-      console.log("[Session] Final stage time expired, ending session");
-      void handleEndSession();
-    }
-  }, [effectiveStageSecondsLeft, nextStage, handleConfirmAdvance, handleEndSession, stageTimerMode]);
 
   // Suggested-pacing Tutor guidance: never auto-advance or talk during pauses / mic-off
   // group discussions. Approaching sends a silent note (turnComplete: false); elapsed

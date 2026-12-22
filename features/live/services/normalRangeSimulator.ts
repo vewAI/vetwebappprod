@@ -506,7 +506,7 @@ const LAB_ALIAS_GROUPS: string[][] = [
   ["wbc", "white blood cell", "white blood cells", "white blood cells wbc", "white cell count", "leukocytes", "leucocytes"],
   ["rbc", "red blood cell", "red blood cells", "red blood cells rbc", "red cell count", "red blood cell count", "red blood cell count rbc", "total rbc count", "total red blood cell count", "total red blood cell count rbc", "erythrocytes"],
   ["platelets", "platelets plt", "plt", "thrombocytes"],
-  ["creatinine", "creatine", "creat"],
+  ["creatinine", "creat"],
   ["glucose", "blood glucose"],
   ["albumin", "alb"],
   ["globulin", "glob"],
@@ -1969,6 +1969,22 @@ export function simulateRelativeValueFromRange(
   return "";
 }
 
+/** Resolve a value relative to the lab limit before any numeric measurement parser sees the percentage. */
+export function resolveBloodDirective(value: string, range: string | undefined, seed: string): string | undefined {
+  const text = value.trim();
+  const relative = text.match(/^(?:(?:approximately|approx\.?|about|around|roughly|~|≈)\s*)?(\d+(?:\.\d+)?)\s*(?:%|percent)\s*(?:above|higher than|over)\s+(?:the\s+)?(?:upper\s+(?:(?:limit|end)\s+of\s+(?:the\s+)?)?)?(?:reference\s*(?:range|interval|limit)?|normal(?: range| limits?)?|ri|uln|limit)\b/i);
+  if (relative) {
+    const bounds = extractPrimaryRangeClause(range ?? "").match(/^(?:(\d+(?:\.\d+)?)\s*(?:[–—-]|to)\s*|(?:<=?|≤)\s*)(\d+(?:\.\d+)?)/i);
+    if (!bounds || (bounds[1] && Number(bounds[1]) >= Number(bounds[2]))) return "Above reference interval";
+    const result = Number(bounds[2]) * (1 + Number(relative[1]) / 100);
+    return [Number(result.toPrecision(12)), extractUnitFromRange(range)].filter(part => part !== "").join(" ");
+  }
+  if (range && /^(?:wnl|normal|within (?:the )?(?:normal|reference|selected) (?:range|interval|limits?))[.]?$/i.test(text)) {
+    return simulateRelativeValueFromRange(range, "normal", seed) || undefined;
+  }
+  return undefined;
+}
+
 /**
  * Parses explicit no-colon and semicolon/prose laboratory overrides AND relative
  * range directives from educator instructions, stage prompts, `diagnostic_findings`,
@@ -2059,6 +2075,7 @@ export function parseAuthorLabDirectives(params: {
       .replace(/^(?:ha?ematology|cbc|complete\s+blood\s+count|biochemistry|serum\s+biochemistry|blood\s*work|differential(?:\s+count)?)\s*(?:[:–—-]\s*|\s+(?=(?:wbc|rbc|pcv|hb|hgb|neutrophil|lymphocyte|monocyte|eosinophil|basophil|platelet|fibrinogen|ast|ggt|alb|globulin|total\s+protein|glucose|urea|bun|creatinine|saa)\b))/i, "")
       .replace(/^(?:(?:and|also|but|while|with|however|note\s+that|please|make\s+sure(?:\s+that)?|ensure(?:\s+that)?|keep|set|have|i\s+(?:want|would\s+like))\s+)+/i, "")
       .replace(/^(?:the|their|patient'?s|horse'?s|its)\s+/i, "")
+      .replace(/^([a-z ]+?)\s+\([A-Z]{2,6}\)(?=\s*[:=])/i, "$1")
       .trim();
     if (!clause || clause.length > 200) continue;
 
@@ -2101,7 +2118,7 @@ export function parseAuthorLabDirectives(params: {
     // Do not treat narrative sentences mentioning a ref range definition as a value
     if (/^(?:ref(?:erence)?\s*(?:range|interval)|normal\s+range)\s*[:=]/i.test(remainder)) continue;
     // Skip short 2-letter acronyms ("na", "ca", "ck", "tp", "hb") unless followed by `:` / `=` / digit
-    if (matchedSpec.alias.length <= 2 && !/^(?:[<>≤≥~≈]?\s*\d)/i.test(remainder)) continue;
+    if (matchedSpec.alias.length <= 2 && matchedSpec.canonical !== "ck" && !/^(?:[<>≤≥~≈]?\s*\d)/i.test(remainder)) continue;
 
     const refHit = findMatchingReferenceEntry(matchedSpec.display, labReferenceRanges, [
       matchedSpec.alias,
@@ -2109,14 +2126,23 @@ export function parseAuthorLabDirectives(params: {
     ]);
     const refRange = refHit?.range;
     const displayLabel = refHit?.label ?? matchedSpec.display;
+    const resolved = resolveBloodDirective(remainder, refRange, caseId + "::directive::" + matchedSpec.canonical);
+    if (resolved) {
+      results.set(matchedSpec.canonical, {
+        label: displayLabel, value: resolved, referenceRange: refRange,
+        isNormalDirective: !/percent|%/i.test(remainder), aliasKey: matchedSpec.canonical,
+      });
+      continue;
+    }
 
     // 1. Explicit numeric measured value (e.g. "9.63 × 10⁹/L", "9.63 x 10^9/L", "9.63", "29%", "< 0.5 mg/L")
     const numMatch = remainder.match(
-      /^(?:~|≈|approx\.?\s*|around\s+|about\s+)?([<>≤≥]?\s*\d+(?:\.\d+)?)(.*)$/i,
+      /^(?:~|≈|approx\.?\s*|around\s+|about\s+)?([<>≤≥]?\s*\d+(?:,\d{3})*(?:\.\d+)?)(.*)$/i,
     );
     if (numMatch) {
-      const numPart = numMatch[1].replace(/\s+/g, " ").trim();
+      const numPart = numMatch[1].replace(/,/g, "").replace(/\s+/g, " ").trim();
       const tailRaw = numMatch[2].trim();
+      if (/^,\d/.test(tailRaw)) continue; // Ambiguous decimal comma. Never release just the integer prefix.
       // Reject range intervals like "2.3–7.5 × 10⁹/L" or "2.3 to 7.5"
       if (/^(?:[–—−-]|\bto\b)\s*\d/i.test(tailRaw)) continue;
       // Extract clinical unit if present (stop before commentary words or parenthetical ref)

@@ -94,6 +94,72 @@ describe("structured findings lookup in /api/live/findings", () => {
     mockConsumeRateLimit.mockResolvedValue(true);
   });
 
+  async function requestPanel(query: string, rows = false, stageIndex = 3, studentRequest?: string) {
+    const biochem = [
+      { label: "Creatine Kinase (CK)", value: "Approximately 15% above the upper limit of the reference interval" },
+      { label: "Aspartate Aminotransferase (AST)", value: "Within normal limits" },
+      { label: "Creatinine", value: "Within normal limits" },
+      { label: "Glucose", value: "11 mmol/L" },
+    ];
+    const db = makeMockDb({
+      ...makeStructuredCase(),
+      details: "Day 2 only\nBiochemistry\nCK: 15,222 U/L\nAST: 1,389 U/L\nAlbumin: 999 g/L",
+      physical_exam_findings: "- Gastrointestinal: Gut sounds decreased but present. Rectal palpation unremarkable. Faeces passed; NGT has no reflux if performed. Abdominocentesis yields no fluid.",
+      settings: withStructuredFindings({ selected_persona_roles: ["owner", "veterinary-nurse"] }, [
+        { id: "cbc", title: "Haematology (Day 1)", content: "Generate all values within the reference interval." },
+        { id: "chem", title: "Biochemistry (Day 1)", content: biochem.map(b => "- " + b.label + ": " + b.value).join("\n"), ...(rows ? { rows: biochem } : {}) },
+        { id: "chem2", title: "Biochemistry (Day 2)", availableFromStage: 10, content: "- CK: 15,222 U/L\n- AST: 1,389 U/L" },
+      ]),
+    });
+    mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
+    const res = await postFindings({
+      caseId: "case-structured", stageIndex, stageType: stageIndex === 1 ? "physical" : "laboratory",
+      isToolCall: Boolean(studentRequest), studentRequest,
+      personaRoleKey: "veterinary-nurse", userText: query, latestUserText: query,
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()).items as Array<{ label: string; value: string; panelId: string; referenceRange?: string }>;
+  }
+
+  it.each([false, true])("resolves authored blood results once per panel (rows %s)", async rows => {
+    const items = await requestPanel("Haematology and biochemistry", rows);
+    expect(new Set(items.map(i => i.panelId))).toEqual(new Set(["haematology::day_1", "biochemistry::day_1"]));
+    const one = (name: RegExp) => {
+      const matches = items.filter(i => name.test(i.label));
+      expect(matches).toHaveLength(1);
+      return matches[0];
+    };
+    const ck = one(/\bCK\b/);
+    expect(parseFloat(ck.value)).toBeCloseTo(Number(ck.referenceRange?.match(/[–-](\d+)/)?.[1]) * 1.15);
+    for (const name of [/\bAST\b/, /creatinine/i]) {
+      const row = one(name);
+      const [low, high] = row.referenceRange!.match(/\d+(?:\.\d+)?/g)!.map(Number);
+      expect(parseFloat(row.value)).toBeGreaterThanOrEqual(low);
+      expect(parseFloat(row.value)).toBeLessThanOrEqual(high);
+    }
+    expect(one(/^glucose$/i).value).toBe("11 mmol/L");
+    expect(itemText(items)).not.toMatch(/generate|above the upper|within normal|999 g\/L/i);
+  });
+
+  it("keeps both thousands in the recheck measurements without duplicating the panel", async () => {
+    const items = await requestPanel("Day 2 biochemistry", false, 10);
+    expect(new Set(items.map(i => i.panelId))).toEqual(new Set(["biochemistry::day_2"]));
+    expect(itemText(items).replace(/,/g, "")).toMatch(/CK: 15222 U\/L/i);
+    expect(itemText(items).replace(/,/g, "")).toMatch(/AST: 1389 U\/L/i);
+  });
+
+  it("uses the spoken GI request when the tool selects abdominal palpation", async () => {
+    const items = await requestPanel("abdominal palpation", false, 1, "GI auscultation");
+    expect(itemText(items)).toBe("Gut sounds: decreased but present.");
+  });
+
+  it.each(["GI auscultation", "gut sounds", "auscultation of the GI tract"])("limits %s to gut sounds", async query => {
+    const items = await requestPanel(query, false, 1);
+    expect(items.map(i => i.label)).toEqual(["Gut sounds"]);
+    expect(itemText(items)).toMatch(/decreased but present/);
+    expect(itemText(items)).not.toMatch(/rectal|NGT|abdominocentesis|faeces/i);
+  });
+
   it("returns only the requested test block and never the other tests", async () => {
     const db = makeMockDb(makeStructuredCase());
     mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });

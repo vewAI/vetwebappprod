@@ -333,61 +333,15 @@ describe("Intensive Verification: Deployment 30074d4 + Feedback Fixes", () => {
     });
   });
 
-  describe("7. Stage Timer & Confirmation State Machine Logic", () => {
-    it("advances automatically when timer ends and dismisses the advance prompt", () => {
-      // Logic from live-session.tsx:
-      // When stageSecondsLeft === 0:
-      //   timerExpiredRef.current = true
-      //   showAdvanceConfirm = false (prompt goes off immediately)
-      //   stageIndex += 1 (advances automatically)
-      let stageIndex = 0;
-      let isPaused = false;
-      let showAdvanceConfirm = false;
-      let timerExpired = false;
-
-      const handleConfirmAdvance = () => {
-        showAdvanceConfirm = false;
-        isPaused = false;
-        stageIndex += 1;
-      };
-
-      const onTimerExpire = () => {
-        timerExpired = true;
-        showAdvanceConfirm = false; // prompt goes off immediately
-        handleConfirmAdvance(); // advances stage automatically
-      };
-
-      const handleCancelAdvance = () => {
-        showAdvanceConfirm = false;
-        if (timerExpired) {
-          handleConfirmAdvance();
-        } else {
-          isPaused = false;
-        }
-      };
-
-      // Scenario A: Prompt is showing (e.g. from intent), timer ends -> prompt goes off and stage advances
-      showAdvanceConfirm = true;
-      onTimerExpire();
-      expect(timerExpired).toBe(true);
-      expect(showAdvanceConfirm).toBe(false); // prompt went off!
-      expect(stageIndex).toBe(1); // stage advanced automatically!
-
-      // Scenario B: Student clicks advance manually with time remaining, then clicks Stay
-      timerExpired = false;
-      isPaused = false;
-      showAdvanceConfirm = true; // student opened prompt early
-
-      handleCancelAdvance();
-      expect(showAdvanceConfirm).toBe(false);
-      expect(isPaused).toBe(false);
-      expect(stageIndex).toBe(1); // stayed in stage 1!
-
-      // Scenario C: Student clicks Yes to advance
-      showAdvanceConfirm = true;
-      handleConfirmAdvance();
-      expect(showAdvanceConfirm).toBe(false);
-      expect(stageIndex).toBe(2);
-    });
+  it("keeps a standard Live consultation on suggested time through overtime", async () => {
+    const { resolveLiveStageTimerMode, formatStageTimerDisplay } = await import("@/features/stages/utils/stageTimer");
+    for (const duration of [null, 180]) {
+      const mode = resolveLiveStageTimerMode(undefined, false, false, duration);
+      expect(mode).toBe("suggested");
+      expect(formatStageTimerDisplay(-12, mode)).toMatchObject({ isOvertime: true, text: "+00:12" });
+    }
+    expect(resolveLiveStageTimerMode("none", false, false, 120)).toBe("none");
+    expect(resolveLiveStageTimerMode(undefined, true, false, 120)).toBe("none");
+    expect(resolveLiveStageTimerMode(undefined, false, true, null)).toBe("none");
   });
 });

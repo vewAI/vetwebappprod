@@ -4,6 +4,15 @@
 
 export type StageTimerMode = "countdown" | "suggested" | "none";
 
+/** Live stage durations are advisory. Untimed tutor stages and notices stay untimed. */
+export function resolveLiveStageTimerMode(
+  setting: unknown, isTransition: boolean, tutorCase: boolean, explicitSeconds: number | null,
+): "none" | "suggested" {
+  if (isTransition || setting === "none") return "none";
+  if ((tutorCase || setting === "suggested") && explicitSeconds === null) return "none";
+  return "suggested";
+}
+
 export type StageTimerLike = {
   title?: string | null;
   description?: string | null;

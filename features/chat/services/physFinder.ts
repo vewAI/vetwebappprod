@@ -63,6 +63,7 @@ const ALIAS_MAP: Record<string, string[]> = {
     "rumen motility", "rumen turnover", "borborygmi", "gut sounds", "gut motility",
     "bowel sounds", "intestinal sounds", "intestinal motility", "bowel motility",
     "gi sounds", "gastrointestinal sounds", "peristalsis",
+    "gi auscultation", "gastrointestinal auscultation", "gut auscultation", "intestinal auscultation", "bowel auscultation",
   ],
   lymph_nodes: ["lymph nodes", "lymph node", "submandibular", "prescapular", "retropharyngeal", "popliteal"],
   demeanour: ["demeanour", "demeanor", "mentation", "attitude", "mental status", "posture"],
@@ -712,7 +713,8 @@ export function parseRequestedKeys(text: string): RequestedKeys {
     }
   }
 
-  if (/\b(?:abdominal auscultation|rumen (?:motility|turnover)|peristalsis)\b/.test(normText) &&
+  const gutAuscultation = /\b(?:(?:gi|gastrointestinal|abdominal|bowel|gut|intestinal) auscultation|auscultation (?:of )?(?:the )?(?:gi|gastrointestinal|abdomen|bowel|gut|intestines))\b/.test(normText);
+  if ((gutAuscultation || /\b(?:rumen (?:motility|turnover)|peristalsis)\b/.test(normText)) &&
       !canonical.includes("gut_sounds")) canonical.push("gut_sounds");
   if (canonical.includes("gut_sounds") && !/\b(?:palpat\w*|contour|distension|ballottement|ping|percussion|rumen fill)\b/.test(normText)
       && !/\b(?:full|complete|entire|whole|all)\s+(?:physical\s+)?exam\b/.test(normText)) {
@@ -736,7 +738,7 @@ export function parseRequestedKeys(text: string): RequestedKeys {
       canonical.includes("cardiac_auscultation") ||
       canonical.includes("tracheal_auscultation") ||
       canonical.includes("rebreathing") ||
-      /\babdominal auscultation\b/.test(normText))
+      gutAuscultation)
   ) {
     const idx = canonical.indexOf("auscultation");
     if (idx !== -1) canonical.splice(idx, 1);

@@ -168,6 +168,15 @@ describe("1. Respiratory auscultation consolidation & zero duplicate label===val
 describe("2. Author lab directives (no-colon & relative), persona_instructions precedence, and WBC sum", () => {
   const equineLabs = getDefaultNurseSpecialization("equine")!.lab_reference_ranges;
 
+  it("distinguishes percentage instructions from measured values and preserves thousands", () => {
+    const read = (text: string) => parseAuthorLabDirectives({
+      text: "Biochemistry\n" + text, caseId: "unit-test", labReferenceRanges: { CK: "10–200 U/L", AST: "100–600 U/L" },
+    }).map(r => r.value);
+    expect(read("CK: 15% above the reference range")).toEqual(["230 U/L"]);
+    expect(read("Creatine Kinase (CK): Approximately 15% above the upper limit of the reference interval")).toEqual(["230 U/L"]);
+    expect(read("CK: 15,222 U/L\nAST: 1,389 U/L")).toEqual(["15222 U/L", "1389 U/L"]);
+  });
+
   const marcosInstruction = `Haematology
 neutrophils 9.63 × 10⁹/L; lymphocytes within the selected interval; monocytes just above it; eosinophils within range. summ of these should give WBC value`;
 

@@ -14,6 +14,11 @@ The system reads stage definitions from the database at runtime, falling back to
 - An optional future case map section records a monitoring window, repeatable checks, time pattern, treatment timing effects, and exit conditions. The map editor and repeat-monitoring engine are planned; the notes do not alter Live progression.
 - Outcome tabs are authoring data only for now. Live does not select an outcome from a student's free-text treatment orders or serve outcome-specific recheck findings. The stages API removes author-only outcome and map settings from student responses. Activation needs treatment-order extraction, verified selection, persistence per attempt, and result-panel integration.
 
+### Live stage timing and history
+
+- Stage time is advisory. The amber overtime display keeps counting through pauses. Expiry cannot switch personas, advance the stage or end the session. Untimed tutor stages and recheck notices remain untimed.
+- The owner receives the current visit context. Before a next-morning recheck, shared background should omit later observations. Put visit-specific history in the corresponding stage.
+
 ### Result Panel visits
 
 - After a learner continues past an active recheck notice, the Live Result Panel opens a new visit. Older results stay accessible in separate tabs. Future visits are hidden. The existing test sheets and All filter operate within the selected visit.

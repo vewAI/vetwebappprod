@@ -1,5 +1,5 @@
 import type { Case } from "@/features/case-selection/models/case";
-import type { Stage } from "@/features/stages/types";
+import { isRecheckTransitionStage, type Stage } from "@/features/stages/types";
 import { CHAT_SYSTEM_GUIDELINE, DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
 import { LIVE_BRITISH_ACCENT, type PersonaInstruction } from "../types";
 import { resolveLiveStageType } from "../utils/normalizeStageType";
@@ -231,6 +231,32 @@ function extractOwnerHistoryFacts(details?: string): string {
   return facts.join("\n");
 }
 
+// Owner background is shared between visits. Only a completed recheck notice advances clinical time.
+function ownerVisitContext(stages: readonly Stage[], index: number) {
+  const isNotice = (s: Stage) => s.isActive !== false && isRecheckTransitionStage(s);
+  const first = stages.find(isNotice);
+  if (!first) return undefined;
+  const reached = stages.slice(0, index).filter(isNotice);
+  const last = reached.at(-1);
+  const notice = first.transitionMessage ?? "";
+  const followingMorning = !last && /\b(?:next morning|following morning|overnight|tomorrow morning)\b/i.test(notice);
+  const initialTime = notice.match(/\bafter (?:the )?(\d{1,2}:\d{2})\b/i)?.[1];
+  const scope = (text = "") => {
+    if (last) return text;
+    return text.split(/(?<=[.!?;])\s+|\n/).filter(sentence => {
+      if (/\b(?:last night|previous night|night before|before (?:the )?(?:visit|presentation)|usually|normally|routinely|every night)\b/i.test(sentence)) return true;
+      if (/\b(?:at (?:the )?recheck|day 2|next morning|following morning)\b/i.test(sentence)) return false;
+      return !(followingMorning && /\bovernight\b/i.test(sentence));
+    }).join("\n");
+  };
+  const timing = last
+    ? "Recheck #" + reached.length + ". The latest time change has already occurred. " + (last.transitionMessage ?? "")
+    : "Initial consultation" + (initialTime ? " at " + initialTime : "") + ". No recheck has happened yet." +
+      (followingMorning ? " The night following this visit has not happened. You cannot report observations from that night." : "");
+  return { scope, rule: "OWNER TIMELINE: " + timing +
+    " Give only observations known by this visit. Distinguish what you saw from what you inferred. Do not announce future events or the case structure." };
+}
+
 export function buildPersonaSystemInstruction(params: {
   caseItem: Case;
   stage: Stage;
@@ -243,9 +269,19 @@ export function buildPersonaSystemInstruction(params: {
   hasYardManager?: boolean;
   persona?: PersonaRow;
 }): PersonaInstruction {
-  const { caseItem, stage, stages, currentStageIndex, personaRoleKey, ownerBackground, personaCaseInstructions, hasClinicalDataTeam, persona } = params;
+  const { stage, stages, currentStageIndex, personaRoleKey, hasClinicalDataTeam, persona } = params;
 
   const roleClass = resolvePersonaRoleClass(personaRoleKey, persona?.personaClass);
+  const visit = roleClass === "owner" && stages && currentStageIndex !== undefined
+    ? ownerVisitContext(stages, currentStageIndex) : undefined;
+  const caseItem = visit ? {
+    ...params.caseItem,
+    description: visit.scope(params.caseItem.description),
+    condition: visit.scope(params.caseItem.condition),
+    details: visit.scope(params.caseItem.details),
+  } : params.caseItem;
+  const ownerBackground = visit ? visit.scope(params.ownerBackground) : params.ownerBackground;
+  const personaCaseInstructions = visit ? visit.scope(params.personaCaseInstructions) : params.personaCaseInstructions;
   const displayName = persona?.displayName ?? personaRoleKey;
   const roleLabel = getRoleLabel(personaRoleKey, roleClass);
   const stageType = getStageType(stage);
@@ -512,6 +548,7 @@ export function buildPersonaSystemInstruction(params: {
         ? `Only if the student proposes a faecal worm egg count, acknowledge it once: "Yes, an FWEC is appropriate. We'll discuss it ${fwecTiming}." Continue with the current stage.`
         : `If asked for FWEC, say it will be discussed ${fwecTiming}. Confirm only the other tests actually released.`,
     ] : []),
+    ...(visit?.rule ? [visit.rule] : []),
     ...(ownerYardHandoff ? [
       "When the student first raises possible spread to other horses or precautions across the yard, briefly suggest speaking directly with the yard manager. For example, 'Could you speak to the yard manager about the other horses?' Wait for the student to arrange it. Stay the owner. Never play the manager, recommend a measure, or repeat a referral already made.",
     ] : []),

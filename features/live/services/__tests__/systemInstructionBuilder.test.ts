@@ -25,6 +25,23 @@ const stage: Stage = {
 };
 
 describe("buildPersonaSystemInstruction", () => {
+  it("withholds future overnight history until the written recheck is passed", () => {
+    const stages = [stage, { ...stage, settings: { stage_type: "recheck_transition" },
+      transitionMessage: "13 hours after the 21:00 visit, it is 10:00 the next morning." }, { ...stage, title: "Follow up" }];
+    const prompt = (index: number) => buildPersonaSystemInstruction({
+      caseItem: { ...caseItem, description: "Seen at 21:00. Day 2 wet bedding." },
+      stages, stage: stages[index], currentStageIndex: index, personaRoleKey: "owner",
+      ownerBackground: "Last night was quiet. Saw damp patches overnight but did not see urination.",
+      personaCaseInstructions: "At recheck report reduced intake.",
+    }).systemInstruction;
+    expect(prompt(0)).toContain("Last night was quiet");
+    expect(prompt(0)).toContain("Initial consultation at 21:00");
+    expect(prompt(0)).toContain("has not happened");
+    expect(prompt(0)).not.toMatch(/wet bedding|damp patches|reduced intake|10:00/);
+    expect(prompt(2)).toContain("10:00 the next morning");
+    expect(prompt(2)).toContain("damp patches overnight but did not see urination");
+  });
+
   it("refers yard-wide concerns only to an available equine yard manager", () => {
     const owner = (selectedPersonaRoles: string[], species = "Horse") =>
       buildPersonaSystemInstruction({
