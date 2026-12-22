@@ -4,6 +4,7 @@ import React, { useMemo, useState, useEffect, useRef, useCallback } from "react"
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
+import { ResultPreparation } from "@/features/cases/components/result-preparation";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -324,6 +325,7 @@ export default function CaseEntryForm() {
     let isCancelled = false;
 
     async function loadNurse() {
+      setNurseSpecialization(null);
       try {
         const token = await getAccessToken();
         const headers = await buildAuthHeaders({ "Content-Type": "application/json" }, token);
@@ -1210,6 +1212,7 @@ Remain collaborative, use everyday language, and avoid offering your own medical
             return (
               <div key={key}>
                 <StructuredFindingsEditor
+                  nurse={nurseSpecialization}
                   library={{ caseId: caseIdForMedia, items: mediaItems, onChange: setMediaItems, uploading: uploadingResult, setUploading: setUploadingResult }}
                   blocks={structuredFindings}
                   onChange={setStructuredFindings}
@@ -1328,6 +1331,8 @@ Remain collaborative, use everyday language, and avoid offering your own medical
                   </Button>
                 </div>
                 {key === "physical_exam_findings" && <PhysicalExamPreview text={form[key] ?? ""} />}
+                {key === "physical_exam_findings" && <ResultPreparation nurse={nurseSpecialization}
+                  text={form[key] ?? ""} onApply={value => setForm(prev => ({ ...prev, [key]: value }))} />}
                 {meta.help && (
                   <p id={helpId} className="mt-1 text-sm text-muted-foreground">
                     {meta.help}

@@ -9,6 +9,7 @@ vi.mock("@/features/cases/components/case-media-editor", () => ({
 }));
 import { StructuredFindingsEditor } from "@/features/cases/components/structured-findings-editor";
 import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
+import { RepeatTestPreparation } from "@/features/cases/components/result-preparation";
 import {
   matchStructuredFindings,
   readStructuredFindings,
@@ -124,6 +125,39 @@ it("links a library image and uploads a video to separate repeats, then unlinks 
 });
 
 describe("StructuredFindingsEditor rows", () => {
+  it("updates only the approved test in a recheck outcome", () => {
+    const onApply = vi.fn();
+    act(() => root.render(<RepeatTestPreparation onApply={onApply}
+      nurse={{ labReferenceRanges: { WBC: "3–7 × 10⁹/L", AST: "10–20 IU/L" } }}
+      text={"Haematology\nWBC: normal\nBiochemistry\nAST: normal"} />));
+    clickByText("Generate and validate results");
+    clickByText("Apply reviewed results");
+    expect(onApply.mock.calls[0][0]).toMatch(/^Haematology\nWBC: \d.+\nBiochemistry\nAST: normal$/);
+  });
+
+  it("previews without mutating, then persists accepted values and specimen metadata", () => {
+    const onChange = vi.fn();
+    const block = { id: "cbc2", title: "Haematology (Day 2)", content: "Leukogram: lymphopenia", mediaIds: ["media2"], availableFromStage: 4 };
+    act(() => root.render(<StructuredFindingsEditor blocks={[block]} onChange={onChange}
+      nurse={{ speciesKey: "equine", labReferenceRanges: { Lymphocytes: "2.0–4.0 × 10⁹/L" } }} />));
+    clickByText("Generate and validate results");
+    expect(container.textContent).toContain("low");
+    clickByText("Regenerate");
+    clickByText("Cancel");
+    expect(container.querySelector('input[aria-label="Proposed Lymphocytes"]')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    clickByText("Generate and validate results");
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Proposed Lymphocytes"]')!;
+    act(() => setInput(input, "3.0 × 10⁹/L"));
+    clickByText("Apply reviewed results");
+    expect(onChange).not.toHaveBeenCalled();
+    act(() => setInput(input, "1.1 × 10⁹/L"));
+    clickByText("Apply reviewed results");
+    const saved = readStructuredFindings(withStructuredFindings({}, onChange.mock.calls[0][0]));
+    expect(saved[0]).toMatchObject({ id: "cbc2", reviewed: true, mediaIds: ["media2"], availableFromStage: 4,
+      rows: [{ label: "Lymphocytes", value: "1.1 × 10⁹/L", status: "abnormal" }] });
+  });
+
   it("removes the last measurement from the saved content and preserves narrative", () => {
     for (const note of ["", "Independent narrative"]) {
       const block = { ...BLOCKS[0], content: [BLOCKS[0].content, note].filter(Boolean).join("\n") };

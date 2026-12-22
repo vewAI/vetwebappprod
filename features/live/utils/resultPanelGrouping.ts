@@ -443,7 +443,7 @@ type UnitFamily =
   | "mmhg"
   | "meq_l";
 
-function detectUnitFamily(text: string): UnitFamily | null {
+export function detectUnitFamily(text: string): UnitFamily | null {
   const norm = normalizeSuperscripts(String(text || "")).toLowerCase().replace(/µ|μ/g, "u");
   if (/\bg\s*\/\s*dl\b/i.test(norm)) return "g_dl";
   if (/\b(?:g|gm)\s*\/\s*l\b/i.test(norm) && !/\b(?:m|u)g\s*\/\s*l\b/i.test(norm)) return "g_l";

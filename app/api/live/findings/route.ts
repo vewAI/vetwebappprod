@@ -422,6 +422,7 @@ export const DIAG_SYNONYMS: Record<string, string[]> = {
     "full blood count",
     "fbc",
     "white cell count",
+    "wbc",
     "white blood cell",
     "eosinophils",
     "neutrophils",
@@ -2496,8 +2497,26 @@ export async function POST(request: Request) {
     const bedsideRequest = isBedsideBloodPanel(studentRequest) &&
       !/\b(?:ha?ematology|cbc|biochem\w*|chemistry)\b/i.test(studentRequest) &&
       structuredFindings.some(b => isBedsideBloodPanel(b.title));
-    const activeQuery = bedsideRequest ? studentRequest : panelQuery((userText || latestUserText).trim());
-    const semanticQuery = bedsideRequest ? studentRequest : panelQuery((latestUserText || userText).trim());
+    // A tool can echo a previous visit's ID for a generic spoken blood request.
+    // Re-resolve only repeated series the student named, through the normal stage gates.
+    const spokenBlood = /\b(?:wbc|cbc|white (?:blood )?cell count|ha?ematology|biochem\w*)\b/i.test(studentRequest)
+      ? matchStructuredFindings(structuredFindings, studentRequest) : [];
+    const useSpokenSeries = requestedReportIds.length > 0 && requestedReportIds.every(id => {
+      const target = spokenBlood.find(b => b.id === id);
+      return target && spokenBlood.some(b => b.id !== id &&
+        normalizedRepeatSeriesBaseKey(b.title) === normalizedRepeatSeriesBaseKey(target.title) &&
+        (b.availableFromStage ?? 0) !== (target.availableFromStage ?? 0));
+    });
+    const resolveByName = bedsideRequest || useSpokenSeries;
+    const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
+    const spokenExam = studentRequest && !requestedReportIds.length &&
+      parseRequestedKeys(studentRequest).canonical.some(key => key in PHYS_SYNONYMS);
+    const semanticQuery = resolveByName || spokenExam ? studentRequest : panelQuery((latestUserText || userText).trim());
+    // Keep recovery for retries and unrecognised speech. A named new exam
+    // should not replay the other named examinations in the polling buffer.
+    const focused = !isRetryFollowUp && (bedsideRequest || spokenExam ||
+      parseRequestedKeys(semanticQuery).canonical.length || findMatchingSynonymKeys(semanticQuery, DIAG_SYNONYMS).size);
+    const activeQuery = focused ? semanticQuery : panelQuery((userText || latestUserText).trim());
     const positiveQuery = stripNegatedClauses(activeQuery);
     const positiveSemanticQuery = stripNegatedClauses(semanticQuery);
     const assayNames = panelQuery(requestedDiagnosticTests.join(", "));
@@ -2526,7 +2545,6 @@ export async function POST(request: Request) {
       semanticDiagKeys.size === 0 &&
       semanticPhysKeys.length === 0;
 
-    const isRetryFollowUp = Boolean(latestUserText && RETRY_OR_PANEL_FOLLOWUP_RE.test(latestUserText));
     const latestTurnText = semanticQuery;
     const positiveLatestTurn = stripNegatedClauses(latestTurnText);
     const isLatestTurnBloodwork = positiveLatestTurn ? isGeneralBloodworkRequest(positiveLatestTurn) : false;
@@ -2618,7 +2636,7 @@ export async function POST(request: Request) {
         }
         return structuredFindings.filter(b => selected.has(b.id));
       };
-      if (requestedReportIds.length > 0 && !bedsideRequest) {
+      if (requestedReportIds.length > 0 && !resolveByName) {
         const explicitReports = includePcrSiblings(matchStructuredFindingsByIds(structuredFindings, requestedReportIds));
         for (const block of explicitReports) {
           if (availableNow(block)) structuredMatchedBlocks.push(block);
@@ -2659,7 +2677,7 @@ export async function POST(request: Request) {
       }
       // For serial/repeat tests (e.g. "Initial nasopharyngeal swab" + "Nasopharyngeal swab #2"),
       // release only the matching or next unrevealed card rather than dumping all repeats at once.
-      if ((!requestedReportIds.length || bedsideRequest) && structuredMatchedBlocks.length > 1) {
+      if ((!requestedReportIds.length || resolveByName) && structuredMatchedBlocks.length > 1) {
         const query = (!isRetryFollowUp && positiveLatestTurn) || positiveQuery;
         if (isBedsideBloodPanel(query) && !extractRepeatQualifier(query) && !/\b(?:all|both)\b/i.test(query)) {
           const bedside = structuredMatchedBlocks.filter(b => isBedsideBloodPanel(b.title));
@@ -2742,6 +2760,10 @@ export async function POST(request: Request) {
       ? physicalQuery.replace(/\bnasal\s+discharge\s+swab\b/gi, "swab") : physicalQuery);
     const allowedPhysKeys = new Set(Object.keys(PHYS_SYNONYMS));
     const requestedCanonical = new Set((requested.canonical ?? []).filter((k) => allowedPhysKeys.has(k)));
+    // Preserve pending vital signs from a bundled exam without replaying auscultation.
+    if (focused && !isToolCall && requestedCanonical.size && /\bvital(?:s| signs)\b/i.test(userText)) {
+      for (const key of parseRequestedKeys("vitals").canonical) if (allowedPhysKeys.has(key)) requestedCanonical.add(key);
+    }
     // A diagnostic procedure is never an implicit component of a physical examination.
     for (const key of ["rectal_palpation", "nasogastric_intubation", "abdominocentesis"]) requestedCanonical.delete(key);
     if (abdominalScan) requestedCanonical.delete("abdomen");
@@ -2843,7 +2865,7 @@ export async function POST(request: Request) {
           const entries = structuredFindingEntries([block]);
           // Share only a matching visit's bedside measurements. Direct chemistry
           // measurements take precedence and ambiguous specimens stay separate.
-          if (blockBasePanel === "biochemistry" && !isBedsideBloodPanel(block.title)) {
+          if (!block.reviewed && blockBasePanel === "biochemistry" && !isBedsideBloodPanel(block.title)) {
             const visit = extractRepeatQualifier(block.title)?.slug;
             const bedside = availableStructuredFindings.filter(b =>
               isBedsideBloodPanel(b.title) && !isDeferredStructuredBlock(b) &&
@@ -2879,7 +2901,7 @@ export async function POST(request: Request) {
                 continue;
               }
             }
-            if (bloodPanel && detectLabCompartment(entry.label, entry.category) === "blood") {
+            if (!block.reviewed && bloodPanel && detectLabCompartment(entry.label, entry.category) === "blood") {
               const ref = findMatchingReferenceEntry(entry.label, nurseProfile?.labReferenceRanges);
               const range = entry.referenceRange || ref?.range;
               const resolved = resolveBloodDirective(entry.value, range, caseId + "::directive::" + normalizeForMatch(ref?.label ?? entry.label));
@@ -3300,6 +3322,10 @@ export async function POST(request: Request) {
         for (const it of semantic.items) {
           // Never allow a later semantic match to reintroduce a compound examination paragraph.
           if (it.source === "physical" && (examField(it.label) || examField(it.value))) continue;
+          if (it.source === "physical" && requestedCanonical.size && !isRetryFollowUp) {
+            const keys = parseRequestedKeys(it.label).canonical;
+            if (keys.length && !keys.some(k => requestedCanonical.has(k))) continue;
+          }
           const key = `${it.source === "physical" ? "phys" : "diag"}:${normalizeForMatch(it.label)}`;
           if (seen.has(key) || strictPhysicalKeys.has(key)) continue;
           if (it.source === "physical" && strictPhysicalKeys.size) {
@@ -3392,7 +3418,7 @@ export async function POST(request: Request) {
       }
     }
 
-    if (diagAllowed && hasStructuredFindings && !bedsideRequest && requestedReportIds.length > 0) {
+    if (diagAllowed && hasStructuredFindings && !resolveByName && requestedReportIds.length > 0) {
       const matchedIdSet = new Set(structuredMatchedBlocks.map((b) => b.id));
       const stageLockedIdSet = new Set(stageLockedMatchedBlocks.map((b) => b.id));
       for (const rid of requestedReportIds) {
@@ -3412,6 +3438,7 @@ export async function POST(request: Request) {
     //     unrequested tests can never leak in while directives authored in
     //     details, instructions, OR the card itself always apply cleanly.
     const matchedStructuredPanelKeys = new Set<string>();
+    const reviewedPanels = new Set<string>();
     const matchedBloodBlockTexts: string[] = [];
     if (hasStructuredFindings) {
       for (const b of structuredMatchedBlocks) {
@@ -3419,10 +3446,12 @@ export async function POST(request: Request) {
         let isBloodBlock = false;
         if (/\b(?:ha?ematolog\w*|cbc|complete\s+blood\s+count|hemogram)\b/i.test(tag)) {
           matchedStructuredPanelKeys.add("cbc");
+          if (b.reviewed) reviewedPanels.add("cbc");
           isBloodBlock = true;
         }
         if (/\b(?:biochem\w*|serum\s+chem\w*|chemistry|metabolic\s+panel)\b/i.test(tag)) {
           matchedStructuredPanelKeys.add("chem");
+          if (b.reviewed) reviewedPanels.add("chem");
           isBloodBlock = true;
         }
         if (/\b(?:electroly\w*)\b/i.test(tag)) {
@@ -3444,7 +3473,7 @@ export async function POST(request: Request) {
         const blockText = b.rows?.length
           ? structuredFindingText({ content: "", rows: b.rows.filter(row => !/\d/.test(row.value)) })
           : structuredFindingText(b);
-        if (isBloodBlock && blockText) {
+        if (!b.reviewed && isBloodBlock && blockText) {
           matchedBloodBlockTexts.push(`${b.title}\n${blockText}`);
         }
       }
@@ -3500,6 +3529,8 @@ export async function POST(request: Request) {
       for (const ov of mergedOverrides.values()) {
         const panel = classifyFindingPanel({ label: ov.label, source: "diagnostic" });
         const basePanelId = panel.id.split("::")[0];
+        if ((reviewedPanels.has("cbc") && basePanelId === "haematology") ||
+            (reviewedPanels.has("chem") && ["biochemistry", "electrolytes"].includes(basePanelId))) continue;
         const matchesRequestedPanel =
           (basePanelId === "haematology" &&
             (isBloodwork || effectiveBloodPanelKeys.has("cbc"))) ||
@@ -3573,7 +3604,7 @@ export async function POST(request: Request) {
     //    Never simulate a normal default for a card locked to a later stage OR a
     //    deferred card intentionally skipped during automatic Tutor->Nurse handover.
     const suppressedSimBlocks = [...stageLockedMatchedBlocks, ...deferredHandoverSkippedBlocks];
-    const suppressedDiagKeys = new Set<string>();
+    const suppressedDiagKeys = new Set(reviewedPanels);
     if (fwecDelay) suppressedDiagKeys.add("fwec");
     const suppressedModalities = new Set<SpecialisedModalityKey>();
     const suppressedCompartments = new Set<string>();
@@ -3647,7 +3678,7 @@ export async function POST(request: Request) {
 
     // 3a) Keep total WBC mathematically equal to the sum of present absolute leukocyte
     //     differential counts whenever WBC itself was not explicitly authored.
-    if (diagAllowed) {
+    if (diagAllowed && !reviewedPanels.has("cbc")) {
       reconcileWbcWithDifferential(items, nurseProfile?.labReferenceRanges);
     }
 

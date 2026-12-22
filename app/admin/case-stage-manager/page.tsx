@@ -511,6 +511,19 @@ export default function CaseStageManagerPage() {
     [cases, selectedCaseId],
   );
   const selectedCaseTitle = selectedCase?.title || selectedCaseId;
+  const [recheckNurse, setRecheckNurse] = useState<Record<string, unknown> | null>(null);
+  const species = selectedCase?.species;
+  useEffect(() => {
+    let cancelled = false;
+    setRecheckNurse(null);
+    if (!species) return;
+    void buildAuthHeaders().then(headers =>
+      fetch("/api/personas/nurse?species=" + encodeURIComponent(species), { headers })
+    ).then(res => res.ok ? res.json() : null).then(data => {
+      if (!cancelled) setRecheckNurse(data?.nurse ?? null);
+    }).catch(() => { if (!cancelled) setRecheckNurse(null); });
+    return () => { cancelled = true; };
+  }, [species]);
   const isSelectedCaseNonOwnerTutor = useMemo(
     () => isNonOwnerTutorTeamRoles(selectedCase?.selectedPersonaRoles),
     [selectedCase?.selectedPersonaRoles],
@@ -1349,7 +1362,7 @@ export default function CaseStageManagerPage() {
                   />
                   <div className="mt-1 text-xs text-slate-700 dark:text-slate-300">Students see this as a written notice. The next active stage decides whether they speak to the owner or nurse.</div>
                 </label>
-                <RecheckPlanEditor settings={stage.settings} onChange={(settings) => updateStage(index, { settings })} />
+                <RecheckPlanEditor nurse={recheckNurse} settings={stage.settings} onChange={(settings) => updateStage(index, { settings })} />
                 </>
               ) : <>
               <label className="text-sm block">

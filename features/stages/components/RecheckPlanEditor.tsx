@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { ResultPreparation, RepeatTestPreparation } from "@/features/cases/components/result-preparation";
+import type { NurseReferenceProfile } from "@/features/live/services/normalRangeSimulator";
 import { Button } from "@/components/ui/button";
 import {
   newRecheckOutcome,
@@ -11,6 +13,7 @@ import {
 } from "../recheckPlan";
 
 type Props = {
+  nurse?: NurseReferenceProfile | null;
   settings: Record<string, unknown>;
   onChange: (settings: Record<string, unknown>) => void;
 };
@@ -23,7 +26,7 @@ const fields: Array<{ key: keyof FutureMapPlan; label: string; placeholder: stri
   { key: "exitConditions", label: "When the loop ends", placeholder: "What moves the case to another encounter or finishes it?" },
 ];
 
-export function RecheckPlanEditor({ settings, onChange }: Props) {
+export function RecheckPlanEditor({ settings, onChange, nurse }: Props) {
   const outcomes = readRecheckOutcomes(settings.recheck_outcomes);
   const plan = readFutureMapPlan(settings.future_map_plan);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -89,9 +92,15 @@ export function RecheckPlanEditor({ settings, onChange }: Props) {
         ["examination", "Examination findings", "Relevant recheck findings, including values and units."],
         ["repeatTests", "Repeat tests and results", "Specify which results are available and their values."],
         ["feedbackFocus", "Feedback focus", "What should feedback discuss about the learner's decisions?"],
-      ] as const).map(([key, label, placeholder]) => <label key={key} className="block text-sm">{label}
+      ] as const).map(([key, label, placeholder]) => <div key={selected.id + key}><label className="block text-sm">{label}
         <textarea rows={2} className="mt-1 w-full rounded-md border bg-background p-2" placeholder={placeholder} value={selected[key]} onChange={(event) => editSelected(key, event.target.value)} />
-      </label>)}
+      </label>
+        {key === "examination" && <ResultPreparation nurse={nurse} text={selected[key]} onApply={value => editSelected(key, value)} />}
+        {key === "repeatTests" && <>
+          <p className="text-xs text-muted-foreground">For numerical results, put Haematology or Biochemistry on its own line above the findings.</p>
+          <RepeatTestPreparation nurse={nurse} text={selected[key]} onApply={value => editSelected(key, value)} />
+        </>}
+      </div>)}
     </div> : <p className="text-sm text-muted-foreground">Add the first outcome to describe this recheck.</p>}
     <details className="rounded-lg border p-3">
       <summary className="cursor-pointer font-medium">Future case map and repeated monitoring</summary>

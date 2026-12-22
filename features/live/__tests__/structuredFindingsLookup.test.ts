@@ -1,4 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { type StructuredFindingBlock } from "@/features/cases/models/structuredFindings";
+import { prepareBlood, checkResults, reviewedResults } from "@/features/cases/services/resultPreparation";
+import { DEFAULT_EQUINE_NURSE } from "@/features/personas/data/defaultNurseSpecializations";
 import { parseDiagnosticFindingsText, withStructuredFindings } from "@/features/cases/models/structuredFindings";
 
 const mockRequireUser = vi.fn();
@@ -168,6 +171,8 @@ describe("structured findings lookup in /api/live/findings", () => {
         "- Digital pulses: Barely palpable in all four feet. Dorsal hoof walls: No heat. Hoof testers: Negative when tested.",
         "- Dorsal hoof walls: No heat.",
         "- Hoof testers: Negative when tested.",
+        "- Muscle palpation: Gluteal muscles firm and painful.",
+        "- Respiratory auscultation: Normal lung sounds.",
         "- Rectal temperature: 38.1 C",
       ].join("\n"),
       settings: withStructuredFindings({ selected_persona_roles: ["owner", "veterinary-nurse"] }, [
@@ -189,6 +194,16 @@ describe("structured findings lookup in /api/live/findings", () => {
     const data = await res.json();
     return data as { items: Array<{ label: string; value: string; panelId: string }>; blockedByStage: string[]; notRecorded: string[] };
   }
+
+  it("separates muscle palpation from earlier or tool-suggested respiratory auscultation", async () => {
+    for (const response of [
+      await lookupExam("muscle palpation", "physical", "respiratory auscultation, "),
+      await lookupExam("respiratory auscultation", "physical", "", "palpate the muscles"),
+    ]) {
+      expect(response.items).toHaveLength(1);
+      expect(response.items[0].value).toMatch(/firm and painful/);
+    }
+  });
 
   it("does not re-release grouped descriptions on follow-up turns", async () => {
     const first = await lookupExam("GI auscultation");
@@ -270,6 +285,58 @@ describe("structured findings lookup in /api/live/findings", () => {
     expect(itemText(items)).toMatch(/48\s*%/);
     expect(itemText(items)).toContain("83 g/L");
     expect(itemText(items)).toContain("7.2 mmol/L");
+  });
+
+  async function bloodLookup(blocks: StructuredFindingBlock[], query: string, stageIndex = 6, toolId?: string) {
+    const db = makeMockDb({ ...makeStructuredCase(), settings: withStructuredFindings({}, blocks) });
+    mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
+    const res = await postFindings({
+      caseId: "case-structured", stageIndex, stageType: "laboratory", personaRoleKey: "veterinary-nurse",
+      userText: query, latestUserText: query, isToolCall: !!toolId, studentRequest: query,
+      requestedReportIds: toolId ? [toolId] : [],
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()).items as Array<{ label: string; value: string; referenceRange?: string }>;
+  }
+
+  it("uses the current reviewed specimen even if the first visit was skipped", async () => {
+    const blocks = [1, 2].map(day => ({
+      id: "blood_" + day, title: "Haematology (Day " + day + ")", availableFromStage: day * 3,
+      reviewed: true, content: "", rows: [{ label: "WBC", value: day + ".7 × 10⁹/L", referenceRange: "1–3 × 10⁹/L" }],
+    }));
+    for (const [query, stage, expected, toolId] of [
+      ["white blood cell count", 6, 2], ["WBC", 6, 2], ["haematology", 3, 1],
+      ["Day 1 haematology", 6, 1], ["WBC", 6, 2, "blood_1"],
+    ] as const) {
+      const items = await bloodLookup(blocks, query, stage, toolId);
+      expect(items, query).toHaveLength(1);
+      expect(items[0], query).toMatchObject(blocks[expected - 1].rows[0]);
+    }
+    expect(await bloodLookup(blocks, "Day 2 WBC", 3)).toEqual([]);
+  });
+
+  it.each(["Haematology", "Biochemistry"])("delivers the complete reviewed %s exactly as it was saved", async title => {
+    const block = { id: "visit", title, content: title === "Haematology"
+      ? "Leukogram: mild neutrophilia and lymphopenia" : "CK: 15% above the reference interval" };
+    const draft = prepareBlood(block, { labReferenceRanges: DEFAULT_EQUINE_NURSE.lab_reference_ranges }, "visit", true);
+    expect(draft.skipped).toEqual([]);
+    expect(draft.errors).toEqual([]);
+    const checked = checkResults(draft.rows);
+    expect(checked.errors).toEqual([]);
+    const saved = { ...block, ...reviewedResults(checked.rows) };
+    const response = await bloodLookup([saved], title);
+    expect(response.map(i => i.label).sort()).toEqual(checked.rows.map(i => i.label).sort());
+    for (const row of checked.rows) {
+      expect(response.find(i => i.label === row.label), row.label).toMatchObject({
+        value: row.value, referenceRange: row.referenceRange,
+      });
+    }
+  });
+
+  it("honours a qualitative leukogram on an existing unreviewed CBC", async () => {
+    const items = await bloodLookup([{ id: "cbc", title: "Haematology", content: "Leukogram: Mild neutrophilia and lymphopenia" }], "WBC");
+    expect(parseFloat(items.find(i => i.label === "Neutrophils")?.value ?? "")).toBeGreaterThan(6.9);
+    expect(parseFloat(items.find(i => i.label === "Lymphocytes")?.value ?? "")).toBeLessThan(1.5);
   });
 
   it("returns only the requested test block and never the other tests", async () => {

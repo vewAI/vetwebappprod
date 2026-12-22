@@ -54,6 +54,8 @@ export interface StructuredFindingBlock {
    * back to `content` only when the array is empty.
    */
   rows?: StructuredFindingRow[];
+  /** The author reviewed this specimen. Never complete it with simulated analytes. */
+  reviewed?: boolean;
   /** Lab compartment, e.g. "blood", "tracheal_wash", "urinalysis". */
   compartment?: string;
   /** Summary status for the whole block. */
@@ -273,7 +275,7 @@ const GENERIC_BLOCK_TITLE_TOKENS = new Set([
 
 /** Student wording -> block id fragments. */
 const TEST_ALIASES: ReadonlyArray<{ alias: RegExp; ids: readonly string[] }> = [
-  { alias: /\bcbc\b|blood\s+count|ha?ematolog/i, ids: ["haematology", "hematology", "cbc"] },
+  { alias: /\b(?:cbc|wbc)\b|white\s+(?:blood\s+)?cell\s+count|blood\s+count|ha?ematolog/i, ids: ["haematology", "hematology", "cbc"] },
   { alias: /blood\s*work|\bbloods\b/i, ids: ["haematology", "hematology", "cbc", "biochemistry", "chemistry"] },
   { alias: /\bchem\b|chemistr|biochem|liver\s+enzymes|\blfts?\b/i, ids: ["biochemistry", "chemistry", "serum_chemistry"] },
   { alias: /electroly/i, ids: ["electrolytes"] },
@@ -372,6 +374,24 @@ export function normalizeFindingRows(value: unknown): StructuredFindingRow[] {
   return rows;
 }
 
+/** Keep independent prose when editing imported tables and their individual rows. */
+export function findingNarrative(block: StructuredFindingBlock): string {
+  const previous = block.rows ?? [];
+  const formatted = new Set(previous.map(formatFindingRow));
+  const labels = new Set(previous.map(row => row.label.trim().toLowerCase()));
+  return block.content.split(/\r?\n/).filter(line => {
+    const clean = line.trim().replace(/^[•·*-]\s*/, "");
+    if (formatted.has(clean)) return false;
+    if (/^[|\s:-]+$/.test(clean) && clean.includes("|")) return false;
+    const [first, second] = clean.replace(/^\|\s*/, "").split(/[:\t|]/);
+    if (second === undefined) return true;
+    const name = first.trim().toLowerCase();
+    if (labels.has(name) || labels.has(name + " min")) return false;
+    return !/^(?:parameters?|analytes?|tests?|items?|measurements?|time|duration)$/i.test(name)
+      || !/[\t|]/.test(line);
+  }).join("\n").trim();
+}
+
 /** One row as readable text: "Creatinine: 210 umol/L (60-180)". */
 export function formatFindingRow(row: StructuredFindingRow): string {
   const label = row.label.trim();
@@ -417,7 +437,7 @@ function compartmentForTitle(title: string): string | undefined {
 
 function leadingNumber(raw: string | undefined): number | null {
   if (!raw) return null;
-  const match = raw.trim().match(/^[<>≤≥]?\s*(-?\d+(?:\.\d+)?)/);
+  const match = raw.trim().replace(/(\d),(\d{3})(?!\d)/g, "$1$2").match(/^[<>≤≥]?\s*(-?\d+(?:\.\d+)?)/);
   return match ? Number(match[1]) : null;
 }
 
@@ -430,7 +450,7 @@ export function computeFindingStatus(
   if (!range) return undefined;
   const v = leadingNumber(value);
   if (v === null) return undefined;
-  const nums = (range.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+  const nums = (range.replace(/(\d)\s*-\s*(?=\d)/, "$1 ").match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
   if (nums.length === 0) return undefined;
   if (nums.length === 1) {
     if (/^\s*[<≤]/.test(range)) return v <= nums[0] ? "normal" : "abnormal";
@@ -773,6 +793,7 @@ export function normalizeStructuredFindings(value: unknown): StructuredFindingBl
       title: safeTitle,
       content,
       ...(rows.length > 0 ? { rows } : {}),
+      ...(rows.length && rec.reviewed === true ? { reviewed: true } : {}),
       ...(mediaIds.length ? { mediaIds } : {}),
       ...(compartment ? { compartment } : {}),
       ...(status ? { status } : {}),
@@ -1598,7 +1619,11 @@ export function selectRepeatStructuredBlocks(params: {
       }
     }
 
-    const sorted = [...group].sort((a, b) => {
+    // The caller has already removed locked specimens. At a recheck, an
+    // unrequested earlier visit must never take precedence over the current one.
+    const latestStage = Math.max(...group.map(b => b.availableFromStage ?? 0));
+    const current = group.filter(b => (b.availableFromStage ?? 0) === latestStage);
+    const sorted = current.sort((a, b) => {
       const qa = extractRepeatQualifier(a.title);
       const qb = extractRepeatQualifier(b.title);
       const sa = qa ? qa.sortKey : 0;

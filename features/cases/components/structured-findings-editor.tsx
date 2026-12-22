@@ -4,10 +4,12 @@ import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ResultMediaPicker, type ResultLibrary } from "./result-media-picker";
 import { Input } from "@/components/ui/input";
+import { ResultPreparation } from "./result-preparation";
+import type { NurseReferenceProfile } from "@/features/live/services/normalRangeSimulator";
 import { Textarea } from "@/components/ui/textarea";
 import {
   computeFindingStatus,
-  formatFindingRow,
+  findingNarrative,
   hasFindingContent,
   matchStructuredFindings,
   parseDiagnosticFindingsText,
@@ -27,6 +29,7 @@ export type StructuredFindingStageOption = {
 
 type StructuredFindingsEditorProps = {
   library?: ResultLibrary;
+  nurse?: NurseReferenceProfile | null;
   blocks: StructuredFindingBlock[];
   onChange: (blocks: StructuredFindingBlock[]) => void;
   /** Legacy concatenated text, shown in the split panel as a starting point. */
@@ -54,6 +57,7 @@ type StructuredFindingsEditorProps = {
  * test the student asked for.
  */
 export function StructuredFindingsEditor({
+  nurse,
   blocks,
   onChange,
   library,
@@ -138,20 +142,7 @@ export function StructuredFindingsEditor({
     if (!block) return;
     // Imported tables can include independent prose. Replace only the old
     // table/row text, including when the final row is removed.
-    const previous = block.rows ?? [];
-    const formatted = new Set(previous.map(formatFindingRow));
-    const labels = new Set(previous.map(row => row.label.trim().toLowerCase()));
-    const narrative = block.content.split(/\r?\n/).filter(line => {
-      const clean = line.trim().replace(/^[•·*-]\s*/, "");
-      if (formatted.has(clean)) return false;
-      if (/^[|\s:-]+$/.test(clean) && clean.includes("|")) return false;
-      const [first, second] = clean.replace(/^\|\s*/, "").split(/[:\t|]/);
-      if (second === undefined) return true;
-      const name = first.trim().toLowerCase();
-      if (labels.has(name) || labels.has(name + " min")) return false;
-      return !/^(?:parameters?|analytes?|tests?|items?|measurements?|time|duration)$/i.test(name)
-        || !/[\t|]/.test(line);
-    }).join("\n").trim();
+    const narrative = findingNarrative(block);
     const table = structuredFindingText({ content: "", rows });
     update(index, {
       content: [table, narrative].filter(Boolean).join("\n"),
@@ -164,7 +155,8 @@ export function StructuredFindingsEditor({
     const rows = (draftBlocks[index]?.rows ?? []).map((row, i) => {
       if (i !== rowIndex) return row;
       const next = { ...row, ...patch };
-      return { ...next, status: computeFindingStatus(next.value, next.referenceRange) };
+      const status = computeFindingStatus(next.value, next.referenceRange);
+      return { ...next, status, abnormalFlag: status ? status === "abnormal" : undefined };
     });
     applyRows(index, rows);
   };
@@ -356,11 +348,12 @@ export function StructuredFindingsEditor({
               placeholder="WBC 9.8 x10^9/L (5.5-12.5)&#10;Creatinine 210 umol/L (60-180)"
               onChange={(e) =>
                 // Edited text replaces the stored rows so the two never disagree.
-                update(index, { content: e.target.value, rows: undefined })
+                update(index, { content: e.target.value, rows: undefined, reviewed: undefined })
               }
               className="w-full"
             />
           </div>
+          {!readOnly && <ResultPreparation block={block} nurse={nurse} onApply={patch => update(index, patch)} />}
           {block.rows && block.rows.length > 0 ? (
             <div className="rounded-md border border-border bg-muted/30 p-2">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">

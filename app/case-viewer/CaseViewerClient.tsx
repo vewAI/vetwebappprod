@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { useCaseUndo } from "@/features/cases/hooks/useCaseUndo";
 import { PhysicalExamPreview } from "@/features/cases/components/physical-exam-preview";
+import { ResultPreparation } from "@/features/cases/components/result-preparation";
 import { Badge } from "@/components/ui/badge";
 import { CaseHeroImage, uploadCaseHeroImageFile } from "@/features/cases/components/CaseHeroImage";
 import axios from "axios";
@@ -714,6 +715,7 @@ export default function CaseViewerClient() {
     }
 
     let cancelled = false;
+    setNurseSpecialization(null);
     void axios
       .get("/api/personas/nurse", { headers: authHeaders, params: { species: watchedSpecies } })
       .then((res) => {
@@ -1743,6 +1745,7 @@ export default function CaseViewerClient() {
               return (
                 <div key={key}>
                   <StructuredFindingsEditor
+                    nurse={nurseSpecialization}
                     library={{ caseId: caseIdValue, items: mediaDraft, onChange: handleMediaChange, uploading: uploadingResult, setUploading: setUploadingResult }}
                     blocks={structuredFindingsDraft}
                     onChange={updateStructuredFindings}
@@ -1821,6 +1824,8 @@ export default function CaseViewerClient() {
                     </div>
                   </div>
                   {key === "physical_exam_findings" && <PhysicalExamPreview text={formatValue(rawValue, true)} />}
+                  {editable && key === "physical_exam_findings" && <ResultPreparation nurse={nurseSpecialization}
+                    text={formatValue(rawValue, true)} onApply={value => updateField(key, value)} />}
                   {meta.help && (
                     <p id={helpId} className="mt-1 text-sm text-muted-foreground">
                       {meta.help}

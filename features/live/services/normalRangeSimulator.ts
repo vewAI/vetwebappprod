@@ -1777,6 +1777,8 @@ export function resolveUnrecordedWithNormalSimulation(params: {
 }
 
 export type AuthorLabOverride = {
+  /** Present only when the value was generated from an author instruction. */
+  direction?: Parameters<typeof simulateRelativeValueFromRange>[1];
   /** Canonical lab display label (e.g. "Neutrophils", "Monocytes"). */
   label: string;
   /** Formatted value (e.g. "9.63 × 10⁹/L" or "0.7 × 10⁹/L"). */
@@ -1883,7 +1885,7 @@ const SORTED_DIRECTIVE_ALIASES: Array<{ alias: string; canonical: string; displa
   return Array.from(map.values()).sort((a, b) => b.alias.length - a.alias.length);
 })();
 
-function extractUnitFromRange(rangeText: string | undefined): string {
+export function extractUnitFromRange(rangeText: string | undefined): string {
   if (!rangeText) return "";
   const primary = extractPrimaryRangeClause(rangeText);
   const m =
@@ -1985,6 +1987,31 @@ export function resolveBloodDirective(value: string, range: string | undefined, 
   return undefined;
 }
 
+export function expandLeukogram(line: string): string[] {
+  // Require a whole positive assertion. Never interpret "no", "possible",
+  // history or teaching prompts as a patient finding.
+  const terms = line.trim().replace(/^[-*•]\s*/, "")
+    .replace(/^(?:leu[ck]ogram|differential|ha?ematology|cbc)\s*:\s*/i, "")
+    .replace(/\.$/, "").split(/\s*(?:,\s*(?:and\s+)?|\band\b|&)\s*/i);
+  const names: Record<string, string> = {
+    neutrophilia: "Neutrophils", neutropenia: "Neutrophils",
+    lymphopenia: "Lymphocytes", lymphocytopenia: "Lymphocytes", lymphocytosis: "Lymphocytes",
+    leukopenia: "WBC", leukocytosis: "WBC", thrombocytopenia: "Platelets",
+    thrombocytosis: "Platelets", eosinophilia: "Eosinophils", monocytosis: "Monocytes",
+  };
+  const expanded: string[] = [];
+  let mild = false;
+  for (const term of terms) {
+    const match = term.toLowerCase().replace(/paenia/g, "penia").replace("leuc", "leuk")
+      .match(/^(?:(mild|slight|moderate|marked|severe)\s+)?([a-z]+)$/);
+    if (!match || !Object.hasOwn(names, match[2])) return [line];
+    if (match[1]) mild = /mild|slight/.test(match[1]);
+    expanded.push(names[match[2]] + (mild ? " slightly " : " ") +
+      (match[2].endsWith("penia") ? "below" : "above") + " the reference range");
+  }
+  return expanded;
+}
+
 /**
  * Parses explicit no-colon and semicolon/prose laboratory overrides AND relative
  * range directives from educator instructions, stage prompts, `diagnostic_findings`,
@@ -2028,7 +2055,7 @@ export function parseAuthorLabDirectives(params: {
     "basophils",
   ]);
 
-  for (const rawClause of rawClauses) {
+  for (const rawClause of rawClauses.flatMap(expandLeukogram)) {
     if (rawClause.includes("|") || rawClause.includes("?")) continue;
 
     const bareHeading = rawClause.replace(/^[-*•\d.)]+\s*/, "").trim();
@@ -2130,6 +2157,7 @@ export function parseAuthorLabDirectives(params: {
     if (resolved) {
       results.set(matchedSpec.canonical, {
         label: displayLabel, value: resolved, referenceRange: refRange,
+        direction: /percent|%/i.test(remainder) ? "above" : "normal",
         isNormalDirective: !/percent|%/i.test(remainder), aliasKey: matchedSpec.canonical,
       });
       continue;
@@ -2226,6 +2254,7 @@ export function parseAuthorLabDirectives(params: {
           label: displayLabel,
           value: computed,
           referenceRange: refRange,
+          direction,
           isNormalDirective: direction === "normal",
           aliasKey: matchedSpec.canonical,
         });

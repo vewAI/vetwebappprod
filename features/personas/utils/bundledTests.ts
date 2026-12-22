@@ -77,7 +77,7 @@ export const STANDARD_BUNDLE_DEFINITIONS: BundleDefinition[] = [
     description: "Standard serum/plasma biochemistry profile",
     defaultTests: [
       "Glucose",
-      "Creatine",
+      "Creatinine",
       "Urea",
       "Calcium",
       "Sodium",
