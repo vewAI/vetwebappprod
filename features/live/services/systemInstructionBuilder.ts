@@ -1,3 +1,4 @@
+import { hidePendingProcedures } from "./examRelease";
 import type { Case } from "@/features/case-selection/models/case";
 import { isRecheckTransitionStage, type Stage } from "@/features/stages/types";
 import { CHAT_SYSTEM_GUIDELINE, DISCLAIMER_SUPPRESSION } from "@/features/chat/prompts/systemGuideline";
@@ -378,6 +379,10 @@ export function buildPersonaSystemInstruction(params: {
       ? [
           `\nRESULT PANEL TOOL (${RELEASE_FINDINGS_TOOL_NAME} — MANDATORY):`,
           `- Whenever the student requests ANY physical examination parameter, vital sign, or diagnostic/laboratory test (or asks you to check or update the Result Panel), you MUST call the "${RELEASE_FINDINGS_TOOL_NAME}" tool BEFORE answering aloud.`,
+          stagePermissions.allowDiagnostics
+            ? "- For rectal palpation, gastric intubation or abdominocentesis use diagnostic_tests. Only confirm findings returned by the tool. Never infer fluid results after a dry tap."
+            : "- Rectal palpation, gastric intubation, abdominocentesis and scintigraphy are diagnostic procedures. If requested, say they cannot be done yet and must wait until diagnostics after planning. Do not disclose results. Rectal temperature is separate.",
+          "- Digital pulses, hoof wall heat and hoof tester responses are independent requests. GI auscultation gives gut sounds only.",
           "- Pass ONLY the specific report_ids, diagnostic_tests, or physical_parameters the student explicitly requested — NEVER bundle unrequested tests.",
           "- Wait for the tool response and report strictly what it confirms: confirm 'Added.' / 'Recorded.' ONLY for items in newly_added_to_panel; if items appear only in already_displayed_in_panel, state briefly that they are already in the Result Panel; if items are in held_for_workup, blocked_by_stage, or not_recorded, report that status accurately without claiming they were added.",
         ].join("\n")
@@ -752,7 +757,7 @@ function buildClinicalDataSection(
   if (caseItem.details) {
     const safeDetailsRaw =
       !isTutor && !allowDiagnostics
-        ? stripDiagnosticSectionsFromDetails(caseItem.details)
+        ? hidePendingProcedures(stripDiagnosticSectionsFromDetails(caseItem.details))
         : caseItem.details;
     const safeDetails = isTutor
       ? safeDetailsRaw
@@ -763,7 +768,8 @@ function buildClinicalDataSection(
   }
 
   if (caseItem.physicalExamFindings && !isPlaceholderCaseFieldValue(caseItem.physicalExamFindings)) {
-    sections.push(`\nPhysical Examination Findings:\n${formatPhysicalExamFindingsForClinicalData(caseItem.physicalExamFindings)}`);
+    const exam = allowDiagnostics ? caseItem.physicalExamFindings : hidePendingProcedures(caseItem.physicalExamFindings);
+    sections.push(`\nPhysical Examination Findings:\n${formatPhysicalExamFindingsForClinicalData(exam)}`);
   }
 
   const structuredFindingTitles = (caseItem.structuredFindings ?? [])

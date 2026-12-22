@@ -203,6 +203,7 @@ export function buildNurseFindingsToolDeclarations(params: {
     "Call this tool BEFORE confirming aloud whenever the student asks for any exam measurement, vital sign, or lab/diagnostic test, or asks you to check/update the Result Panel.",
     "Pass ONLY the exact items the student explicitly requested in this turn — NEVER bundle unrequested tests and NEVER include deferred, optional, or not-yet-indicated tests (such as radiography when only biochemistry was requested).",
     "For GI, abdominal or intestinal auscultation request gut_sounds only. Abdominal palpation, rectal examination, nasogastric intubation and abdominocentesis are separate requests.",
+    "For digital pulses request digital_pulse alone. Do not include hoof tests or hoof temperature. For PCV + TP/TPP + lactate use the current bedside report only, not the full CBC or chemistry profile.",
     "If the wording is genuinely ambiguous — a bare 'rectal' (temperature or palpation), a bare 'trachea' (auscultation or wash), or a bare 'auscultation' (lungs or heart) — do NOT call this tool yet: ask ONE short clarifying question first.",
     "Keep auscultation sub-exams strictly separate: use thoracic_auscultation ONLY for lung/respiratory auscultation at rest, cardiac_auscultation ONLY when heart auscultation or murmurs were requested, tracheal_auscultation ONLY when tracheal auscultation/pinch/cough reflex was requested, and rebreathing ONLY when a rebreathing bag exam was requested — NEVER bundle cardiac_auscultation, tracheal_auscultation, or rebreathing with thoracic_auscultation unless explicitly asked.",
   ];
@@ -450,7 +451,7 @@ export function formatFindingsToolResponseForNurse(params: {
   }
   if (blocked.length > 0) {
     guidanceParts.push(
-      `These belong to a later diagnostic stage and are not yet unlocked: ${blocked.join(", ")}.`,
+      `These belong to a later diagnostic stage and are not yet unlocked: ${blocked.join(", ")}. Tell the student these cannot be performed yet. Do not report findings for them.`,
     );
   }
   if (notRecorded.length > 0 && newlyAddedLabels.length === 0 && alreadyDisplayedLabels.length === 0) {

@@ -160,6 +160,118 @@ describe("structured findings lookup in /api/live/findings", () => {
     expect(itemText(items)).not.toMatch(/rectal|NGT|abdominocentesis|faeces/i);
   });
 
+  async function lookupExam(query: string, stageType = "physical", previous = "", toolRequest?: string, stageIndex = stageType === "laboratory" ? 3 : 1) {
+    const db = makeMockDb({
+      ...makeStructuredCase(),
+      physical_exam_findings: [
+        "- Abdomen & GI: Gut sounds decreased but present. Rectal palpation unremarkable. Faeces passed in trailer but none since arrival; NGT has no reflux if performed. Abdominocentesis yields no fluid.L",
+        "- Digital pulses: Barely palpable in all four feet. Dorsal hoof walls: No heat. Hoof testers: Negative when tested.",
+        "- Dorsal hoof walls: No heat.",
+        "- Hoof testers: Negative when tested.",
+        "- Rectal temperature: 38.1 C",
+      ].join("\n"),
+      settings: withStructuredFindings({ selected_persona_roles: ["owner", "veterinary-nurse"] }, [
+        { id: "poc_d1", title: "PCV, total protein and lactate (Day 1)", availableFromStage: 3,
+          content: "- PCV: 48%\n- TPP: 83 g/L\n- Lactate: 7.2 mmol/L" },
+        { id: "chem", title: "Biochemistry (Day 1)", content: "- Glucose: 11 mmol/L" },
+        { id: "poc_d2", title: "PCV, total protein and lactate (Day 2)", availableFromStage: 10,
+          content: "- PCV: 43%\n- TPP: 72 g/L\n- Lactate: 5.3 mmol/L" },
+      ]),
+    });
+    mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });
+    const res = await postFindings({
+      caseId: "case-structured", stageType, stageIndex,
+      requestedReportIds: toolRequest && query === "Biochemistry" ? ["chem"] : [],
+      personaRoleKey: "veterinary-nurse", userText: previous + query, latestUserText: query,
+      isToolCall: Boolean(toolRequest), studentRequest: toolRequest,
+    });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    return data as { items: Array<{ label: string; value: string; panelId: string }>; blockedByStage: string[]; notRecorded: string[] };
+  }
+
+  it("does not re-release grouped descriptions on follow-up turns", async () => {
+    const first = await lookupExam("GI auscultation");
+    const later = await lookupExam("Digital pulses", "physical", "GI auscultation. ");
+    const other = await lookupExam("Abdominal palpation");
+    expect(itemText(first.items)).toMatch(/decreased but present/);
+    expect(itemText(later.items)).toMatch(/barely palpable/i);
+    expect(itemText([...first.items, ...later.items, ...other.items])).not.toMatch(/rectal|NGT|abdominocentesis|faeces|hoof wall|hoof tester/i);
+  });
+
+  it.each(["Dorsal hoof walls", "Hoof testers"])("can still request %s separately", async query => {
+    const { items } = await lookupExam(query);
+    expect(items.map(i => i.label)).toEqual([query]);
+  });
+
+  it("defers procedures to diagnostics and keeps rectal temperature available", async () => {
+    const query = "Rectal palpation, gastric intubation and abdominocentesis";
+    const early = await lookupExam(query);
+    const late = await lookupExam(query, "laboratory");
+    const temp = await lookupExam("Rectal temperature");
+    expect(early.items).toEqual([]);
+    expect(early.blockedByStage).toHaveLength(3);
+    expect(itemText(late.items)).toMatch(/unremarkable/i);
+    expect(itemText(late.items)).toMatch(/no reflux/i);
+    expect(itemText(late.items)).toMatch(/no fluid/i);
+    expect(late.items).toHaveLength(3);
+    expect(late.notRecorded).toEqual([]);
+    expect(itemText(temp.items)).toContain("38.1");
+    expect(temp.blockedByStage).toEqual([]);
+  });
+
+  it("does not confuse abdominal scintigraphy with an abdominal exam or tap", async () => {
+    const early = await lookupExam("Abdominal scintigraphy");
+    const late = await lookupExam("Abdominal scintigraphy", "laboratory");
+    expect(early.items).toEqual([]);
+    expect(early.blockedByStage).toContain("Scintigraphy");
+    expect(late.items).toEqual([]);
+    expect(late.notRecorded).toContain("Scintigraphy");
+  });
+
+  it("keeps named procedures independent on the nurse tool path", async () => {
+    const early = await lookupExam("abdominal palpation", "physical", "", "Gastric intubation");
+    expect(early.blockedByStage).toContain("Nasogastric intubation");
+    expect(early.items).toEqual([]);
+    const late = await lookupExam("nasogastric intubation", "laboratory");
+    expect(late.items).toHaveLength(1);
+    expect(itemText(late.items)).toMatch(/no reflux/i);
+    expect(itemText(late.items)).not.toMatch(/faeces|rectal|gut sounds|no fluid/i);
+  });
+
+  it("uses the same protein and lactate on biochemistry without releasing PCV", async () => {
+    const { items } = await lookupExam("Biochemistry", "laboratory");
+    expect(itemText(items)).toContain("83 g/L");
+    expect(itemText(items)).toContain("7.2 mmol/L");
+    expect(itemText(items)).not.toMatch(/\bPCV\b/i);
+    expect(new Set(items.map(i => i.panelId))).toEqual(new Set(["biochemistry::day_1"]));
+  });
+
+  it("uses the current specimen for a spoken bedside request even if the tool selected chemistry", async () => {
+    const { items, notRecorded } = await lookupExam("Biochemistry", "laboratory", "", "PCV, TP and lactate", 10);
+    expect(items).toHaveLength(3);
+    expect(new Set(items.map(i => i.panelId))).toEqual(new Set(["haematology::day_2"]));
+    expect(itemText(items)).toContain("5.3 mmol/L");
+    expect(notRecorded).toEqual([]);
+  });
+
+  it("does not fill in normal values for the bedside panel before sampling or a future visit", async () => {
+    const early = await lookupExam("PCV, TP and lactate");
+    expect(early.items).toEqual([]);
+    const later = await lookupExam("PCV, TP and lactate (Day 2)", "laboratory");
+    expect(later.items).toEqual([]);
+    expect(later.blockedByStage.join(" ")).toMatch(/Day 2/);
+  });
+
+  it("keeps the requested bedside trio under haematology", async () => {
+    const { items } = await lookupExam("PCV, TP and lactate", "laboratory");
+    expect(items).toHaveLength(3);
+    expect(new Set(items.map(i => i.panelId))).toEqual(new Set(["haematology::day_1"]));
+    expect(itemText(items)).toMatch(/48\s*%/);
+    expect(itemText(items)).toContain("83 g/L");
+    expect(itemText(items)).toContain("7.2 mmol/L");
+  });
+
   it("returns only the requested test block and never the other tests", async () => {
     const db = makeMockDb(makeStructuredCase());
     mockRequireUser.mockResolvedValue({ user: { id: "u-1" }, role: "student", supabase: db, adminSupabase: db });

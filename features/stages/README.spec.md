@@ -21,6 +21,8 @@ The system reads stage definitions from the database at runtime, falling back to
 
 ### Result Panel visits
 
+- A physical examination request for gut sounds or digital pulses reveals only the requested observation. Rectal palpation, nasogastric intubation and abdominocentesis require diagnostic access and a separate request. Rectal temperature remains a physical measurement.
+- An authored PCV, TP/TPP and lactate bedside panel appears together in Haematology. A separately requested chemistry panel may reuse protein and lactate from one unambiguous, unlocked bedside report for the same visit, unless the chemistry card supplies its own measurement.
 - After a learner continues past an active recheck notice, the Live Result Panel opens a new visit. Older results stay accessible in separate tabs. Future visits are hidden. The existing test sheets and All filter operate within the selected visit.
 - Authors may set a short student-facing `settings.result_visit_label` on the first active stage and each recheck notice. Defaults are Initial consultation and Recheck #1, #2 and so on. Use visit labels when several visits occur on the same day.
 - Repeated finding keys are distinct across visits. Dated reports with an explicit starting stage retain their original visit when reviewed later. Stage access rules and clinical values still come from the findings service. A new visit does not generate new measurements or choose an outcome.

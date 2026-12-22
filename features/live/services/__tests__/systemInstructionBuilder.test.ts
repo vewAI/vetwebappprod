@@ -132,6 +132,17 @@ describe("buildPersonaSystemInstruction", () => {
     expect(result.systemInstruction).not.toContain("210 umol/L");
   });
 
+  it("tells the nurse to defer procedures and withholds their authored values during the exam", () => {
+    const result = buildPersonaSystemInstruction({
+      caseItem: { ...caseItem, physicalExamFindings: "- Abdomen & GI: Gut sounds decreased. NGT has no reflux. Abdominocentesis yields no fluid.\n- Rectal palpation: Vault empty." },
+      stage: { ...stage, title: "Physical Examination", settings: { stage_type: "physical" } },
+      personaRoleKey: "veterinary-nurse",
+    });
+    expect(result.systemInstruction).toContain("Gut sounds decreased");
+    expect(result.systemInstruction).toContain("must wait until diagnostics");
+    expect(result.systemInstruction).not.toMatch(/no reflux|yields no fluid|vault empty/i);
+  });
+
   it("omits diagnostic findings from clinical data during history and physical exam stages", () => {
     const caseWithBoth: Case = {
       ...caseItem,

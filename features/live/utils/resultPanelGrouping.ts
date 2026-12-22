@@ -827,6 +827,13 @@ export function formatPanelTabLabel(panelId: string, panelTitle: string): string
   return panelTitle.trim() || "Results";
 }
 
+export function isBedsideBloodPanel(title: string): boolean {
+  const text = normToken(title);
+  return /\b(?:bedside|point of care|poc) blood panel\b/.test(text) ||
+    (/\b(?:pcv|packed cell volume)\b/.test(text) &&
+      /\b(?:tp|tpp|protein)\b/.test(text) && /\blactate\b/.test(text));
+}
+
 function classifyBaseFindingPanel(item: {
   label: string;
   source: "physical" | "diagnostic";
@@ -909,6 +916,11 @@ function classifyBaseFindingPanel(item: {
 
   // 2. Explicit blood panel category headers
   if (catNorm) {
+    // A bedside specimen is a single report even though two of its analytes
+    // also appear in a routine chemistry profile.
+    if (isBedsideBloodPanel(catNorm)) {
+      return { id: "haematology", title: "Haematology", order: 1 };
+    }
     if (/\b(?:hematolog\w*|cbc|complete\s+blood\s+count|hemogram)\b/.test(catNorm)) {
       return { id: "haematology", title: "Haematology", order: 1 };
     }
