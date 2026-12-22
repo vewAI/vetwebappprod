@@ -110,6 +110,16 @@ function moveCaseKnowledgeBaseFields(body: Record<string, unknown>): Record<stri
   return next;
 }
 
+// The optional column is absent on older deployments. The editor replaces its
+// entire form with the save response, so writes must expose the same breed as GET.
+function withSavedBreed(row: Record<string, unknown>) {
+  if (typeof row.patient_breed === "string" && row.patient_breed.trim()) return row;
+  const settings = row.settings;
+  if (!settings || typeof settings !== "object" || !("patient_breed" in settings)) return row;
+  const breed = settings.patient_breed;
+  return { ...row, patient_breed: typeof breed === "string" ? breed.trim() || null : null };
+}
+
 function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknown> {
   const next = moveCaseKnowledgeBaseFields(
     moveStructuredFindingsFields(
@@ -131,8 +141,8 @@ function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknow
   delete next["structured_findings"];
 
   // patient_breed: normalize and mirror to settings so it is always preserved
-  if (next["patient_breed"] !== undefined && next["patient_breed"] !== "") {
-    const breedStr = String(next["patient_breed"]).trim();
+  if (next["patient_breed"] !== undefined) {
+    const breedStr = String(next["patient_breed"] ?? "").trim();
     next["patient_breed"] = breedStr || null;
     const currentSettings =
       typeof next["settings"] === "object" && next["settings"] !== null && !Array.isArray(next["settings"])
@@ -140,8 +150,6 @@ function normalizeCaseBody(body: Record<string, unknown>): Record<string, unknow
         : {};
     currentSettings.patient_breed = breedStr || null;
     next["settings"] = currentSettings;
-  } else if (next["patient_breed"] === "") {
-    next["patient_breed"] = null;
   }
 
   // estimated_time
@@ -234,10 +242,7 @@ export async function GET(req: Request) {
     }
     if (row && typeof row === "object") {
       const r = hydrateCasePersonaInstructionFields(row as Record<string, unknown>);
-      if (!r.patient_breed && r.settings && typeof r.settings === "object" && (r.settings as any).patient_breed) {
-        r.patient_breed = (r.settings as any).patient_breed;
-      }
-      return NextResponse.json([r]);
+      return NextResponse.json([withSavedBreed(r)]);
     }
     return NextResponse.json([row]);
   }
@@ -250,10 +255,7 @@ export async function GET(req: Request) {
   const rows = (Array.isArray(data) ? data : []).map((row) => {
     if (row && typeof row === "object") {
       const r = hydrateCasePersonaInstructionFields(row as Record<string, unknown>);
-      if (!r.patient_breed && r.settings && typeof r.settings === "object" && (r.settings as any).patient_breed) {
-        r.patient_breed = (r.settings as any).patient_breed;
-      }
-      return r;
+      return withSavedBreed(r);
     }
     return row;
   });
@@ -575,7 +577,8 @@ export async function POST(req: Request) {
       scheduleCasePersonaPortraitGeneration(supabase, getOpenAI(), insertedCase.id);
       scheduleCaseImageGeneration(supabase, getOpenAI(), insertedCase as Record<string, unknown>, { force: !insertedCase?.image_url });
     }
-    return NextResponse.json({ success: true, data });
+    const saved = Array.isArray(data) ? data.map(withSavedBreed) : data && withSavedBreed(data);
+    return NextResponse.json({ success: true, data: saved });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg || "Unknown error" }, { status: 500 });
@@ -616,7 +619,7 @@ export async function PUT(req: Request) {
       if (!updatedCase) {
         return NextResponse.json({ error: `Case with id "${body.id}" not found` }, { status: 404 });
       }
-      return NextResponse.json({ success: true, data: updatedCase });
+      return NextResponse.json({ success: true, data: withSavedBreed(updatedCase) });
     }
 
     // Extract optional selected persona roles and custom personas before normalizeCaseBody strips UI-only keys
@@ -852,7 +855,7 @@ export async function PUT(req: Request) {
       }
     }
 
-    return NextResponse.json({ success: true, data: updatedCase });
+    return NextResponse.json({ success: true, data: withSavedBreed(updatedCase) });
   } catch (err: unknown) {
     console.error(`[cases PUT] Unhandled exception:`, err);
     const msg = err instanceof Error ? err.message : String(err);
