@@ -44,7 +44,10 @@ import {
 import { PERSONA_CLASS_BY_ID } from "@/features/personas/models/personaClass";
 import type { CaseMediaItem } from "@/features/cases/models/caseMedia";
 import { VerificationChatbot } from "@/features/case-intake/components/VerificationChatbot";
-import { AutoFillSuggestionsPanel } from "@/features/case-intake/components/AutoFillSuggestionsPanel";
+import {
+  AutoFillSuggestionsPanel,
+  resolveSelectedAutoFillValues,
+} from "@/features/case-intake/components/AutoFillSuggestionsPanel";
 import NurseIntroModal from "@/features/personas/components/NurseIntroModal";
 import { AnalysisLoadingOverlay } from "@/features/case-intake/components/AnalysisLoadingOverlay";
 import { caseVerificationService } from "@/features/case-intake/services/caseVerificationService";
@@ -146,6 +149,7 @@ export default function CaseEntryForm() {
   const [verificationResult, setVerificationResult] = useState<CaseVerificationResult | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isAutoFilling, setIsAutoFilling] = useState(false);
+  const autoFillInFlightRef = useRef(false);
   const [autoFillSuggestions, setAutoFillSuggestions] = useState<Record<string, string | null>>({});
   const [showAutoFillModal, setShowAutoFillModal] = useState(false);
   const [showVerificationChat, setShowVerificationChat] = useState(false);
@@ -644,6 +648,7 @@ export default function CaseEntryForm() {
   };
 
   const handleVerificationComplete = async () => {
+    if (autoFillInFlightRef.current) return;
     setShowVerificationChat(false);
     setSuccess("Verification complete. Data has been integrated into the form.");
 
@@ -671,6 +676,7 @@ export default function CaseEntryForm() {
     }
 
     // Request auto-fill suggestions from LLM
+    autoFillInFlightRef.current = true;
     setIsAutoFilling(true);
     try {
       console.log("[AUTO-FILL] Requesting suggestions for fields:", emptyFields);
@@ -691,44 +697,40 @@ export default function CaseEntryForm() {
       console.error("[AUTO-FILL] Error generating suggestions:", err);
       setError(`Could not generate suggestions: ${msg}`);
     } finally {
+      autoFillInFlightRef.current = false;
       setIsAutoFilling(false);
     }
   };
 
-  const handleAutoFillApply = (selectedFields: Record<string, boolean>) => {
-    // Apply only the selected suggestions to the form
-    console.log("[AUTO-FILL] Applying suggestions with selected fields:", selectedFields);
-    console.log("[AUTO-FILL] Current suggestions:", autoFillSuggestions);
+  const handleAutoFillApply = (
+    selectedFields: Record<string, boolean>,
+    editedSuggestions?: Record<string, string>,
+  ) => {
+    // Apply only the selected (and optionally edited) suggestions to the form
+    const resolvedValues = resolveSelectedAutoFillValues(
+      selectedFields,
+      editedSuggestions,
+      autoFillSuggestions,
+    );
 
-    setForm((prev) => {
-      const next = { ...prev };
-      let appliedCount = 0;
-
-      for (const [field, isSelected] of Object.entries(selectedFields)) {
-        if (isSelected) {
-          const suggestion = autoFillSuggestions[field];
-          // Check for non-null/undefined, not just truthy (to allow empty strings)
-          const hasSuggestion = suggestion !== null && suggestion !== undefined;
-          const content = hasSuggestion ? String(suggestion) : "";
-
-          console.log(`[AUTO-FILL] Field: ${field}, isSelected: ${isSelected}, hasSuggestion: ${hasSuggestion}, content length: ${content.length}`);
-
-          if (hasSuggestion && content.trim().length > 0) {
-            next[field as CaseFieldKey] = content;
-            console.log(`[AUTO-FILL] ✓ Applied ${field} (${content.length} chars)`);
-            appliedCount++;
-          } else {
-            console.warn(`[AUTO-FILL] ⚠ Skipped ${field} - no content (hasSuggestion=${hasSuggestion}, trimmed length=${content.trim().length})`);
-          }
-        }
+    const updates: Partial<Record<CaseFieldKey, string>> = {};
+    for (const [field, content] of Object.entries(resolvedValues)) {
+      if (isCaseFieldKey(field)) {
+        updates[field] = content;
       }
+    }
 
-      console.log(`[AUTO-FILL] Total fields applied: ${appliedCount}`);
-      return next;
-    });
+    const appliedCount = Object.keys(updates).length;
+    if (appliedCount > 0) {
+      setForm((prev) => ({ ...prev, ...updates }));
+    }
 
     setShowAutoFillModal(false);
-    setSuccess(`Suggestions applied to ${Object.values(selectedFields).filter(Boolean).length} fields. Review and save when ready.`);
+    setSuccess(
+      appliedCount > 0
+        ? `Suggestions applied to ${appliedCount} ${appliedCount === 1 ? "field" : "fields"}. Review and save when ready.`
+        : "No suggestions were applied.",
+    );
   };
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) {
@@ -1533,8 +1535,8 @@ Remain collaborative, use everyday language, and avoid offering your own medical
           <DialogHeader className="shrink-0">
             <DialogTitle>AI-Generated Field Suggestions</DialogTitle>
             <DialogDescription>
-              Review the AI suggestions for empty fields and select which ones to apply to your case. NO WORRIES! You&apos;ll be able to edit each field
-              afterwards so if in doubt leave them all checked and click on the button below.
+              Review or edit the AI suggestions for empty fields and untick any you do not want to apply. You can also continue editing every field
+              on the main form afterwards.
             </DialogDescription>
           </DialogHeader>
 
