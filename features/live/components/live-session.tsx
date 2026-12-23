@@ -38,8 +38,12 @@ import {
   extractEarlierDeferredTests,
   extractPendingVetRequestQuery,
   hasReceivedStageResultsFromNurse,
-  nurseInvitationId,
 } from "../utils/nurseHandover";
+import {
+  nextStageInvitationId,
+  resolvePersonaCueInvitation,
+  resolveStagePersonaMismatchCue,
+} from "../utils/liveGuidanceCues";
 import {
   buildClinicalLookupQueries,
   classifyFindingsResponseAction,
@@ -312,9 +316,9 @@ export function LiveSession({
     [currentStage, currentStagePermissions, hasClinicalDataTeam],
   );
   const awaitingNurseResultsRef = useRef(false);
-  const [acknowledgedInvite, setAcknowledgedInvite] = useState<string | null>(null);
-  const nurseInvite = isViewingVet && visiblePersonaRoles.includes("veterinary-nurse")
-    ? nurseInvitationId(live.messages, progress.currentStageIndex) : null;
+  const [acknowledgedPersonaCueIds, setAcknowledgedPersonaCueIds] = useState<Set<string>>(() => new Set());
+  const [acknowledgedNextStageInviteId, setAcknowledgedNextStageInviteId] = useState<string | null>(null);
+  const [dismissedAdvanceStageIndex, setDismissedAdvanceStageIndex] = useState<number | null>(null);
 
   // F5.4: Mobile drawer for the case progress sidebar (desktop keeps it fixed).
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -415,6 +419,7 @@ export function LiveSession({
       setStageSecondsLeft(nextDur);
       setStageTimeReachedHint(false);
       setShowAdvanceHint(false);
+      setDismissedAdvanceStageIndex(null);
     },
     [progress.stages, getStageDuration],
   );
@@ -1824,23 +1829,6 @@ export function LiveSession({
     progress.syncTurnCount(stageTurns);
   }, [live.messages, progress.currentStageIndex, progress]);
 
-  // Flash the advance hint: after 30s in the current stage and after every
-  // 2 user↔avatar interactions — the case must never stall.
-  const stageUserInteractions = live.messages.filter(
-    (m) => m.role === "user" && m.stageIndex === progress.currentStageIndex
-  ).length;
-  useEffect(() => {
-    const t = setTimeout(() => setShowAdvanceHint(true), 30_000);
-    return () => clearTimeout(t);
-  }, [progress.currentStageIndex]);
-  useEffect(() => {
-    if (stageUserInteractions > 0 && stageUserInteractions % 2 === 0) {
-      setShowAdvanceHint(true);
-      const t = setTimeout(() => setShowAdvanceHint(false), 6000);
-      return () => clearTimeout(t);
-    }
-  }, [stageUserInteractions]);
-
   // Semi-automatic stage swap: once the conversation is oriented to the next
   // stage AND the completion criteria are met, open the confirmation banner
   // so the student only presses "Yes, advance". Disabled on Tutor + Nurse cases
@@ -1955,6 +1943,14 @@ export function LiveSession({
 
   const handleCancelAdvance = useCallback(() => {
     setShowAdvanceConfirm(false);
+    setShowAdvanceHint(false);
+    setDismissedAdvanceStageIndex(progress.currentStageIndex);
+    const currentInvite = nextStage
+      ? nextStageInvitationId(live.messages, progress.currentStageIndex)
+      : null;
+    if (currentInvite) {
+      setAcknowledgedNextStageInviteId(currentInvite);
+    }
     // Staying in the current stage also works during overtime.
     if (isPausedRef.current) {
       isPausedRef.current = false;
@@ -1969,7 +1965,7 @@ export function LiveSession({
         void startMicIfInteractive();
       }
     }
-  }, [live, player, isMuted, setTextMode, startMicIfInteractive]);
+  }, [live, player, isMuted, setTextMode, startMicIfInteractive, nextStage, progress.currentStageIndex]);
 
   // MANUAL-ONLY STAGE TRANSITIONS: NLP intent detection still runs for
   // orientation hints and logging, but no longer auto-advances.
@@ -2105,12 +2101,18 @@ export function LiveSession({
   // P3.4: Stage advance with confirmation. In the LAST stage the button
   // finishes the case and opens the AI feedback instead.
   const handleAdvanceClick = useCallback(() => {
+    const currentInvite = nextStage
+      ? nextStageInvitationId(live.messages, progress.currentStageIndex)
+      : null;
+    if (currentInvite) {
+      setAcknowledgedNextStageInviteId(currentInvite);
+    }
     if (nextStage) {
       setShowAdvanceConfirm(true);
       return;
     }
     void handleEndSession();
-  }, [nextStage, handleEndSession]);
+  }, [nextStage, live.messages, progress.currentStageIndex, handleEndSession]);
 
   // Restart: complete the current attempt and reload so a fresh one starts.
   const handleRestartCase = useCallback(async () => {
@@ -2697,12 +2699,81 @@ export function LiveSession({
     });
   }, [persona?.roleKey, activePersonaKey, personaDirectory, visiblePersonaRoles]);
 
+  const personaCueTargets = useMemo(
+    () =>
+      visiblePersonaRoles.map((roleKey) => ({
+        roleKey,
+        label: getLivePersonaUiMeta(roleKey, personaDirectory[roleKey]).tabLabel,
+        displayName: personaDirectory[roleKey]?.displayName,
+      })),
+    [visiblePersonaRoles, personaDirectory],
+  );
+
+  const activePersonaCue = useMemo(() => {
+    const explicit = resolvePersonaCueInvitation({
+      messages: live.messages,
+      stageIndex: progress.currentStageIndex,
+      activePersonaRoleKey: activePersonaKey,
+      availablePersonas: personaCueTargets,
+    });
+    if (explicit && !acknowledgedPersonaCueIds.has(explicit.cueId)) {
+      return explicit;
+    }
+    return resolveStagePersonaMismatchCue({
+      stageIndex: progress.currentStageIndex,
+      stagePersonaRoleKey: defaultStagePersonaRole,
+      activePersonaRoleKey: activePersonaKey,
+      visiblePersonaRoles,
+      acknowledgedCueIds: acknowledgedPersonaCueIds,
+    });
+  }, [
+    live.messages,
+    progress.currentStageIndex,
+    activePersonaKey,
+    personaCueTargets,
+    acknowledgedPersonaCueIds,
+    defaultStagePersonaRole,
+    visiblePersonaRoles,
+  ]);
+
+  const activePersonaCueRole = activePersonaCue?.targetRoleKey ?? null;
+
+  const nextStageInvite = useMemo(() => {
+    if (!nextStage || awaitingNurseResults) return null;
+    return nextStageInvitationId(live.messages, progress.currentStageIndex);
+  }, [nextStage, awaitingNurseResults, live.messages, progress.currentStageIndex]);
+
+  const hasUnacknowledgedNextStageInvite = Boolean(
+    nextStageInvite && nextStageInvite !== acknowledgedNextStageInviteId,
+  );
+  const advanceDismissedForStage = dismissedAdvanceStageIndex === progress.currentStageIndex;
+
+  const shouldShowAdvanceHint = Boolean(
+    nextStage &&
+      !awaitingNurseResults &&
+      !activePersonaCueRole &&
+      (hasUnacknowledgedNextStageInvite ||
+        showAdvanceConfirm ||
+        (!advanceDismissedForStage &&
+          (stageTimeReachedHint ||
+            showAdvanceHint ||
+            stageEval?.status === "ready" ||
+            (stageOriented && progress.canAdvance)))),
+  );
+
   const handleSelectPersona = useCallback(
     (roleKey: LivePersonaRoleKey) => {
-      if (roleKey === persona?.roleKey) return; // already active
+      if (activePersonaCue && activePersonaCue.targetRoleKey === roleKey) {
+        setAcknowledgedPersonaCueIds((prev) => {
+          const next = new Set(prev);
+          next.add(activePersonaCue.cueId);
+          return next;
+        });
+      }
+      if (roleKey === activePersonaKey && roleKey === persona?.roleKey) return; // already active
       setActivePersonaRole(roleKey);
     },
-    [persona?.roleKey]
+    [activePersonaKey, persona?.roleKey, activePersonaCue]
   );
 
   const waveformMode = live.isSpeaking
@@ -2836,11 +2907,9 @@ export function LiveSession({
         <div className="flex-shrink-0 px-4 pt-2">
           <PersonaTabs
             activePersona={activePersonaKey}
-            cueNurse={Boolean(nurseInvite && nurseInvite !== acknowledgedInvite)}
-            onChange={(key) => {
-              if (key === "veterinary-nurse" && nurseInvite) setAcknowledgedInvite(nurseInvite);
-              setActivePersonaRole(key);
-            }}
+            cueNurse={activePersonaCueRole === "veterinary-nurse"}
+            cuedPersona={activePersonaCueRole}
+            onChange={handleSelectPersona}
             extendedTabs={extendedTabs}
             className="mb-2"
           />
@@ -2990,7 +3059,8 @@ export function LiveSession({
             textInput={textInput}
             canAdvance={canAdvanceEval}
             isMuted={isMuted}
-            showAdvanceHint={showAdvanceHint}
+            showAdvanceHint={shouldShowAdvanceHint}
+            cuedPersonaRole={activePersonaCueRole}
             elapsedTime={timerDisplay?.text}
             stageSecondsLeft={effectiveStageSecondsLeft}
             timerMode={stageTimerMode}

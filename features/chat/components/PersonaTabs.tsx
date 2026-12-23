@@ -1,8 +1,8 @@
 "use client";
 
 import React from "react";
-import { ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { GuidanceArrow } from "@/features/live/components/guidance-arrow";
 
 export type LivePersonaKey = string;
 
@@ -21,19 +21,34 @@ export type PersonaTabsProps = {
   extendedTabs?: PersonaTabDef[];
   className?: string;
   cueNurse?: boolean;
+  /** General persona cue role key (e.g. "veterinary-nurse", "owner", "veterinarian"). */
+  cuedPersona?: string | null;
 };
+
+function getPersonaTabCueAnnouncement(tab: PersonaTabDef): string {
+  if (tab.key === "veterinary-nurse") {
+    return "Select the Nurse tab to collect results.";
+  }
+  if (tab.key === "owner") {
+    return "Select the Owner tab.";
+  }
+  return `Select the ${tab.label} tab.`;
+}
 
 export const PersonaTabs: React.FC<PersonaTabsProps> = ({
   activePersona,
   onChange,
   extendedTabs,
   cueNurse,
+  cuedPersona,
   className,
 }) => {
   const tabs: PersonaTabDef[] = extendedTabs ?? [
     { key: "owner", label: "OWNER" },
     { key: "veterinary-nurse", label: "NURSE" },
   ];
+
+  const effectiveCuedKey = cuedPersona ?? (cueNurse ? "veterinary-nurse" : null);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -59,14 +74,14 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
       id="persona-tabs"
       role="tablist"
       aria-label="Persona tabs"
-      className={cn("flex flex-wrap gap-2 mb-4", className)}
+      className={cn("flex flex-wrap items-center gap-2 mb-4", className)}
       onKeyDown={handleKeyDown}
       tabIndex={0}
     >
       {tabs.map((tab) => {
         const isActive = activePersona === tab.key;
         const isDisabled = tab.disabled && !isActive;
-        const showCue = cueNurse && tab.key === "veterinary-nurse" && !isActive && !isDisabled;
+        const showCue = Boolean(effectiveCuedKey) && tab.key === effectiveCuedKey && !isActive && !isDisabled;
 
         return (
           <button
@@ -79,10 +94,12 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
             disabled={isDisabled}
             title={isDisabled ? tab.disabledReason : undefined}
             className={cn(
-              "relative px-3 py-1 rounded-md transition-all",
-              showCue && "ring-2 ring-red-500 ring-offset-1",
+              "relative inline-flex items-center px-3 py-1 rounded-md transition-all",
+              showCue &&
+                "ring-2 ring-red-600 ring-offset-2 bg-red-50 text-red-900 font-semibold dark:bg-red-950/60 dark:text-red-100",
               isActive && "bg-blue-600 text-white",
-              !isActive && !isDisabled && "bg-muted hover:bg-muted/80 cursor-pointer",
+              !isActive && !isDisabled && !showCue && "bg-muted hover:bg-muted/80 cursor-pointer",
+              !isActive && !isDisabled && showCue && "hover:bg-red-100 dark:hover:bg-red-950/80 cursor-pointer",
               isDisabled && "bg-muted/50 text-muted-foreground cursor-not-allowed opacity-60"
             )}
             onClick={() => {
@@ -92,9 +109,17 @@ export const PersonaTabs: React.FC<PersonaTabsProps> = ({
             }}
           >
             {showCue && (
-              <span role="status" className="mr-1 inline-flex align-middle text-red-600 dark:text-red-400">
-                <ArrowRight aria-hidden="true" strokeWidth={3} className="h-5 w-5 motion-safe:animate-[pulse_1s_ease-in-out_3]" />
-                <span className="sr-only">Select the Nurse tab to collect results.</span>
+              <span
+                role="status"
+                data-testid={`persona-tab-guidance-arrow-${tab.key}`}
+                className="mr-2 inline-flex items-center align-middle"
+              >
+                <GuidanceArrow
+                  direction="right"
+                  tone="red"
+                  className="motion-safe:animate-pulse"
+                />
+                <span className="sr-only">{getPersonaTabCueAnnouncement(tab)}</span>
               </span>
             )}
             {tab.label}

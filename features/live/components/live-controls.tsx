@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Mic, MicOff, Send, SkipForward, PhoneOff, Volume2, VolumeX, Hand, Pause, Play, Clock, ChevronLeft, ChevronRight } from "lucide-react";
 import type { LiveSessionStatus } from "../types";
 import { StageAdvanceHint } from "./stage-advance-hint";
+import { GuidanceArrow } from "./guidance-arrow";
 import { PersonaButton } from "@/features/chat/components/PersonaButton";
 
 import type { StageTimerMode } from "@/features/stages/utils/stageTimer";
@@ -24,6 +25,23 @@ function getSwitchPersonaCallout(roleKey: LivePersonaRoleKey, label?: string): s
     default: {
       const cleanLabel = (label ?? "").trim();
       return cleanLabel ? `Click to talk to ${cleanLabel}` : "Click to switch persona";
+    }
+  }
+}
+
+function getClickPersonaHintLabel(roleKey: LivePersonaRoleKey, label?: string): string {
+  switch (roleKey) {
+    case "veterinary-nurse":
+      return "Click Nurse";
+    case "owner":
+      return "Click Owner";
+    case "veterinarian":
+      return "Click Vet";
+    case "lab-technician":
+      return "Click Lab Tech";
+    default: {
+      const cleanLabel = (label ?? "").trim();
+      return cleanLabel ? `Click ${cleanLabel}` : "Click here";
     }
   }
 }
@@ -66,6 +84,8 @@ type LiveControlsProps = {
   /** Optional planned total duration across all stages (e.g. "45:00"). */
   sessionTotalText?: string;
   personas: LivePersonaDef[];
+  /** Optional persona role key to highlight with a prominent ~1-inch guidance arrow. */
+  cuedPersonaRole?: LivePersonaRoleKey | null;
   onToggleMic: () => void;
   onSelectPersona: (roleKey: LivePersonaRoleKey) => void;
   onTextInputChange: (value: string) => void;
@@ -99,6 +119,7 @@ export function LiveControls({
   sessionElapsedText,
   sessionTotalText,
   personas,
+  cuedPersonaRole = null,
   onToggleMic,
   onSelectPersona,
   onTextInputChange,
@@ -184,32 +205,59 @@ export function LiveControls({
       <div className="flex w-full max-w-5xl flex-wrap items-center justify-center gap-2 sm:gap-4">
         {leftPersonas.length > 0 && (
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
-            {leftPersonas.map((persona) => (
-              <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
-                {!persona.isActive && personas.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectPersona(persona.roleKey)}
-                    data-testid={`switch-callout-${persona.roleKey}`}
-                    className="hidden sm:inline-flex max-w-[180px] items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            {leftPersonas.map((persona) => {
+              const isCued = Boolean(cuedPersonaRole && cuedPersonaRole === persona.roleKey && !persona.isActive);
+              return (
+                <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
+                  {!persona.isActive && personas.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectPersona(persona.roleKey)}
+                      data-testid={`switch-callout-${persona.roleKey}`}
+                      className={cn(
+                        "hidden sm:inline-flex max-w-[180px] items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        isCued
+                          ? "border-red-500 bg-red-50 text-red-800 font-semibold hover:bg-red-100 dark:border-red-400 dark:bg-red-950/60 dark:text-red-100"
+                          : "border-border bg-muted/70 text-muted-foreground hover:border-primary/50 hover:bg-primary/10 hover:text-foreground",
+                      )}
+                    >
+                      <span className="truncate">{getSwitchPersonaCallout(persona.roleKey, persona.label)}</span>
+                      <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    </button>
+                  )}
+                  <div
+                    className={cn(
+                      "relative flex flex-col items-center",
+                      isCued && "rounded-xl bg-red-50/70 p-1 ring-2 ring-red-600 ring-offset-2 dark:bg-red-950/30 dark:ring-red-400",
+                    )}
                   >
-                    <span className="truncate">{getSwitchPersonaCallout(persona.roleKey, persona.label)}</span>
-                    <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  </button>
-                )}
-                <PersonaButton
-                  roleKey={persona.roleKey}
-                  label={persona.label}
-                  portraitUrl={persona.portraitUrl}
-                  fallbackText={persona.fallbackText}
-                  isActive={persona.isActive}
-                  onClick={() => onSelectPersona(persona.roleKey)}
-                  testId={`live-persona-${persona.roleKey}`}
-                  align="end"
-                  compact
-                />
-              </div>
-            ))}
+                    {isCued && (
+                      <div
+                        role="status"
+                        data-testid={`persona-guidance-arrow-${persona.roleKey}`}
+                        className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 flex -translate-x-1/2 flex-col items-center gap-1 motion-safe:animate-bounce"
+                      >
+                        <span className="whitespace-nowrap rounded-full border border-red-700/60 bg-red-600 px-3 py-1 text-xs font-semibold text-white shadow-md dark:border-red-300/60 dark:bg-red-500">
+                          {getClickPersonaHintLabel(persona.roleKey, persona.label)}
+                        </span>
+                        <GuidanceArrow direction="down" tone="red" />
+                      </div>
+                    )}
+                    <PersonaButton
+                      roleKey={persona.roleKey}
+                      label={persona.label}
+                      portraitUrl={persona.portraitUrl}
+                      fallbackText={persona.fallbackText}
+                      isActive={persona.isActive}
+                      onClick={() => onSelectPersona(persona.roleKey)}
+                      testId={`live-persona-${persona.roleKey}`}
+                      align="end"
+                      compact
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -250,34 +298,60 @@ export function LiveControls({
 
         {rightPersonas.length > 0 && (
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
-            {rightPersonas.map((persona) =>
-              persona ? (
+            {rightPersonas.map((persona) => {
+              if (!persona) return null;
+              const isCued = Boolean(cuedPersonaRole && cuedPersonaRole === persona.roleKey && !persona.isActive);
+              return (
                 <div key={persona.roleKey} className="flex items-center gap-1.5 sm:gap-2">
-                  <PersonaButton
-                    roleKey={persona.roleKey}
-                    label={persona.label}
-                    portraitUrl={persona.portraitUrl}
-                    fallbackText={persona.fallbackText}
-                    isActive={persona.isActive}
-                    onClick={() => onSelectPersona(persona.roleKey)}
-                    testId={`live-persona-${persona.roleKey}`}
-                    align="start"
-                    compact
-                  />
+                  <div
+                    className={cn(
+                      "relative flex flex-col items-center",
+                      isCued && "rounded-xl bg-red-50/70 p-1 ring-2 ring-red-600 ring-offset-2 dark:bg-red-950/30 dark:ring-red-400",
+                    )}
+                  >
+                    {isCued && (
+                      <div
+                        role="status"
+                        data-testid={`persona-guidance-arrow-${persona.roleKey}`}
+                        className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 flex -translate-x-1/2 flex-col items-center gap-1 motion-safe:animate-bounce"
+                      >
+                        <span className="whitespace-nowrap rounded-full border border-red-700/60 bg-red-600 px-3 py-1 text-xs font-semibold text-white shadow-md dark:border-red-300/60 dark:bg-red-500">
+                          {getClickPersonaHintLabel(persona.roleKey, persona.label)}
+                        </span>
+                        <GuidanceArrow direction="down" tone="red" />
+                      </div>
+                    )}
+                    <PersonaButton
+                      roleKey={persona.roleKey}
+                      label={persona.label}
+                      portraitUrl={persona.portraitUrl}
+                      fallbackText={persona.fallbackText}
+                      isActive={persona.isActive}
+                      onClick={() => onSelectPersona(persona.roleKey)}
+                      testId={`live-persona-${persona.roleKey}`}
+                      align="start"
+                      compact
+                    />
+                  </div>
                   {!persona.isActive && personas.length > 1 && (
                     <button
                       type="button"
                       onClick={() => onSelectPersona(persona.roleKey)}
                       data-testid={`switch-callout-${persona.roleKey}`}
-                      className="hidden sm:inline-flex max-w-[180px] items-center gap-1 rounded-full border border-border bg-muted/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className={cn(
+                        "hidden sm:inline-flex max-w-[180px] items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        isCued
+                          ? "border-red-500 bg-red-50 text-red-800 font-semibold hover:bg-red-100 dark:border-red-400 dark:bg-red-950/60 dark:text-red-100"
+                          : "border-border bg-muted/70 text-muted-foreground hover:border-primary/50 hover:bg-primary/10 hover:text-foreground",
+                      )}
                     >
                       <ChevronLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
                       <span className="truncate">{getSwitchPersonaCallout(persona.roleKey, persona.label)}</span>
                     </button>
                   )}
                 </div>
-              ) : null,
-            )}
+              );
+            })}
           </div>
         )}
       </div>
