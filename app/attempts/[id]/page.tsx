@@ -156,6 +156,7 @@ export default function ViewAttemptPage() {
       setCase(null);
       setSession(null);
       setMessages([]);
+      setActiveTab("conversation");
       setFeedback([]);
       setStudentProfile(null);
       setProfessorProfile(null);
@@ -186,7 +187,11 @@ export default function ViewAttemptPage() {
 
         setAttempt(body.attempt);
         setCase(body.case ? mapDbCaseToCase(body.case) : null);
-        setMessages(Array.isArray(body.messages) ? body.messages : []);
+        const dialogue = (Array.isArray(body.messages) ? body.messages : []).filter(
+          message => message.role !== "system" && message.content?.trim()
+        );
+        setMessages(dialogue);
+        setActiveTab(dialogue.length ? "conversation" : "feedback");
         setFeedback(Array.isArray(body.feedback) ? body.feedback : []);
         setStudentProfile(body.studentProfile ?? null);
 
@@ -241,8 +246,7 @@ export default function ViewAttemptPage() {
 
   // When user opens the Feedback tab, mark feedback as read for this student
   useEffect(() => {
-    if (activeTab !== "feedback") return;
-    if (!attempt) return;
+    if (isLoading || activeTab !== "feedback" || !attempt || attempt.userId !== user?.id) return;
     if (!unreadFeedbackCount || unreadFeedbackCount === 0) return;
 
     // mark as read (best-effort)
@@ -261,7 +265,7 @@ export default function ViewAttemptPage() {
         console.error("Failed to mark feedback read:", err);
       }
     })();
-  }, [activeTab, attempt, unreadFeedbackCount]);
+  }, [activeTab, attempt, unreadFeedbackCount, isLoading, user?.id]);
 
   // Format date
   const formatDate = (dateString?: string) => {
@@ -344,6 +348,12 @@ export default function ViewAttemptPage() {
   const canContinueAttempt = attempt.completionStatus === "in_progress" && user?.id === attempt.userId && !sessionEndedInProgress;
   const isGroupMember = user?.id === attempt.userId || attempt.isCollaborator === true;
   const canFollowLive = attempt.isCollaborator === true && attempt.completionStatus === "in_progress";
+  const hasTranscript = messages.length > 0;
+  const hasFeedback = !!(feedback.length || attempt.overallFeedback || attempt.professorFeedback);
+  // The saved position is the active stage. Ending early must not reveal later titles.
+  const position = Number.isInteger(attempt.lastStageIndex) && attempt.lastStageIndex >= 0 ? attempt.lastStageIndex : 0;
+  const completedCount = position + (attempt.completionStatus === "completed" ? 1 : 0);
+  const reviewStages = isStaff ? stages : stages.slice(0, completedCount);
   const studentEmail = studentProfile?.email?.trim() || null;
   const studentLabel = isStaff ? studentEmail || studentProfile?.fullName?.trim() || "—" : studentProfile?.fullName?.trim() || studentEmail || "—";
   const professorLabel = professorProfile?.fullName?.trim() || professorProfile?.email || session?.createdByName || "—";
@@ -373,7 +383,7 @@ export default function ViewAttemptPage() {
             {attempt.isCollaborator && studentProfile?.fullName && (
               <span className="text-sm text-muted-foreground">Shared by {studentProfile.fullName}</span>
             )}
-            {isGroupMember && <GroupAttemptButton attemptId={attempt.id} label="Group code" variant="outline" />}
+            {isGroupMember && <GroupAttemptButton attemptId={attempt.id} label="Share code & QR" variant="default" />}
           </div>
         )}
       </header>
@@ -442,6 +452,9 @@ export default function ViewAttemptPage() {
                 {attempt.completionStatus === "completed" ? "Completed" : attempt.completionStatus === "in_progress" ? "In Progress" : "Abandoned"}
               </Badge>
             </InfoRow>
+            {hasTranscript && attempt.completionStatus === "in_progress" && (
+              <InfoRow label="Current stage">Stage {position + 1}</InfoRow>
+            )}
             <InfoRow label="Started">{formatDate(attempt.createdAt)}</InfoRow>
             <InfoRow label="Completed">{attempt.completedAt ? formatDate(attempt.completedAt) : "—"}</InfoRow>
             <InfoRow label="Time spent">{formatTimeSpent(attempt.timeSpentSeconds)}</InfoRow>
@@ -495,20 +508,25 @@ export default function ViewAttemptPage() {
         {attemptCase ? <CaseCard key={attemptCase.id} caseItem={attemptCase} href={caseHref(attemptCase.id, isStaff)} /> : <div />}
       </div>
 
-      <div className="rounded-2xl border border-gray-200 bg-white px-5 py-5 sm:px-6 sm:py-6 dark:border-gray-800 dark:bg-white/[0.03]">
-        <DefaultTabs
-          items={[
-            { id: "conversation", label: "Conversation" },
-            { id: "feedback", label: "Feedback", badge: unreadFeedbackCount > 0 ? unreadFeedbackCount : undefined },
-          ]}
-          value={activeTab}
-          onChange={setActiveTab}
-        >
-          {activeTab === "conversation" && <AttemptConversationTab messages={messages} stages={stages} createdAt={attempt.createdAt} />}
-
-          {activeTab === "feedback" && <AttemptFeedbackTab attempt={attempt} feedback={feedback} stages={stages} />}
-        </DefaultTabs>
-      </div>
+      {(hasTranscript || hasFeedback) && (
+        <div className="rounded-2xl border border-gray-200 bg-white px-5 py-5 sm:px-6 sm:py-6 dark:border-gray-800 dark:bg-white/[0.03]">
+          <DefaultTabs
+            items={[
+              ...(hasTranscript ? [{ id: "conversation" as const, label: "Transcript" }] : []),
+              { id: "feedback", label: "Feedback", badge: unreadFeedbackCount > 0 ? unreadFeedbackCount : undefined },
+            ]}
+            value={activeTab}
+            onChange={setActiveTab}
+          >
+            {activeTab === "conversation" && (
+              <AttemptConversationTab messages={messages} stages={reviewStages} createdAt={attempt.createdAt} />
+            )}
+            {activeTab === "feedback" && (
+              <AttemptFeedbackTab attempt={attempt} feedback={feedback} stages={reviewStages} />
+            )}
+          </DefaultTabs>
+        </div>
+      )}
     </div>
   );
 }

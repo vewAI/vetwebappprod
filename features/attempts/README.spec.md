@@ -39,7 +39,8 @@ Write routes (`DELETE /api/attempts`, `PATCH /api/live/session`, feedback, progr
 
 - `/live/[id]`: compact **Group** button (popover: code + Copy, QR of `<origin>/join-attempt?code=CODE`, live teammate count/list, refreshed every 8 s while open and 30 s while closed).
 - `/live/[id]?attempt=ID` opened by a teammate: read-only follow view (`LiveFollowView`) polling the transcript every 4 s, with Notes and a link to the review; it stops polling when the attempt ends.
-- `/attempts/[id]`: Group Attempt badge, **Group code** popover for owner and teammates, **Follow live session** for teammates while in progress.
+- `/attempts/[id]`: Group Attempt badge, **Share code & QR** for the owner and joined teammates, **Follow live session** for teammates while in progress.
+- Attempt review shows **Transcript** only after recorded dialogue. Stage filters cover only stages with dialogue. Students see their current stage number and only completed stage names, including when an attempt ends early. Feedback remains available independently.
 - `/join-attempt`: protected; a signed-out visitor is sent to login and returned with `?code=` preserved (`features/auth/utils/pendingRedirect.ts`, 30-minute window). Joining redirects to `/live/[caseId]?attempt=ID` when in progress, otherwise `/attempts/ID`.
 - `/attempts` and the student dashboard: **Join Group Attempt** button and a subtle **Group Attempt** badge.
 

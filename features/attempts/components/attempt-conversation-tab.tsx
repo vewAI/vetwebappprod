@@ -27,14 +27,7 @@ export function AttemptConversationTab({
   const [selectedStage, setSelectedStage] = useState<StageFilterValue>("all");
 
   const stageDefinitions = useMemo(() => {
-    if (stages && stages.length > 0) {
-      return stages.map((stage, index) => ({
-        index,
-        label: stage.title || `Stage ${index + 1}`,
-      }));
-    }
-
-    // Fallback: infer stages from messages
+    // Transcript filters should never advertise stages with no recorded dialogue.
     const indices = Array.from(
       new Set(
         messages
@@ -49,7 +42,7 @@ export function AttemptConversationTab({
 
     return indices.map((index) => ({
       index,
-      label: `Stage ${index + 1}`,
+      label: stages[index]?.title || `Stage ${index + 1}`,
     }));
   }, [messages, stages]);
 
@@ -67,7 +60,7 @@ export function AttemptConversationTab({
   return (
     <div className="flex flex-col md:flex-row gap-6">
       {/* Stage navigation - desktop */}
-      <aside className="hidden md:flex md:w-56 flex-col gap-2 border-r pr-4">
+      {stageDefinitions.length > 1 && <aside className="hidden md:flex md:w-56 flex-col gap-2 border-r pr-4">
         <div className="text-xs font-semibold uppercase text-muted-foreground mb-1">
           Stages
         </div>
@@ -99,11 +92,11 @@ export function AttemptConversationTab({
         <div className="mt-4 text-[11px] text-muted-foreground">
           Started {new Date(createdAt).toLocaleString()}
         </div>
-      </aside>
+      </aside>}
 
       <div className="flex-1 space-y-4">
         {/* Stage navigation - mobile */}
-        <div className="md:hidden mb-2">
+        {stageDefinitions.length > 1 && <div className="md:hidden mb-2">
           <div className="text-xs font-semibold uppercase text-muted-foreground mb-1">
             Stage
           </div>
@@ -125,7 +118,7 @@ export function AttemptConversationTab({
               ))}
             </SelectContent>
           </Select>
-        </div>
+        </div>}
 
         {!hasMessages ? (
           <p className="text-center py-8 border rounded-lg text-sm text-muted-foreground">
