@@ -38,6 +38,8 @@ export interface SessionAttemptRow {
   timeSpentSeconds: number;
   studentName?: string;
   studentEmail?: string;
+  isGroupAttempt?: boolean;
+  isCollaborator?: boolean;
 }
 
 export function deriveStatus(

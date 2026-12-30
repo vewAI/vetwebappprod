@@ -22,11 +22,18 @@ export async function GET(req: Request) {
   const userId = auth.user.id;
 
   try {
+    const url = new URL(req.url);
+    const caseIdParam = url.searchParams.get("caseId")?.trim() || undefined;
+
     const sharedIds = await listCollaboratedAttemptIds(admin, userId);
     const [owned, shared] = await Promise.all([
-      selectAttemptSummaryRows(admin, { userId }, MAX_ATTEMPTS),
+      selectAttemptSummaryRows(admin, { userId, ...(caseIdParam ? { caseId: caseIdParam } : {}) }, MAX_ATTEMPTS),
       sharedIds.length > 0
-        ? selectAttemptSummaryRows(admin, { attemptIds: sharedIds }, MAX_ATTEMPTS)
+        ? selectAttemptSummaryRows(
+            admin,
+            { attemptIds: sharedIds, ...(caseIdParam ? { caseId: caseIdParam } : {}) },
+            MAX_ATTEMPTS,
+          )
         : Promise.resolve({ data: [], error: null }),
     ]);
     if (owned.error) {

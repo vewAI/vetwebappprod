@@ -3,6 +3,7 @@ import { requireUser } from "@/app/api/_lib/auth";
 import { getSupabaseAdminClient } from "@/lib/supabase-admin";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
 import { countCollaboratorsByAttempt } from "@/app/api/_lib/attemptGroup";
+import { loadStudentCaseAttemptQuota } from "@/app/api/_lib/attemptQuota";
 import {
   transformAttempt,
   transformFeedback,
@@ -91,6 +92,21 @@ export async function GET(
     const collaboratorCount =
       (await countCollaboratorsByAttempt(adminClient, [attemptId])).get(attemptId) ?? 0;
 
+    let caseHasGeneratedFeedback = false;
+    try {
+      const quota = await loadStudentCaseAttemptQuota({
+        supabase: adminClient,
+        adminSupabase: adminClient,
+        userId: user.id,
+        role,
+        caseId: attemptRow.case_id,
+        sessionId: typeof attemptRow.session_id === "string" ? attemptRow.session_id : null,
+      });
+      caseHasGeneratedFeedback = quota.hasCompletedWithFeedback;
+    } catch {
+      caseHasGeneratedFeedback = false;
+    }
+
     return NextResponse.json({
       attempt: {
         ...transformAttempt(attemptRow),
@@ -103,6 +119,7 @@ export async function GET(
       feedback: attemptRow?.attempt_feedback?.map(transformFeedback) ?? [],
       case: caseRow ?? null,
       studentProfile,
+      caseHasGeneratedFeedback,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

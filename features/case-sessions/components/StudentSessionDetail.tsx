@@ -54,7 +54,9 @@ export function StudentSessionDetail({ sessionId }: Props) {
   }
 
   const status = deriveStatus(session);
-  const myAttempts = user?.id ? attempts.filter((attempt) => attempt.userId === user.id) : attempts;
+  const myAttempts = user?.id
+    ? attempts.filter((attempt) => attempt.userId === user.id || attempt.isCollaborator === true)
+    : attempts;
   const limit = session.attemptLimitPerStudent;
   const remaining = limit == null || limit <= 0 ? null : Math.max(0, limit - myAttempts.length);
   const canStart = status === "active" && remaining !== 0;

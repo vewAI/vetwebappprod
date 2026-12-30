@@ -20,12 +20,13 @@ async function selectAttemptSummaries(userId: string, caseId?: string) {
 }
 
 /** Own attempts plus group attempts the user joined; null when the API is unavailable. */
-async function fetchUserAttemptsFromApi(): Promise<AttemptSummary[] | null> {
+async function fetchUserAttemptsFromApi(caseId?: string): Promise<AttemptSummary[] | null> {
   try {
     const token = await getAccessToken();
     if (!token) return null;
     const headers = await buildAuthHeaders({ Accept: "application/json" }, token);
-    const res = await fetch("/api/attempts", { headers });
+    const query = caseId ? `?caseId=${encodeURIComponent(caseId)}` : "";
+    const res = await fetch(`/api/attempts${query}`, { headers, cache: "no-store" });
     if (!res.ok) return null;
     const json = (await res.json()) as { attempts?: AttemptSummary[] };
     return Array.isArray(json.attempts) ? json.attempts : null;
@@ -59,13 +60,16 @@ export async function getUserAttempts(): Promise<AttemptSummary[]> {
   }
 }
 
-// Get attempts for a specific case
+// Get attempts for a specific case, including group attempts the user joined
 export async function getAttemptsByCase(caseId: string): Promise<AttemptSummary[]> {
   try {
     const {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return [];
+
+    const viaApi = await fetchUserAttemptsFromApi(caseId);
+    if (viaApi) return viaApi;
 
     const { data, error } = await selectAttemptSummaries(user.id, caseId);
 

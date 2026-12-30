@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/app/api/_lib/auth";
+import { countCollaboratorsByAttempt, listCollaboratedAttemptIds } from "@/app/api/_lib/attemptGroup";
+import { loadStudentCaseAttemptQuota } from "@/app/api/_lib/attemptQuota";
 import {
   accessCodesMatch,
   fetchCaseSessionRow,
@@ -10,6 +12,7 @@ import {
 import { deriveStatus } from "@/features/case-sessions/models/caseSession";
 import type { SessionAttemptRow } from "@/features/case-sessions/models/caseSession";
 import { transformAttempt } from "@/features/attempts/mappers/attempt-mappers";
+import { formatAttemptLimitBlockedMessage } from "@/features/attempts/utils/attemptLimit";
 
 type RouteContext = { params: Promise<{ sessionId: string }> };
 
@@ -49,20 +52,31 @@ export async function POST(request: Request, context: RouteContext) {
     return NextResponse.json({ error: "Invalid or missing access code" }, { status: 403 });
   }
 
-  const limit = row.attempt_limit_per_student;
-  if (limit != null && limit > 0) {
-    const { count, error: countErr } = await supabase
-      .from("attempts")
-      .select("id", { count: "exact", head: true })
-      .eq("session_id", sessionId)
-      .eq("user_id", auth.user.id);
-
-    if (countErr) {
-      return NextResponse.json({ error: countErr.message }, { status: 500 });
-    }
-    if ((count ?? 0) >= limit) {
-      return NextResponse.json({ error: "Attempt limit reached for this session" }, { status: 403 });
-    }
+  const quota = await loadStudentCaseAttemptQuota({
+    supabase,
+    adminSupabase: auth.adminSupabase,
+    userId: auth.user.id,
+    role: auth.role,
+    caseId: row.case_id,
+    sessionId,
+  });
+  if (quota.error) {
+    return NextResponse.json({ error: quota.error }, { status: 500 });
+  }
+  if (
+    quota.maxAttempts !== null &&
+    (quota.hasCompletedWithFeedback || quota.attemptsUsed >= quota.maxAttempts)
+  ) {
+    return NextResponse.json(
+      {
+        error: formatAttemptLimitBlockedMessage({
+          maxAttempts: quota.maxAttempts,
+          hasCompletedWithFeedback: quota.hasCompletedWithFeedback,
+        }),
+        code: "ATTEMPT_LIMIT_REACHED",
+      },
+      { status: 403 },
+    );
   }
 
   const title = `Attempt - ${new Date().toISOString()}`;
@@ -140,23 +154,59 @@ export async function GET(request: Request, context: RouteContext) {
     profiles?: { full_name?: string | null; email?: string | null } | null;
   };
 
-  const mapped: SessionAttemptRow[] = ((attempts ?? []) as unknown as AttemptJoinRow[]).map((a) => {
-    const prof = a.profiles;
-    const cs = String(a.completion_status ?? "in_progress");
-    const completionStatus = cs === "completed" ? ("completed" as const) : cs === "abandoned" ? ("abandoned" as const) : ("in_progress" as const);
-    return {
-      id: a.id,
-      userId: a.user_id,
-      caseId: a.case_id,
-      sessionId: a.session_id ?? null,
-      completionStatus,
-      createdAt: a.created_at,
-      completedAt: a.completed_at ?? undefined,
-      timeSpentSeconds: Number(a.time_spent_seconds ?? 0),
-      studentName: prof?.full_name ?? undefined,
-      studentEmail: prof?.email ?? undefined,
-    };
-  });
+  const ownedRows = (attempts ?? []) as unknown as AttemptJoinRow[];
+  const byId = new Map<string, { row: AttemptJoinRow; isCollaborator: boolean }>();
+  for (const a of ownedRows) {
+    byId.set(a.id, { row: a, isCollaborator: false });
+  }
+
+  // Include group attempts the viewer checked into for this session.
+  if (!isCreatorOrAdmin && auth.adminSupabase) {
+    const sharedIds = (await listCollaboratedAttemptIds(auth.adminSupabase, auth.user.id)).filter(
+      (id) => !byId.has(id),
+    );
+    if (sharedIds.length > 0) {
+      const { data: sharedRows } = await auth.adminSupabase
+        .from("attempts")
+        .select("id, user_id, case_id, session_id, completion_status, created_at, completed_at, time_spent_seconds")
+        .eq("session_id", sessionId)
+        .in("id", sharedIds)
+        .order("created_at", { ascending: false });
+      for (const a of (sharedRows ?? []) as unknown as AttemptJoinRow[]) {
+        if (!byId.has(a.id) && a.user_id !== auth.user.id) {
+          byId.set(a.id, { row: a, isCollaborator: true });
+        }
+      }
+    }
+  }
+
+  const allIds = [...byId.keys()];
+  const collaboratorCounts = auth.adminSupabase
+    ? await countCollaboratorsByAttempt(auth.adminSupabase, allIds)
+    : new Map<string, number>();
+
+  const mapped: SessionAttemptRow[] = [...byId.values()]
+    .sort((a, b) => (Date.parse(b.row.created_at ?? "") || 0) - (Date.parse(a.row.created_at ?? "") || 0))
+    .map(({ row: a, isCollaborator }) => {
+      const prof = a.profiles;
+      const cs = String(a.completion_status ?? "in_progress");
+      const completionStatus = cs === "completed" ? ("completed" as const) : cs === "abandoned" ? ("abandoned" as const) : ("in_progress" as const);
+      const isGroupAttempt = isCollaborator || (collaboratorCounts.get(a.id) ?? 0) > 0;
+      return {
+        id: a.id,
+        userId: a.user_id,
+        caseId: a.case_id,
+        sessionId: a.session_id ?? null,
+        completionStatus,
+        createdAt: a.created_at,
+        completedAt: a.completed_at ?? undefined,
+        timeSpentSeconds: Number(a.time_spent_seconds ?? 0),
+        studentName: prof?.full_name ?? undefined,
+        studentEmail: prof?.email ?? undefined,
+        isGroupAttempt,
+        isCollaborator,
+      };
+    });
 
   return NextResponse.json({ attempts: mapped });
 }

@@ -558,6 +558,7 @@ export default function LiveSessionPage() {
         attemptsUsed={session.attemptsUsed}
         maxAttempts={session.maxAttempts}
         hasCompletedWithFeedback={session.hasCompletedWithFeedback}
+        onGenerateFeedback={() => void handleSessionEnd(finalMessages)}
       />
     </>
   );

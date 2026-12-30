@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { GroupAttemptBadge } from "@/features/attempts/components/group-attempt";
 import { attemptViewHref } from "@/features/attempts/attemptViewHref";
 import { caseAttemptHref } from "@/features/case-selection/caseViewHref";
 import type { SessionAttemptRow } from "../models/caseSession";
@@ -67,18 +68,21 @@ export function MySessionAttemptsList({ attempts, attemptLimit, canResume }: Pro
                 {attempts.map((attempt) => (
                   <tr key={attempt.id} className="border-b border-muted">
                     <td className="py-2 pr-4">
-                      <Badge
-                        variant={
-                          attempt.completionStatus === "completed"
-                            ? "success"
-                            : attempt.completionStatus === "in_progress"
-                              ? "warning"
-                              : "destructive"
-                        }
-                        className={attempt.completionStatus === "abandoned" ? "text-white" : undefined}
-                      >
-                        {statusLabel(attempt.completionStatus)}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant={
+                            attempt.completionStatus === "completed"
+                              ? "success"
+                              : attempt.completionStatus === "in_progress"
+                                ? "warning"
+                                : "destructive"
+                          }
+                          className={attempt.completionStatus === "abandoned" ? "text-white" : undefined}
+                        >
+                          {statusLabel(attempt.completionStatus)}
+                        </Badge>
+                        {attempt.isGroupAttempt && <GroupAttemptBadge />}
+                      </div>
                     </td>
                     <td className="py-2 pr-4">{formatTimeSpent(attempt.timeSpentSeconds)}</td>
                     <td className="py-2 pr-4">{new Date(attempt.createdAt).toLocaleString()}</td>
@@ -87,7 +91,11 @@ export function MySessionAttemptsList({ attempts, attemptLimit, canResume }: Pro
                         <Link href={attempt.completionStatus === "in_progress" && canResume
                           ? caseAttemptHref(attempt.caseId, { attempt: attempt.id, session: attempt.sessionId })
                           : attemptViewHref(attempt.id, "session")}>
-                          {attempt.completionStatus === "in_progress" && canResume ? "Continue attempt" : "View"}
+                          {attempt.completionStatus === "in_progress" && canResume
+                            ? attempt.isCollaborator
+                              ? "Follow live"
+                              : "Continue attempt"
+                            : "View"}
                         </Link>
                       </Button>
                     </td>

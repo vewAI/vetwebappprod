@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { AlertTriangle, RotateCcw } from "lucide-react";
+import { AlertTriangle, RotateCcw, Sparkles } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -19,6 +19,10 @@ export type RestartCaseDialogProps = {
   attemptsUsed?: number | null;
   maxAttempts?: number | null;
   hasCompletedWithFeedback?: boolean;
+  /** True when conversation turns have been saved and feedback has not been generated yet. */
+  hasRecordedMessages?: boolean;
+  /** Optional action to end the attempt and generate feedback first instead of restarting. */
+  onGenerateFeedbackFirst?: () => void;
   isRestarting?: boolean;
   onConfirmRestart: () => void;
 };
@@ -29,6 +33,8 @@ export function RestartCaseDialog({
   attemptsUsed,
   maxAttempts,
   hasCompletedWithFeedback = false,
+  hasRecordedMessages = false,
+  onGenerateFeedbackFirst,
   isRestarting = false,
   onConfirmRestart,
 }: RestartCaseDialogProps) {
@@ -37,6 +43,9 @@ export function RestartCaseDialog({
     maxAttempts,
     hasCompletedWithFeedback,
   });
+  const offerFeedbackFirst = Boolean(
+    copy.canConfirm && hasRecordedMessages && !hasCompletedWithFeedback && onGenerateFeedbackFirst,
+  );
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !isRestarting && onOpenChange(nextOpen)}>
@@ -54,6 +63,15 @@ export function RestartCaseDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {offerFeedbackFirst && (
+          <div
+            data-testid="restart-case-saved-feedback-note"
+            className="rounded-md border border-emerald-500/40 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-950 dark:border-emerald-400/40 dark:bg-emerald-950/40 dark:text-emerald-100"
+          >
+            Your conversation so far is saved in <strong>My Attempts</strong>, but feedback has not been generated yet. Do you want to generate feedback first?
+          </div>
+        )}
+
         {copy.warning && (
           <div
             role="alert"
@@ -68,7 +86,7 @@ export function RestartCaseDialog({
           </div>
         )}
 
-        <DialogFooter className="gap-2 pt-2 sm:gap-2">
+        <DialogFooter className="flex-wrap gap-2 pt-2 sm:gap-2">
           <Button
             type="button"
             variant={copy.canConfirm ? "outline" : "default"}
@@ -77,6 +95,18 @@ export function RestartCaseDialog({
           >
             {copy.cancelLabel}
           </Button>
+          {offerFeedbackFirst && (
+            <Button
+              type="button"
+              onClick={onGenerateFeedbackFirst}
+              disabled={isRestarting}
+              className="bg-emerald-600 text-white hover:bg-emerald-700"
+              data-testid="restart-dialog-generate-feedback-btn"
+            >
+              <Sparkles className="mr-2 h-4 w-4" />
+              Generate feedback first
+            </Button>
+          )}
           {copy.canConfirm && copy.confirmLabel && (
             <Button
               type="button"
@@ -86,7 +116,7 @@ export function RestartCaseDialog({
               data-testid="confirm-restart-case-btn"
             >
               <RotateCcw className={isRestarting ? "mr-2 h-4 w-4 animate-spin" : "mr-2 h-4 w-4"} />
-              {isRestarting ? "Restarting…" : copy.confirmLabel}
+              {isRestarting ? "Restarting…" : offerFeedbackFirst ? "No, restart case" : copy.confirmLabel}
             </Button>
           )}
         </DialogFooter>

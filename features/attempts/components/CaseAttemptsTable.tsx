@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
+import { GroupAttemptBadge } from "@/features/attempts/components/group-attempt";
 import { SortHeader } from "@/features/navigation/components/sort-header";
 import { StickyTableContainer, Table, TableBody, TableCell, TableHeader, TableRow } from "@/features/navigation/components/table";
 import { useTableSort } from "@/features/navigation/hooks/useTableSort";
@@ -157,18 +158,21 @@ export function CaseAttemptsTable({
                         </TableCell>
                       )}
                       <TableCell className="px-5 py-4 text-start sm:px-6">
-                        <Badge
-                          variant={
-                            attempt.completionStatus === "completed"
-                              ? "success"
-                              : attempt.completionStatus === "in_progress"
-                                ? "warning"
-                                : "destructive"
-                          }
-                          className={attempt.completionStatus === "abandoned" ? "text-white" : undefined}
-                        >
-                          {statusLabel(attempt.completionStatus)}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={
+                              attempt.completionStatus === "completed"
+                                ? "success"
+                                : attempt.completionStatus === "in_progress"
+                                  ? "warning"
+                                  : "destructive"
+                            }
+                            className={attempt.completionStatus === "abandoned" ? "text-white" : undefined}
+                          >
+                            {statusLabel(attempt.completionStatus)}
+                          </Badge>
+                          {attempt.isGroupAttempt && <GroupAttemptBadge />}
+                        </div>
                       </TableCell>
                       <TableCell className="px-4 py-3 text-start text-theme-sm text-gray-500 dark:text-gray-400">
                         {formatAttemptDate(attempt.createdAt)}

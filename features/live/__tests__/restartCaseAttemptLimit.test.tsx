@@ -474,13 +474,47 @@ describe("Restart case UI: sidebar badge, confirmation dialog, and completion di
     expect(document.body.querySelector('[data-testid="confirm-restart-case-btn"]')).toBeNull();
   });
 
-  it("shows remaining attempts on CompletionDialog and disables Restart This Case once 2 of 2 are used", async () => {
+  it("offers Generate feedback first on RestartCaseDialog when conversation messages are saved", async () => {
+    const onConfirm = vi.fn();
+    const onGenerateFirst = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <RestartCaseDialog
+          open={true}
+          onOpenChange={vi.fn()}
+          attemptsUsed={1}
+          maxAttempts={2}
+          hasRecordedMessages={true}
+          onGenerateFeedbackFirst={onGenerateFirst}
+          onConfirmRestart={onConfirm}
+        />,
+      );
+    });
+
+    const note = document.body.querySelector('[data-testid="restart-case-saved-feedback-note"]');
+    expect(note?.textContent).toContain("saved in My Attempts");
+    expect(note?.textContent).toContain("Do you want to generate feedback first?");
+
+    const genBtn = document.body.querySelector(
+      '[data-testid="restart-dialog-generate-feedback-btn"]',
+    ) as HTMLButtonElement;
+    expect(genBtn).toBeTruthy();
+    await act(async () => {
+      genBtn.click();
+    });
+    expect(onGenerateFirst).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("shows remaining attempts on CompletionDialog and disables Restart This Case once 2 of 2 are used or feedback is generated", async () => {
+    // Attempt 1 without generated feedback yet: 1 attempt left
     await act(async () => {
       root.render(
         <CompletionDialog
           isOpen={true}
           onClose={vi.fn()}
-          feedback="<p>Well done</p>"
+          feedback=""
           isLoading={false}
           caseId="case-peggy"
           attemptsUsed={1}
@@ -499,7 +533,7 @@ describe("Restart case UI: sidebar badge, confirmation dialog, and completion di
         <CompletionDialog
           isOpen={true}
           onClose={vi.fn()}
-          feedback="<p>Well done</p>"
+          feedback=""
           isLoading={false}
           caseId="case-peggy"
           attemptsUsed={2}

@@ -102,6 +102,17 @@ describe("group attempts in history (GET /api/attempts)", () => {
     expect(attempts).toEqual([]);
   });
 
+  it("filters both owned and joined group attempts by ?caseId= for the case page", async () => {
+    const db = seed();
+    signIn(TEAMMATE, db);
+
+    const response = await listAttempts(authed("http://localhost/api/attempts?caseId=case-1"));
+    expect(response.status).toBe(200);
+    const { attempts } = (await response.json()) as { attempts: AttemptSummary[] };
+    expect(attempts.map((a) => a.id)).toEqual(["shared-attempt"]);
+    expect(attempts[0]).toMatchObject({ caseId: "case-1", isGroupAttempt: true, isCollaborator: true });
+  });
+
   it("still lists own attempts before the sharing migration is applied", async () => {
     const db = fakeSupabase(seed().tables, { failTables: ["attempt_collaborators"] });
     signIn(TEAMMATE, db);

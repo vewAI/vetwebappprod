@@ -396,6 +396,9 @@ export async function PATCH(req: Request) {
     }
     if (status) {
       updates.completion_status = status;
+      if (status === "completed") {
+        updates.completed_at = new Date().toISOString();
+      }
     }
 
     if (Object.keys(updates).length === 0) {

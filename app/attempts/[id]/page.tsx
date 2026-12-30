@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, type BreadcrumbItem } from "@/features/navigation/components/breadcrumb";
 import { DefaultTabs } from "@/features/navigation/components/tabs";
-import { Loader2, Trash2, ChevronRight, Info } from "lucide-react";
+import { Loader2, Trash2, ChevronRight, Info, Sparkles } from "lucide-react";
 import { getSession } from "@/features/case-sessions/services/caseSessionService";
 import { deriveStatus, type CaseSession } from "@/features/case-sessions/models/caseSession";
 import { getStagesForCase } from "@/features/stages/services/stageService";
@@ -25,6 +25,7 @@ import { GroupAttemptBadge, GroupAttemptButton } from "@/features/attempts/compo
 import { CaseCard } from "@/features/case-selection/components/case-card";
 import { caseAttemptHref, caseHref } from "@/features/case-selection/caseViewHref";
 import { buildAuthHeaders, getAccessToken } from "@/lib/auth-headers";
+import { hasGeneratedAttemptFeedback } from "@/features/attempts/utils/attemptLimit";
 
 function InfoRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -130,6 +131,9 @@ export default function ViewAttemptPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"conversation" | "feedback">("conversation");
   const [isDeleting, setIsDeleting] = useState(false);
+  const [caseHasGeneratedFeedback, setCaseHasGeneratedFeedback] = useState(false);
+  const [isGeneratingFeedback, setIsGeneratingFeedback] = useState(false);
+  const [feedbackGenerationError, setFeedbackGenerationError] = useState<string | null>(null);
   const [studentProfile, setStudentProfile] = useState<SimpleProfile | null>(null);
   const [professorProfile, setProfessorProfile] = useState<SimpleProfile | null>(null);
   const [session, setSession] = useState<CaseSession | null>(null);
@@ -158,6 +162,8 @@ export default function ViewAttemptPage() {
       setMessages([]);
       setActiveTab("conversation");
       setFeedback([]);
+      setCaseHasGeneratedFeedback(false);
+      setFeedbackGenerationError(null);
       setStudentProfile(null);
       setProfessorProfile(null);
 
@@ -175,6 +181,7 @@ export default function ViewAttemptPage() {
           feedback?: AttemptFeedback[];
           case?: Parameters<typeof mapDbCaseToCase>[0] | null;
           studentProfile?: SimpleProfile | null;
+          caseHasGeneratedFeedback?: boolean;
           error?: string;
         };
 
@@ -193,6 +200,10 @@ export default function ViewAttemptPage() {
         setMessages(dialogue);
         setActiveTab(dialogue.length ? "conversation" : "feedback");
         setFeedback(Array.isArray(body.feedback) ? body.feedback : []);
+        setCaseHasGeneratedFeedback(
+          body.caseHasGeneratedFeedback === true ||
+            hasGeneratedAttemptFeedback({ overallFeedback: body.attempt.overallFeedback }),
+        );
         setStudentProfile(body.studentProfile ?? null);
 
         let loadedSession: CaseSession | null = null;
@@ -286,6 +297,54 @@ export default function ViewAttemptPage() {
     return `${minutes} minute${minutes !== 1 ? "s" : ""}`;
   };
 
+  const handleGenerateFeedback = async () => {
+    if (!attempt || isGeneratingFeedback) return;
+    setIsGeneratingFeedback(true);
+    setFeedbackGenerationError(null);
+    setActiveTab("feedback");
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        setFeedbackGenerationError("Your session expired. Please sign in again.");
+        return;
+      }
+      const headers = await buildAuthHeaders({ "Content-Type": "application/json" }, token);
+      const res = await fetch(`/api/attempts/${encodeURIComponent(attempt.id)}/feedback/generate`, {
+        method: "POST",
+        headers,
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        feedback?: string;
+        feedbackGenerated?: boolean;
+        alreadyGenerated?: boolean;
+        completionStatus?: Attempt["completionStatus"];
+        completedAt?: string | null;
+        error?: string;
+      };
+      if (!res.ok || !body.feedback) {
+        setFeedbackGenerationError(body.error || "Could not generate feedback. Please try again.");
+        return;
+      }
+      setAttempt((prev) =>
+        prev
+          ? {
+              ...prev,
+              overallFeedback: body.feedback,
+              completionStatus: body.completionStatus ?? "completed",
+              completedAt: body.completedAt ?? prev.completedAt ?? new Date().toISOString(),
+            }
+          : prev,
+      );
+      setCaseHasGeneratedFeedback(true);
+    } catch (err) {
+      setFeedbackGenerationError(
+        err instanceof Error ? err.message : "Could not generate feedback. Please try again.",
+      );
+    } finally {
+      setIsGeneratingFeedback(false);
+    }
+  };
+
   const handleDeleteAttempt = async () => {
     if (role !== "professor" && !isAdmin) return;
     if (window.confirm("Are you sure you want to delete this attempt? This action cannot be undone.")) {
@@ -348,8 +407,25 @@ export default function ViewAttemptPage() {
   const canContinueAttempt = attempt.completionStatus === "in_progress" && user?.id === attempt.userId && !sessionEndedInProgress;
   const isGroupMember = user?.id === attempt.userId || attempt.isCollaborator === true;
   const canFollowLive = attempt.isCollaborator === true && attempt.completionStatus === "in_progress";
-  const hasTranscript = messages.length > 0;
+  const hasTranscript = messages.some(
+    (m) =>
+      m.role !== "system" &&
+      typeof m.content === "string" &&
+      m.content.trim().length > 0 &&
+      !m.content.trim().startsWith("[SYS_TRIGGER]"),
+  );
+  const hasRealOverallFeedback = hasGeneratedAttemptFeedback({ overallFeedback: attempt.overallFeedback });
   const hasFeedback = !!(feedback.length || attempt.overallFeedback || attempt.professorFeedback);
+  const canGenerateFeedback =
+    hasTranscript &&
+    (isGroupMember || isStaff) &&
+    !hasRealOverallFeedback &&
+    (isStaff || !caseHasGeneratedFeedback);
+  const canRegenerateFeedback = hasTranscript && isStaff && hasRealOverallFeedback;
+  const feedbackBlockedReason =
+    !isStaff && hasTranscript && !hasRealOverallFeedback && caseHasGeneratedFeedback
+      ? "Feedback has already been generated on another attempt for this case. Each student can receive feedback once per case."
+      : null;
   // The saved position is the active stage. Ending early must not reveal later titles.
   const position = Number.isInteger(attempt.lastStageIndex) && attempt.lastStageIndex >= 0 ? attempt.lastStageIndex : 0;
   const completedCount = position + (attempt.completionStatus === "completed" ? 1 : 0);
@@ -510,6 +586,36 @@ export default function ViewAttemptPage() {
 
       {(hasTranscript || hasFeedback) && (
         <div className="rounded-2xl border border-gray-200 bg-white px-5 py-5 sm:px-6 sm:py-6 dark:border-gray-800 dark:bg-white/[0.03]">
+          {canGenerateFeedback && activeTab !== "feedback" && (
+            <div
+              data-testid="attempt-missing-feedback-banner"
+              className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/35 bg-emerald-50 px-4 py-3 text-sm dark:border-emerald-400/35 dark:bg-emerald-950/35"
+            >
+              <p className="text-emerald-950 dark:text-emerald-100">
+                Your conversation is saved, but feedback has not been generated yet.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleGenerateFeedback}
+                disabled={isGeneratingFeedback}
+                className="bg-emerald-600 text-white hover:bg-emerald-700"
+                data-testid="attempt-banner-generate-feedback-btn"
+              >
+                {isGeneratingFeedback ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Generating…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="mr-2 h-4 w-4" />
+                    Generate Feedback
+                  </>
+                )}
+              </Button>
+            </div>
+          )}
           <DefaultTabs
             items={[
               ...(hasTranscript ? [{ id: "conversation" as const, label: "Transcript" }] : []),
@@ -522,7 +628,17 @@ export default function ViewAttemptPage() {
               <AttemptConversationTab messages={messages} stages={reviewStages} createdAt={attempt.createdAt} />
             )}
             {activeTab === "feedback" && (
-              <AttemptFeedbackTab attempt={attempt} feedback={feedback} stages={reviewStages} />
+              <AttemptFeedbackTab
+                attempt={attempt}
+                feedback={feedback}
+                stages={reviewStages}
+                canGenerateFeedback={canGenerateFeedback}
+                canRegenerateFeedback={canRegenerateFeedback}
+                isGeneratingFeedback={isGeneratingFeedback}
+                feedbackGenerationError={feedbackGenerationError}
+                feedbackBlockedReason={feedbackBlockedReason}
+                onGenerateFeedback={handleGenerateFeedback}
+              />
             )}
           </DefaultTabs>
         </div>

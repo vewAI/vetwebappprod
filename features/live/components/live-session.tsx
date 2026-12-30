@@ -2128,7 +2128,8 @@ export function LiveSession({
     void handleEndSession();
   }, [nextStage, live.messages, progress.currentStageIndex, handleEndSession]);
 
-  // Restart: complete the current attempt and reload so a fresh one starts.
+  // Restart: persist any unsaved transcript turns, complete the current attempt,
+  // and reload so a fresh one starts.
   const handleConfirmRestartCase = useCallback(async () => {
     if (!attemptLimitStatus.canRestart) {
       setShowRestartConfirm(false);
@@ -2137,6 +2138,14 @@ export function LiveSession({
     setIsRestarting(true);
     userInitiatedDisconnectRef.current = true;
     stopMicExplicitly();
+    const snapshotMessages = [...live.messages];
+    if (snapshotMessages.length > 0) {
+      try {
+        await saveProgress(progress.currentStageIndex, snapshotMessages, timeSpentRef.current);
+      } catch {
+        // best-effort save before restart
+      }
+    }
     live.disconnect();
     try {
       const accessToken = await getAccessToken().catch(() => null);
@@ -2167,7 +2176,7 @@ export function LiveSession({
       // fall through to reload
     }
     window.location.reload();
-  }, [attemptLimitStatus.canRestart, stopMicExplicitly, live, attemptId]);
+  }, [attemptLimitStatus.canRestart, stopMicExplicitly, live, attemptId, progress.currentStageIndex, saveProgress]);
 
   const handleRequestRestartCase = useCallback(() => {
     setShowRestartConfirm(true);
@@ -3184,6 +3193,17 @@ export function LiveSession({
         attemptsUsed={attemptsUsed}
         maxAttempts={maxAttempts}
         hasCompletedWithFeedback={hasCompletedWithFeedback}
+        hasRecordedMessages={live.messages.some(
+          (m) =>
+            m.role !== "system" &&
+            typeof m.content === "string" &&
+            m.content.trim().length > 0 &&
+            !m.content.trim().startsWith("[SYS_TRIGGER]"),
+        )}
+        onGenerateFeedbackFirst={() => {
+          setShowRestartConfirm(false);
+          void handleEndSession();
+        }}
         isRestarting={isRestarting}
         onConfirmRestart={handleConfirmRestartCase}
       />
