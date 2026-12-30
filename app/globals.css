@@ -216,8 +216,9 @@ table[data-sticky-table="true"] > thead[data-sticky-table-header="true"][data-st
   --card-foreground: oklch(0.985 0 0);
   --popover: oklch(0.205 0 0);
   --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.3707 0.0655 176.69);
-  --primary-foreground: oklch(0.205 0 0);
+  /* Light VEWAI green (--color-brand-400) for high-contrast titles & accents on dark surfaces */
+  --primary: #10b981;
+  --primary-foreground: #022c22;
   --secondary: oklch(0.269 0 0);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);

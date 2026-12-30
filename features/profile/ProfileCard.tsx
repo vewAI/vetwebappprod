@@ -17,7 +17,7 @@ export function ProfileCard({ profile }: ProfileCardProps) {
       className={`flex items-center gap-3 p-3 border ${
         profile.role === "professor"
           ? "bg-secondary text-primary"
-          : "bg-primary text-white"
+          : "bg-primary text-primary-foreground"
       } flex-row`}
     >
       <div
@@ -37,7 +37,7 @@ export function ProfileCard({ profile }: ProfileCardProps) {
           <User
             className={`h-6 w-6 ${
               profile.role === "professor"
-                ? "text-white"
+                ? "text-primary-foreground"
                 : "text-muted-foreground"
             }`}
           />

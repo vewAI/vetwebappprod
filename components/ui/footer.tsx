@@ -7,7 +7,7 @@ export function Footer() {
   const currentYear = new Date().getFullYear();
 
   return (
-    <footer className="bg-gradient-to-r from-primary to-primary/80 text-primary-foreground dark:text-white mt-auto">
+    <footer className="bg-gradient-to-r from-primary to-primary/80 dark:from-brand-800 dark:to-brand-900 text-primary-foreground dark:text-white mt-auto">
       <div className="container mx-auto px-4 py-12">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           {/* Logo and Project Info */}
