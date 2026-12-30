@@ -2,7 +2,81 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/app/api/_lib/auth";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
 import { isAttemptCollaborator } from "@/app/api/_lib/attemptGroup";
+import {
+  computeAttemptLimitStatus,
+  resolveEffectiveMaxAttempts,
+} from "@/features/attempts/utils/attemptLimit";
 import type { SupabaseClient } from "@supabase/supabase-js";
+
+async function resolveSessionMaxAttempts(params: {
+  supabase: SupabaseClient;
+  adminSupabase?: SupabaseClient;
+  role?: string | null;
+  sessionId?: string | null;
+}): Promise<{ maxAttempts: number | null; scopeBySession: boolean }> {
+  let sessionAttemptLimit: number | null = null;
+  if (params.sessionId) {
+    try {
+      const client = params.adminSupabase ?? params.supabase;
+      const { data: sessionRow } = await client
+        .from("case_sessions")
+        .select("attempt_limit_per_student")
+        .eq("id", params.sessionId)
+        .maybeSingle();
+      const rawLimit = (sessionRow as { attempt_limit_per_student?: number | null } | null)
+        ?.attempt_limit_per_student;
+      if (typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit > 0) {
+        sessionAttemptLimit = rawLimit;
+      }
+    } catch {
+      // Fallback cleanly to default student cap when session table lookup is unavailable.
+    }
+  }
+  return {
+    maxAttempts: resolveEffectiveMaxAttempts({
+      role: params.role,
+      sessionAttemptLimit,
+    }),
+    scopeBySession: Boolean(params.sessionId && sessionAttemptLimit !== null),
+  };
+}
+
+async function listUserAttemptsForQuota(params: {
+  supabase: SupabaseClient;
+  userId: string;
+  caseId: string;
+  sessionId?: string | null;
+  scopeBySession: boolean;
+}): Promise<{ count: number; hasInProgress: boolean; error: string | null }> {
+  try {
+    let query = params.supabase
+      .from("attempts")
+      .select("id, completion_status")
+      .eq("case_id", params.caseId)
+      .eq("user_id", params.userId);
+    if (params.scopeBySession && params.sessionId) {
+      query = query.eq("session_id", params.sessionId);
+    }
+    const { data, error } = await query;
+    if (error) {
+      return { count: 0, hasInProgress: false, error: error.message };
+    }
+    const rows = Array.isArray(data)
+      ? (data as Array<{ id?: string; completion_status?: string | null }>)
+      : [];
+    return {
+      count: rows.length,
+      hasInProgress: rows.some((r) => r.completion_status === "in_progress"),
+      error: null,
+    };
+  } catch (err: unknown) {
+    return {
+      count: 0,
+      hasInProgress: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
 
 async function collaboratorFollowSession(
   admin: SupabaseClient | undefined,
@@ -90,12 +164,33 @@ export async function POST(req: Request) {
           .limit(1000);
 
         const hasMessages = Array.isArray(storedMessages) && storedMessages.length > 0;
+        const effectiveSessionId = sessionId ?? (specificAttempt.session_id as string | null) ?? null;
+        const { maxAttempts, scopeBySession } = await resolveSessionMaxAttempts({
+          supabase,
+          adminSupabase: auth.adminSupabase,
+          role: auth.role,
+          sessionId: effectiveSessionId,
+        });
+        const quotaRows = await listUserAttemptsForQuota({
+          supabase,
+          userId: user.id,
+          caseId,
+          sessionId: effectiveSessionId,
+          scopeBySession,
+        });
+        const quota = computeAttemptLimitStatus({
+          attemptsUsed: Math.max(1, quotaRows.count),
+          maxAttempts,
+        });
 
         return NextResponse.json({
           attemptId: specificAttempt.id,
           currentStageIndex: specificAttempt.last_stage_index ?? 0,
           resumed: hasMessages || (specificAttempt.last_stage_index ?? 0) > 0,
           timeSpentSeconds: specificAttempt.time_spent_seconds ?? 0,
+          attemptsUsed: quota.attemptsUsed,
+          maxAttempts: quota.maxAttempts,
+          attemptsRemaining: quota.attemptsRemaining,
           messages: (storedMessages ?? []).map((message) => ({
             id: message.id,
             role: message.role,
@@ -118,6 +213,35 @@ export async function POST(req: Request) {
         return NextResponse.json(follow);
       }
       return NextResponse.json({ error: "This attempt is no longer available to continue" }, { status: 404 });
+    }
+
+    const { maxAttempts, scopeBySession } = await resolveSessionMaxAttempts({
+      supabase,
+      adminSupabase: auth.adminSupabase,
+      role: auth.role,
+      sessionId,
+    });
+    const priorQuota = await listUserAttemptsForQuota({
+      supabase,
+      userId: user.id,
+      caseId,
+      sessionId,
+      scopeBySession,
+    });
+    if (priorQuota.error) {
+      return NextResponse.json({ error: priorQuota.error }, { status: 500 });
+    }
+    if (maxAttempts !== null && !priorQuota.hasInProgress && priorQuota.count >= maxAttempts) {
+      return NextResponse.json(
+        {
+          error: `You have reached the maximum of ${maxAttempts} ${maxAttempts === 1 ? "attempt" : "attempts"} for this case. No more attempts are possible.`,
+          code: "ATTEMPT_LIMIT_REACHED",
+          attemptsUsed: priorQuota.count,
+          maxAttempts,
+          attemptsRemaining: 0,
+        },
+        { status: 403 },
+      );
     }
 
     // F4.2: Prefer the atomic RPC (select+insert serialized via FOR UPDATE)
@@ -168,11 +292,22 @@ export async function POST(req: Request) {
         .order("timestamp", { ascending: true })
         .limit(1000);
 
+      const usedAfterClaim = priorQuota.hasInProgress
+        ? Math.max(1, priorQuota.count)
+        : priorQuota.count + 1;
+      const quota = computeAttemptLimitStatus({
+        attemptsUsed: usedAfterClaim,
+        maxAttempts,
+      });
+
       return NextResponse.json({
         attemptId: claimed.attempt_id,
         currentStageIndex: claimed.last_stage_index ?? 0,
         resumed: claimed.resumed,
         timeSpentSeconds: claimed.time_spent_seconds ?? 0,
+        attemptsUsed: quota.attemptsUsed,
+        maxAttempts: quota.maxAttempts,
+        attemptsRemaining: quota.attemptsRemaining,
         messages: (storedMessages ?? []).map((message) => ({
           id: message.id,
           role: message.role,
@@ -209,11 +344,19 @@ export async function POST(req: Request) {
         .order("timestamp", { ascending: true })
         .limit(1000);
 
+      const quota = computeAttemptLimitStatus({
+        attemptsUsed: Math.max(1, priorQuota.count),
+        maxAttempts,
+      });
+
       return NextResponse.json({
         attemptId: existingAttempt.id,
         currentStageIndex: existingAttempt.last_stage_index ?? 0,
         resumed: true,
         timeSpentSeconds: existingAttempt.time_spent_seconds ?? 0,
+        attemptsUsed: quota.attemptsUsed,
+        maxAttempts: quota.maxAttempts,
+        attemptsRemaining: quota.attemptsRemaining,
         messages: (storedMessages ?? []).map((message) => ({
           id: message.id,
           role: message.role,
@@ -253,10 +396,18 @@ export async function POST(req: Request) {
       );
     }
 
+    const quota = computeAttemptLimitStatus({
+      attemptsUsed: priorQuota.count + 1,
+      maxAttempts,
+    });
+
     return NextResponse.json({
       attemptId: attempt.id,
       currentStageIndex: 0,
       resumed: false,
+      attemptsUsed: quota.attemptsUsed,
+      maxAttempts: quota.maxAttempts,
+      attemptsRemaining: quota.attemptsRemaining,
       messages: [],
     });
   } catch (err: unknown) {

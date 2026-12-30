@@ -9,6 +9,10 @@ import type { Case } from "@/features/case-selection/models/case";
 import type { Stage } from "@/features/stages/types";
 import { getStudentGuidance } from "@/features/stages/services/studentGuidance";
 import {
+  computeAttemptLimitStatus,
+  formatRemainingAttemptsBadge,
+} from "@/features/attempts/utils/attemptLimit";
+import {
   computeStageElapsedRatio,
   formatStageDurationBadge,
   formatStageTimerDisplay,
@@ -26,6 +30,10 @@ type ProgressSidebarProps = {
   /** Live sessions: explicit "start over" action (creates a fresh attempt). */
   onRestartCase?: () => void;
   isRestarting?: boolean;
+  /** Number of attempts used so far on this case (including current). */
+  attemptsUsed?: number;
+  /** Maximum attempts allowed (null/undefined = unlimited, e.g. educators/admins). */
+  maxAttempts?: number | null;
   /** Live sessions: remaining seconds for the active stage (negative when in overtime). */
   stageSecondsLeft?: number;
   /** Live sessions: total configured/suggested seconds for the active stage. */
@@ -48,6 +56,8 @@ export function ProgressSidebar({
   guidedMode,
   onRestartCase,
   isRestarting,
+  attemptsUsed,
+  maxAttempts,
   stageSecondsLeft,
   stageDurationSeconds,
   stageTimerMode,
@@ -82,6 +92,8 @@ export function ProgressSidebar({
     ? formatStageTimerDisplay(stageSecondsLeft, stageTimerMode)
     : null;
   const completedCount = stages.filter((s) => s.completed).length;
+  const attemptStatus = computeAttemptLimitStatus({ attemptsUsed, maxAttempts });
+  const remainingAttemptsLabel = formatRemainingAttemptsBadge(attemptStatus.attemptsRemaining);
 
   return (
     <div className="flex h-full flex-col border-r bg-muted/20">
@@ -95,16 +107,47 @@ export function ProgressSidebar({
           </Link>
         </div>
         {onRestartCase && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-full"
-            onClick={onRestartCase}
-            disabled={isRestarting}
-          >
-            <RotateCcw className={cn("mr-2 h-4 w-4", isRestarting && "animate-spin")} />
-            {isRestarting ? "Restarting…" : "Restart case"}
-          </Button>
+          <div className="space-y-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={cn(
+                "w-full justify-between gap-2",
+                attemptStatus.isFinalAttempt &&
+                  "border-amber-500/50 text-muted-foreground hover:bg-amber-50/70 dark:border-amber-400/40 dark:hover:bg-amber-950/30",
+              )}
+              onClick={onRestartCase}
+              disabled={isRestarting}
+              data-testid="sidebar-restart-case-btn"
+            >
+              <span className="inline-flex items-center">
+                <RotateCcw className={cn("mr-2 h-4 w-4 shrink-0", isRestarting && "animate-spin")} />
+                {isRestarting ? "Restarting…" : "Restart case"}
+              </span>
+              {remainingAttemptsLabel && !isRestarting && (
+                <span
+                  data-testid="sidebar-remaining-attempts"
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap",
+                    attemptStatus.isFinalAttempt
+                      ? "bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-200"
+                      : "bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-200",
+                  )}
+                >
+                  {remainingAttemptsLabel}
+                </span>
+              )}
+            </Button>
+            {attemptStatus.isFinalAttempt && attemptStatus.maxAttempts !== null && (
+              <p
+                data-testid="sidebar-final-attempt-note"
+                className="text-center text-[11px] font-medium text-amber-800 dark:text-amber-300"
+              >
+                Final attempt ({attemptStatus.attemptsUsed} of {attemptStatus.maxAttempts}) — no restarts left
+              </p>
+            )}
+          </div>
         )}
         <div>
           <h2 className="text-lg font-semibold leading-tight">{caseItem.title}</h2>

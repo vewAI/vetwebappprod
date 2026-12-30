@@ -13,6 +13,11 @@ import type { Case } from "@/features/case-selection/models/case";
 import type { Stage } from "@/features/stages/types";
 import { LiveSession } from "@/features/live/components/live-session";
 import { LiveFollowView } from "@/features/live/components/live-follow-view";
+import { RestartCaseDialog } from "@/features/live/components/restart-case-dialog";
+import {
+  computeAttemptLimitStatus,
+  formatRemainingAttemptsBadge,
+} from "@/features/attempts/utils/attemptLimit";
 import type { RevealedFinding } from "@/features/live/components/test-results-panel";
 import type { Message } from "@/features/chat/models/chat";
 import { CompletionDialog } from "@/features/feedback/components/completion-dialog";
@@ -25,6 +30,9 @@ type SessionData = {
   resumed: boolean;
   messages: Message[];
   timeSpentSeconds?: number;
+  attemptsUsed?: number;
+  maxAttempts?: number | null;
+  attemptsRemaining?: number | null;
   /** Group attempt teammate: follow the host's session read-only. */
   follow?: boolean;
 };
@@ -47,6 +55,11 @@ export default function LiveSessionPage() {
   const [stages, setStages] = useState<Stage[]>([]);
   const [session, setSession] = useState<SessionData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attemptLimitError, setAttemptLimitError] = useState<{
+    message: string;
+    attemptsUsed: number;
+    maxAttempts: number;
+  } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Feedback dialog state
@@ -59,6 +72,7 @@ export default function LiveSessionPage() {
   // chooses between continuing it and starting fresh BEFORE connecting.
   const [resumeChoice, setResumeChoice] = useState<"pending" | "decided">("decided");
   const [startingFresh, setStartingFresh] = useState(false);
+  const [showStartFreshConfirm, setShowStartFreshConfirm] = useState(false);
 
   const personaDir = usePersonaDirectory(caseId);
 
@@ -135,7 +149,18 @@ export default function LiveSessionPage() {
         const res = await fetch("/api/live/session", opts);
 
         if (!res.ok) {
-          const err = await res.json();
+          const err = await res.json().catch(() => ({ error: "Failed to create session" }));
+          if (res.status === 403 && err?.code === "ATTEMPT_LIMIT_REACHED") {
+            setAttemptLimitError({
+              message:
+                typeof err.error === "string"
+                  ? err.error
+                  : "You have reached the maximum number of attempts for this case. No more attempts are possible.",
+              attemptsUsed: typeof err.attemptsUsed === "number" ? err.attemptsUsed : 2,
+              maxAttempts: typeof err.maxAttempts === "number" ? err.maxAttempts : 2,
+            });
+            return;
+          }
           throw new Error(err.error ?? "Failed to create session");
         }
 
@@ -147,6 +172,9 @@ export default function LiveSessionPage() {
           resumed: data.resumed ?? false,
           messages,
           timeSpentSeconds: typeof data.timeSpentSeconds === "number" ? data.timeSpentSeconds : 0,
+          attemptsUsed: typeof data.attemptsUsed === "number" ? data.attemptsUsed : undefined,
+          maxAttempts: typeof data.maxAttempts === "number" ? data.maxAttempts : null,
+          attemptsRemaining: typeof data.attemptsRemaining === "number" ? data.attemptsRemaining : null,
           follow: data.follow === true,
         });
         setResumeChoice(data.resumed && !urlAttemptId && data.follow !== true ? "pending" : "decided");
@@ -296,7 +324,7 @@ export default function LiveSessionPage() {
       const res = await fetch("/api/live/session", {
         method: "POST",
         headers,
-        body: JSON.stringify({ caseId }),
+        body: JSON.stringify({ caseId, sessionId: urlSessionId }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
@@ -311,7 +339,11 @@ export default function LiveSessionPage() {
         resumed: data.resumed ?? false,
         messages: Array.isArray(data.messages) ? (data.messages as Message[]) : [],
         timeSpentSeconds: typeof data.timeSpentSeconds === "number" ? data.timeSpentSeconds : 0,
+        attemptsUsed: typeof data.attemptsUsed === "number" ? data.attemptsUsed : undefined,
+        maxAttempts: typeof data.maxAttempts === "number" ? data.maxAttempts : null,
+        attemptsRemaining: typeof data.attemptsRemaining === "number" ? data.attemptsRemaining : null,
       });
+      setShowStartFreshConfirm(false);
       setResumeChoice("decided");
     } catch (err) {
       console.error("Start fresh failed:", err);
@@ -325,6 +357,37 @@ export default function LiveSessionPage() {
       setStartingFresh(false);
     }
   };
+
+  if (attemptLimitError) {
+    return (
+      <div className="flex h-full items-center justify-center bg-background p-6">
+        <div className="w-full max-w-md rounded-xl border bg-card p-6 shadow-lg" data-testid="attempt-limit-reached-card">
+          {caseData?.title && (
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {caseData.title}
+            </p>
+          )}
+          <h1 className="mt-1 text-xl font-semibold">
+            Maximum attempts reached ({attemptLimitError.attemptsUsed} of {attemptLimitError.maxAttempts})
+          </h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {attemptLimitError.message} You can still review your previous transcripts and feedback in My Attempts.
+          </p>
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+            <Link href="/attempts" className="flex-1">
+              <Button className="w-full">View My Attempts</Button>
+            </Link>
+            <Link href="/" className="flex-1">
+              <Button variant="outline" className="w-full">
+                <ArrowLeft className="mr-2 h-4 w-4" />
+                Back to Cases
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Loading state — wait for personas too so LiveSession always gets a populated directory
   if (isLoading || !caseData || stages.length === 0 || !session || !personaDir.isReady) {
@@ -357,6 +420,11 @@ export default function LiveSessionPage() {
   // Resume vs fresh choice — shown BEFORE anything connects.
   if (resumeChoice === "pending" && session && caseData) {
     const stageCount = stages.length || 1;
+    const quota = computeAttemptLimitStatus({
+      attemptsUsed: session.attemptsUsed,
+      maxAttempts: session.maxAttempts,
+    });
+    const remainingBadge = formatRemainingAttemptsBadge(quota.attemptsRemaining);
     return (
       <div className="flex h-full items-center justify-center bg-background p-6">
         <div className="w-full max-w-md rounded-xl border bg-card p-6 shadow-lg">
@@ -372,6 +440,11 @@ export default function LiveSessionPage() {
             · {formatMinutes(session.timeSpentSeconds)} invested ·{" "}
             {session.messages.length} messages.
           </p>
+          {quota.isFinalAttempt && quota.maxAttempts !== null && (
+            <p className="mt-3 rounded-md border border-amber-500/50 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950 dark:border-amber-400/40 dark:bg-amber-950/40 dark:text-amber-100">
+              This is your final attempt ({quota.attemptsUsed} of {quota.maxAttempts}). No more attempts are possible after this one.
+            </p>
+          )}
           <div className="mt-5 space-y-2">
             <Button size="lg" className="w-full" onClick={() => setResumeChoice("decided")}>
               Continue where I left off
@@ -380,13 +453,26 @@ export default function LiveSessionPage() {
               size="lg"
               variant="outline"
               className="w-full"
-              onClick={handleStartFresh}
+              onClick={() => setShowStartFreshConfirm(true)}
               disabled={startingFresh}
             >
-              {startingFresh ? "Creating fresh session…" : "Start a fresh session"}
+              {startingFresh
+                ? "Creating fresh session…"
+                : remainingBadge
+                  ? `Start a fresh session (${remainingBadge})`
+                  : "Start a fresh session"}
             </Button>
           </div>
         </div>
+
+        <RestartCaseDialog
+          open={showStartFreshConfirm}
+          onOpenChange={setShowStartFreshConfirm}
+          attemptsUsed={session.attemptsUsed}
+          maxAttempts={session.maxAttempts}
+          isRestarting={startingFresh}
+          onConfirmRestart={handleStartFresh}
+        />
       </div>
     );
   }
@@ -428,6 +514,8 @@ export default function LiveSessionPage() {
         attemptId={session.attemptId}
         initialMessages={session.messages}
         initialTimeSpentSeconds={session.timeSpentSeconds}
+        attemptsUsed={session.attemptsUsed}
+        maxAttempts={session.maxAttempts}
         onSessionEnd={handleSessionEnd}
       />
 
@@ -441,6 +529,8 @@ export default function LiveSessionPage() {
         isLoading={isGeneratingFeedback}
         caseId={caseId}
         messages={finalMessages}
+        attemptsUsed={session.attemptsUsed}
+        maxAttempts={session.maxAttempts}
       />
     </>
   );

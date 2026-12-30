@@ -7,6 +7,10 @@ import { useRouter } from "next/navigation"
 import { buildAuthHeaders } from "@/lib/auth-headers"
 import { ChatMessage } from "@/features/chat/components/chat-message"
 import { studentCaseHref } from "@/features/case-selection/caseViewHref"
+import {
+  computeAttemptLimitStatus,
+  formatRemainingAttemptsBadge,
+} from "@/features/attempts/utils/attemptLimit"
 import type { Message } from "@/features/chat/models/chat"
 
 interface CompletionDialogProps {
@@ -16,6 +20,8 @@ interface CompletionDialogProps {
   isLoading: boolean
   caseId: string
   messages?: Array<any>
+  attemptsUsed?: number
+  maxAttempts?: number | null
 }
 
 export function CompletionDialog({
@@ -25,10 +31,14 @@ export function CompletionDialog({
   isLoading,
   caseId
   , messages = []
+  , attemptsUsed
+  , maxAttempts = null
 }: CompletionDialogProps) {
   const router = useRouter()
   const [isDownloading, setIsDownloading] = useState(false)
   const [showTranscript, setShowTranscript] = useState(false)
+  const attemptStatus = computeAttemptLimitStatus({ attemptsUsed, maxAttempts })
+  const remainingAttemptsLabel = formatRemainingAttemptsBadge(attemptStatus.attemptsRemaining)
 
   const handleReturnHome = () => {
     router.push('/')
@@ -148,10 +158,20 @@ export function CompletionDialog({
               </Button>
               <Button
                 onClick={handleRestartCase}
-                className="flex items-center gap-2 bg-gradient-to-l from-blue-500 to-purple-500 text-white hover:from-blue-600 hover:to-purple-600 border-none"
+                disabled={!attemptStatus.canRestart}
+                title={
+                  !attemptStatus.canRestart && attemptStatus.maxAttempts !== null
+                    ? `Maximum of ${attemptStatus.maxAttempts} attempts reached for this case`
+                    : undefined
+                }
+                className="flex items-center gap-2 bg-gradient-to-l from-blue-500 to-purple-500 text-white hover:from-blue-600 hover:to-purple-600 border-none disabled:opacity-50"
               >
                 <RefreshCw className="h-4 w-4" />
-                Restart This Case
+                {!attemptStatus.canRestart && attemptStatus.maxAttempts !== null
+                  ? `No attempts left (${attemptStatus.attemptsUsed}/${attemptStatus.maxAttempts})`
+                  : remainingAttemptsLabel
+                    ? `Restart This Case (${remainingAttemptsLabel})`
+                    : "Restart This Case"}
               </Button>
             </div>
           </div>

@@ -23,6 +23,8 @@ import { ResizableSidebar } from "@/features/chat/components/resizable-sidebar";
 import { LiveTranscript } from "./live-transcript";
 import type { HeldWorkupItem } from "../utils/clinicalWorkupGuard";
 import { TestResultsPanel, type RevealedFinding } from "./test-results-panel";
+import { RestartCaseDialog } from "./restart-case-dialog";
+import { computeAttemptLimitStatus } from "@/features/attempts/utils/attemptLimit";
 import { reachedResultVisits, resultsForVisit, scopeVisitResults } from "../utils/resultVisits";
 import { Notepad } from "@/features/chat/components/notepad";
 import { emitStageEvaluation } from "@/features/chat/utils/stage-eval";
@@ -95,6 +97,8 @@ type LiveSessionProps = {
   attemptId: string;
   initialMessages?: Message[];
   initialTimeSpentSeconds?: number;
+  attemptsUsed?: number;
+  maxAttempts?: number | null;
   onSessionEnd?: (messages?: Message[], meta?: { revealedFindings?: RevealedFinding[] }) => void;
 };
 
@@ -144,6 +148,8 @@ export function LiveSession({
   attemptId,
   initialMessages = [],
   initialTimeSpentSeconds = 0,
+  attemptsUsed,
+  maxAttempts = null,
   onSessionEnd,
 }: LiveSessionProps) {
   const [isMuted, setIsMuted] = useState(false);
@@ -325,7 +331,9 @@ export function LiveSession({
   // Pause: mic off + avatar silenced without ending the session.
   const [isPaused, setIsPaused] = useState(false);
   const [isRestarting, setIsRestarting] = useState(false);
+  const [showRestartConfirm, setShowRestartConfirm] = useState(false);
   const [showResumeBanner, setShowResumeBanner] = useState(initialMessages.length > 0);
+  const attemptLimitStatus = computeAttemptLimitStatus({ attemptsUsed, maxAttempts });
 
   // Stage durations guide pacing. Students control when the conversation ends.
   const caseTimingSourceText = useMemo(
@@ -2115,7 +2123,11 @@ export function LiveSession({
   }, [nextStage, live.messages, progress.currentStageIndex, handleEndSession]);
 
   // Restart: complete the current attempt and reload so a fresh one starts.
-  const handleRestartCase = useCallback(async () => {
+  const handleConfirmRestartCase = useCallback(async () => {
+    if (!attemptLimitStatus.canRestart) {
+      setShowRestartConfirm(false);
+      return;
+    }
     setIsRestarting(true);
     userInitiatedDisconnectRef.current = true;
     stopMicExplicitly();
@@ -2138,8 +2150,22 @@ export function LiveSession({
     } catch {
       // reload regardless — worst case the same attempt resumes
     }
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (nextUrl.searchParams.has("attempt")) {
+        nextUrl.searchParams.delete("attempt");
+        window.location.assign(nextUrl.toString());
+        return;
+      }
+    } catch {
+      // fall through to reload
+    }
     window.location.reload();
-  }, [stopMicExplicitly, live, attemptId]);
+  }, [attemptLimitStatus.canRestart, stopMicExplicitly, live, attemptId]);
+
+  const handleRequestRestartCase = useCallback(() => {
+    setShowRestartConfirm(true);
+  }, []);
 
   // Suggested-pacing Tutor guidance: never auto-advance or talk during pauses / mic-off
   // group discussions. Approaching sends a silent note (turnComplete: false); elapsed
@@ -2802,8 +2828,10 @@ export function LiveSession({
             }
           }}
           guidedMode={guidedMode}
-          onRestartCase={handleRestartCase}
+          onRestartCase={handleRequestRestartCase}
           isRestarting={isRestarting}
+          attemptsUsed={attemptsUsed}
+          maxAttempts={maxAttempts}
           stageSecondsLeft={effectiveStageSecondsLeft}
           stageDurationSeconds={effectiveStageDuration}
           stageTimerMode={stageTimerMode}
@@ -2830,8 +2858,13 @@ export function LiveSession({
                 setSidebarOpen(false);
               }}
               guidedMode={guidedMode}
-              onRestartCase={handleRestartCase}
+              onRestartCase={() => {
+                setSidebarOpen(false);
+                handleRequestRestartCase();
+              }}
               isRestarting={isRestarting}
+              attemptsUsed={attemptsUsed}
+              maxAttempts={maxAttempts}
               stageSecondsLeft={effectiveStageSecondsLeft}
               stageDurationSeconds={effectiveStageDuration}
               stageTimerMode={stageTimerMode}
@@ -2892,7 +2925,11 @@ export function LiveSession({
             aria-live="polite"
             className="mx-4 mb-1 flex items-center justify-between gap-2 rounded-md bg-blue-50 dark:bg-blue-950/30 px-3 py-1.5 text-xs text-blue-700 dark:text-blue-300 animate-in fade-in duration-300"
           >
-            <span>Continued from your previous session — use “Restart case” in the sidebar to start fresh.</span>
+            <span>
+              {attemptLimitStatus.isFinalAttempt
+                ? "Continued from your previous session — this is your final attempt for this case."
+                : "Continued from your previous session — use “Restart case” in the sidebar to start fresh."}
+            </span>
             <button
               onClick={() => setShowResumeBanner(false)}
               className="shrink-0 font-semibold underline underline-offset-2"
@@ -3131,6 +3168,15 @@ export function LiveSession({
         patientName={caseItem.patientName}
         ownerName={personaDirectory["owner"]?.displayName}
         caseTitle={caseItem.title}
+      />
+
+      <RestartCaseDialog
+        open={showRestartConfirm}
+        onOpenChange={setShowRestartConfirm}
+        attemptsUsed={attemptsUsed}
+        maxAttempts={maxAttempts}
+        isRestarting={isRestarting}
+        onConfirmRestart={handleConfirmRestartCase}
       />
     </div>
   );
