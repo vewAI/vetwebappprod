@@ -310,11 +310,12 @@ export async function POST(request: Request) {
       const fallback = isTutorOnlySession
         ? `<p>Live session completed. Automated detailed feedback is unavailable because the AI service is not configured. Here are a few clinical reasoning review points:</p><ul><li>Did you frame the presenting problem clearly and outline prioritized differential diagnoses?</li><li>Did you request relevant history, physical exam, and diagnostic findings systematically with clear clinical rationale?</li><li>Did you integrate the clinical findings to refine your differentials and justify your plan?</li><li>Did you engage thoughtfully with the veterinary tutor's probing questions?</li></ul><p>Please enable the AI API key to generate richer, tailored feedback.</p>`
         : `<p>Live session completed. Automated detailed feedback is unavailable because the AI service is not configured. Here are a few communication review points:</p><ul><li>Did you greet the owner and establish the reason for the consultation?</li><li>Did you use open questions first, then focused questions?</li><li>Did you acknowledge the owner's concerns and emotions?</li><li>Did you explain your reasoning and check understanding?</li><li>Did you communicate clearly with the veterinary nurse or team?</li></ul><p>Please enable the AI API key to generate richer, tailored feedback.</p>`;
-      return NextResponse.json({ feedback: fallback });
+      return NextResponse.json({ feedback: fallback, feedbackGenerated: false });
     }
 
     // Generate feedback via Gemini
     let feedbackContent = "";
+    let feedbackGenerated = false;
     try {
       const roleInterpretationLines = [
         '- "Student" is the learner being assessed.',
@@ -341,10 +342,12 @@ export async function POST(request: Request) {
         maxOutputTokens: 2000,
         timeoutMs: 50_000,
       });
+      feedbackGenerated = true;
     } catch (aiErr) {
       console.error("Gemini call failed for live feedback:", aiErr);
       const reason = aiErr instanceof Error ? aiErr.message.slice(0, 200) : "unknown error";
       feedbackContent = `Live session completed. Automated detailed feedback is currently unavailable due to an upstream error (${reason}). Consider reviewing your conversation flow, questioning technique, and empathy in future sessions.`;
+      feedbackGenerated = false;
     }
 
     // Render markdown via `marked` and sanitize with DOMPurify so OpenAI
@@ -392,8 +395,27 @@ export async function POST(request: Request) {
       wrappedFeedback = `<p>${plain}</p>`;
     }
 
+    // Persist generated feedback server-side immediately so remaining attempts
+    // drop to 0 for the host and all checked-in group members even if the tab closes.
+    if (feedbackGenerated && attemptId) {
+      try {
+        const writeClient = auth.adminSupabase ?? supabase;
+        await writeClient
+          .from("attempts")
+          .update({
+            completed_at: new Date().toISOString(),
+            completion_status: "completed",
+            overall_feedback: wrappedFeedback,
+          })
+          .eq("id", attemptId);
+      } catch (persistErr) {
+        console.warn("Could not persist generated feedback server-side:", persistErr);
+      }
+    }
+
     return NextResponse.json({
       feedback: wrappedFeedback,
+      feedbackGenerated,
       repairs: repairs.map((r) => ({
         turn: r.turn,
         ...(typeof r.sourceIndex === "number" ? { sourceIndex: r.sourceIndex } : {}),

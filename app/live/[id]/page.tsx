@@ -17,6 +17,7 @@ import { RestartCaseDialog } from "@/features/live/components/restart-case-dialo
 import {
   computeAttemptLimitStatus,
   formatRemainingAttemptsBadge,
+  hasGeneratedAttemptFeedback,
 } from "@/features/attempts/utils/attemptLimit";
 import type { RevealedFinding } from "@/features/live/components/test-results-panel";
 import type { Message } from "@/features/chat/models/chat";
@@ -33,6 +34,7 @@ type SessionData = {
   attemptsUsed?: number;
   maxAttempts?: number | null;
   attemptsRemaining?: number | null;
+  hasCompletedWithFeedback?: boolean;
   /** Group attempt teammate: follow the host's session read-only. */
   follow?: boolean;
 };
@@ -59,6 +61,7 @@ export default function LiveSessionPage() {
     message: string;
     attemptsUsed: number;
     maxAttempts: number;
+    hasCompletedWithFeedback: boolean;
   } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -158,6 +161,7 @@ export default function LiveSessionPage() {
                   : "You have reached the maximum number of attempts for this case. No more attempts are possible.",
               attemptsUsed: typeof err.attemptsUsed === "number" ? err.attemptsUsed : 2,
               maxAttempts: typeof err.maxAttempts === "number" ? err.maxAttempts : 2,
+              hasCompletedWithFeedback: err?.hasCompletedWithFeedback === true || err?.reason === "feedback_generated",
             });
             return;
           }
@@ -175,6 +179,7 @@ export default function LiveSessionPage() {
           attemptsUsed: typeof data.attemptsUsed === "number" ? data.attemptsUsed : undefined,
           maxAttempts: typeof data.maxAttempts === "number" ? data.maxAttempts : null,
           attemptsRemaining: typeof data.attemptsRemaining === "number" ? data.attemptsRemaining : null,
+          hasCompletedWithFeedback: data.hasCompletedWithFeedback === true,
           follow: data.follow === true,
         });
         setResumeChoice(data.resumed && !urlAttemptId && data.follow !== true ? "pending" : "decided");
@@ -265,6 +270,21 @@ export default function LiveSessionPage() {
           }
           // Persist feedback to attempt
           await completeAttempt(session.attemptId, data.feedback || "");
+          // Once real feedback is generated, remaining attempts immediately drop to 0 for students.
+          if (
+            data.feedbackGenerated !== false &&
+            hasGeneratedAttemptFeedback({ overallFeedback: data.feedback })
+          ) {
+            setSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    hasCompletedWithFeedback: true,
+                    attemptsRemaining: prev.maxAttempts != null ? 0 : null,
+                  }
+                : prev,
+            );
+          }
         } else {
           const status = feedbackRes?.status ?? 0;
           const err = await feedbackRes
@@ -342,6 +362,7 @@ export default function LiveSessionPage() {
         attemptsUsed: typeof data.attemptsUsed === "number" ? data.attemptsUsed : undefined,
         maxAttempts: typeof data.maxAttempts === "number" ? data.maxAttempts : null,
         attemptsRemaining: typeof data.attemptsRemaining === "number" ? data.attemptsRemaining : null,
+        hasCompletedWithFeedback: data.hasCompletedWithFeedback === true,
       });
       setShowStartFreshConfirm(false);
       setResumeChoice("decided");
@@ -368,7 +389,9 @@ export default function LiveSessionPage() {
             </p>
           )}
           <h1 className="mt-1 text-xl font-semibold">
-            Maximum attempts reached ({attemptLimitError.attemptsUsed} of {attemptLimitError.maxAttempts})
+            {attemptLimitError.hasCompletedWithFeedback
+              ? "Case completed — no more attempts remaining"
+              : `Maximum attempts reached (${attemptLimitError.attemptsUsed} of ${attemptLimitError.maxAttempts})`}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
             {attemptLimitError.message} You can still review your previous transcripts and feedback in My Attempts.
@@ -423,6 +446,7 @@ export default function LiveSessionPage() {
     const quota = computeAttemptLimitStatus({
       attemptsUsed: session.attemptsUsed,
       maxAttempts: session.maxAttempts,
+      hasCompletedWithFeedback: session.hasCompletedWithFeedback,
     });
     const remainingBadge = formatRemainingAttemptsBadge(quota.attemptsRemaining);
     return (
@@ -470,6 +494,7 @@ export default function LiveSessionPage() {
           onOpenChange={setShowStartFreshConfirm}
           attemptsUsed={session.attemptsUsed}
           maxAttempts={session.maxAttempts}
+          hasCompletedWithFeedback={session.hasCompletedWithFeedback}
           isRestarting={startingFresh}
           onConfirmRestart={handleStartFresh}
         />
@@ -516,6 +541,7 @@ export default function LiveSessionPage() {
         initialTimeSpentSeconds={session.timeSpentSeconds}
         attemptsUsed={session.attemptsUsed}
         maxAttempts={session.maxAttempts}
+        hasCompletedWithFeedback={session.hasCompletedWithFeedback}
         onSessionEnd={handleSessionEnd}
       />
 
@@ -531,6 +557,7 @@ export default function LiveSessionPage() {
         messages={finalMessages}
         attemptsUsed={session.attemptsUsed}
         maxAttempts={session.maxAttempts}
+        hasCompletedWithFeedback={session.hasCompletedWithFeedback}
       />
     </>
   );

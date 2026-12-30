@@ -22,6 +22,7 @@ interface CompletionDialogProps {
   messages?: Array<any>
   attemptsUsed?: number
   maxAttempts?: number | null
+  hasCompletedWithFeedback?: boolean
 }
 
 export function CompletionDialog({
@@ -33,11 +34,16 @@ export function CompletionDialog({
   , messages = []
   , attemptsUsed
   , maxAttempts = null
+  , hasCompletedWithFeedback = false
 }: CompletionDialogProps) {
   const router = useRouter()
   const [isDownloading, setIsDownloading] = useState(false)
   const [showTranscript, setShowTranscript] = useState(false)
-  const attemptStatus = computeAttemptLimitStatus({ attemptsUsed, maxAttempts })
+  const attemptStatus = computeAttemptLimitStatus({
+    attemptsUsed,
+    maxAttempts,
+    hasCompletedWithFeedback,
+  })
   const remainingAttemptsLabel = formatRemainingAttemptsBadge(attemptStatus.attemptsRemaining)
 
   const handleReturnHome = () => {
@@ -161,14 +167,18 @@ export function CompletionDialog({
                 disabled={!attemptStatus.canRestart}
                 title={
                   !attemptStatus.canRestart && attemptStatus.maxAttempts !== null
-                    ? `Maximum of ${attemptStatus.maxAttempts} attempts reached for this case`
+                    ? attemptStatus.hasCompletedWithFeedback
+                      ? "Feedback has already been generated for this case — no more attempts remaining"
+                      : `Maximum of ${attemptStatus.maxAttempts} attempts reached for this case`
                     : undefined
                 }
                 className="flex items-center gap-2 bg-gradient-to-l from-blue-500 to-purple-500 text-white hover:from-blue-600 hover:to-purple-600 border-none disabled:opacity-50"
               >
                 <RefreshCw className="h-4 w-4" />
                 {!attemptStatus.canRestart && attemptStatus.maxAttempts !== null
-                  ? `No attempts left (${attemptStatus.attemptsUsed}/${attemptStatus.maxAttempts})`
+                  ? attemptStatus.hasCompletedWithFeedback
+                    ? "No attempts left (feedback generated)"
+                    : `No attempts left (${attemptStatus.attemptsUsed}/${attemptStatus.maxAttempts})`
                   : remainingAttemptsLabel
                     ? `Restart This Case (${remainingAttemptsLabel})`
                     : "Restart This Case"}

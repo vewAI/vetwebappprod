@@ -18,6 +18,7 @@ export type RestartCaseDialogProps = {
   onOpenChange: (open: boolean) => void;
   attemptsUsed?: number | null;
   maxAttempts?: number | null;
+  hasCompletedWithFeedback?: boolean;
   isRestarting?: boolean;
   onConfirmRestart: () => void;
 };
@@ -27,10 +28,15 @@ export function RestartCaseDialog({
   onOpenChange,
   attemptsUsed,
   maxAttempts,
+  hasCompletedWithFeedback = false,
   isRestarting = false,
   onConfirmRestart,
 }: RestartCaseDialogProps) {
-  const copy = getRestartConfirmationCopy({ attemptsUsed, maxAttempts });
+  const copy = getRestartConfirmationCopy({
+    attemptsUsed,
+    maxAttempts,
+    hasCompletedWithFeedback,
+  });
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !isRestarting && onOpenChange(nextOpen)}>

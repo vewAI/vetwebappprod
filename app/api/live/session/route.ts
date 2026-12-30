@@ -2,81 +2,12 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/app/api/_lib/auth";
 import { authorizeAttemptAccess } from "@/app/api/_lib/authorization";
 import { isAttemptCollaborator } from "@/app/api/_lib/attemptGroup";
+import { loadStudentCaseAttemptQuota } from "@/app/api/_lib/attemptQuota";
 import {
   computeAttemptLimitStatus,
-  resolveEffectiveMaxAttempts,
+  formatAttemptLimitBlockedMessage,
 } from "@/features/attempts/utils/attemptLimit";
 import type { SupabaseClient } from "@supabase/supabase-js";
-
-async function resolveSessionMaxAttempts(params: {
-  supabase: SupabaseClient;
-  adminSupabase?: SupabaseClient;
-  role?: string | null;
-  sessionId?: string | null;
-}): Promise<{ maxAttempts: number | null; scopeBySession: boolean }> {
-  let sessionAttemptLimit: number | null = null;
-  if (params.sessionId) {
-    try {
-      const client = params.adminSupabase ?? params.supabase;
-      const { data: sessionRow } = await client
-        .from("case_sessions")
-        .select("attempt_limit_per_student")
-        .eq("id", params.sessionId)
-        .maybeSingle();
-      const rawLimit = (sessionRow as { attempt_limit_per_student?: number | null } | null)
-        ?.attempt_limit_per_student;
-      if (typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit > 0) {
-        sessionAttemptLimit = rawLimit;
-      }
-    } catch {
-      // Fallback cleanly to default student cap when session table lookup is unavailable.
-    }
-  }
-  return {
-    maxAttempts: resolveEffectiveMaxAttempts({
-      role: params.role,
-      sessionAttemptLimit,
-    }),
-    scopeBySession: Boolean(params.sessionId && sessionAttemptLimit !== null),
-  };
-}
-
-async function listUserAttemptsForQuota(params: {
-  supabase: SupabaseClient;
-  userId: string;
-  caseId: string;
-  sessionId?: string | null;
-  scopeBySession: boolean;
-}): Promise<{ count: number; hasInProgress: boolean; error: string | null }> {
-  try {
-    let query = params.supabase
-      .from("attempts")
-      .select("id, completion_status")
-      .eq("case_id", params.caseId)
-      .eq("user_id", params.userId);
-    if (params.scopeBySession && params.sessionId) {
-      query = query.eq("session_id", params.sessionId);
-    }
-    const { data, error } = await query;
-    if (error) {
-      return { count: 0, hasInProgress: false, error: error.message };
-    }
-    const rows = Array.isArray(data)
-      ? (data as Array<{ id?: string; completion_status?: string | null }>)
-      : [];
-    return {
-      count: rows.length,
-      hasInProgress: rows.some((r) => r.completion_status === "in_progress"),
-      error: null,
-    };
-  } catch (err: unknown) {
-    return {
-      count: 0,
-      hasInProgress: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
 
 async function collaboratorFollowSession(
   admin: SupabaseClient | undefined,
@@ -165,22 +96,18 @@ export async function POST(req: Request) {
 
         const hasMessages = Array.isArray(storedMessages) && storedMessages.length > 0;
         const effectiveSessionId = sessionId ?? (specificAttempt.session_id as string | null) ?? null;
-        const { maxAttempts, scopeBySession } = await resolveSessionMaxAttempts({
+        const quotaInfo = await loadStudentCaseAttemptQuota({
           supabase,
           adminSupabase: auth.adminSupabase,
-          role: auth.role,
-          sessionId: effectiveSessionId,
-        });
-        const quotaRows = await listUserAttemptsForQuota({
-          supabase,
           userId: user.id,
+          role: auth.role,
           caseId,
           sessionId: effectiveSessionId,
-          scopeBySession,
         });
         const quota = computeAttemptLimitStatus({
-          attemptsUsed: Math.max(1, quotaRows.count),
-          maxAttempts,
+          attemptsUsed: Math.max(1, quotaInfo.attemptsUsed),
+          maxAttempts: quotaInfo.maxAttempts,
+          hasCompletedWithFeedback: quotaInfo.hasCompletedWithFeedback,
         });
 
         return NextResponse.json({
@@ -191,6 +118,7 @@ export async function POST(req: Request) {
           attemptsUsed: quota.attemptsUsed,
           maxAttempts: quota.maxAttempts,
           attemptsRemaining: quota.attemptsRemaining,
+          hasCompletedWithFeedback: quota.hasCompletedWithFeedback,
           messages: (storedMessages ?? []).map((message) => ({
             id: message.id,
             role: message.role,
@@ -215,30 +143,37 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "This attempt is no longer available to continue" }, { status: 404 });
     }
 
-    const { maxAttempts, scopeBySession } = await resolveSessionMaxAttempts({
+    const priorQuota = await loadStudentCaseAttemptQuota({
       supabase,
       adminSupabase: auth.adminSupabase,
-      role: auth.role,
-      sessionId,
-    });
-    const priorQuota = await listUserAttemptsForQuota({
-      supabase,
       userId: user.id,
+      role: auth.role,
       caseId,
       sessionId,
-      scopeBySession,
     });
     if (priorQuota.error) {
       return NextResponse.json({ error: priorQuota.error }, { status: 500 });
     }
-    if (maxAttempts !== null && !priorQuota.hasInProgress && priorQuota.count >= maxAttempts) {
+    const maxAttempts = priorQuota.maxAttempts;
+    if (
+      maxAttempts !== null &&
+      (priorQuota.hasCompletedWithFeedback ||
+        (!priorQuota.hasOwnedInProgress && priorQuota.attemptsUsed >= maxAttempts))
+    ) {
       return NextResponse.json(
         {
-          error: `You have reached the maximum of ${maxAttempts} ${maxAttempts === 1 ? "attempt" : "attempts"} for this case. No more attempts are possible.`,
+          error: formatAttemptLimitBlockedMessage({
+            maxAttempts,
+            hasCompletedWithFeedback: priorQuota.hasCompletedWithFeedback,
+          }),
           code: "ATTEMPT_LIMIT_REACHED",
-          attemptsUsed: priorQuota.count,
+          reason: priorQuota.hasCompletedWithFeedback
+            ? "feedback_generated"
+            : "max_attempts_reached",
+          attemptsUsed: priorQuota.attemptsUsed,
           maxAttempts,
           attemptsRemaining: 0,
+          hasCompletedWithFeedback: priorQuota.hasCompletedWithFeedback,
         },
         { status: 403 },
       );
@@ -292,12 +227,13 @@ export async function POST(req: Request) {
         .order("timestamp", { ascending: true })
         .limit(1000);
 
-      const usedAfterClaim = priorQuota.hasInProgress
-        ? Math.max(1, priorQuota.count)
-        : priorQuota.count + 1;
+      const usedAfterClaim = priorQuota.hasOwnedInProgress
+        ? Math.max(1, priorQuota.attemptsUsed)
+        : priorQuota.attemptsUsed + 1;
       const quota = computeAttemptLimitStatus({
         attemptsUsed: usedAfterClaim,
         maxAttempts,
+        hasCompletedWithFeedback: priorQuota.hasCompletedWithFeedback,
       });
 
       return NextResponse.json({
@@ -308,6 +244,7 @@ export async function POST(req: Request) {
         attemptsUsed: quota.attemptsUsed,
         maxAttempts: quota.maxAttempts,
         attemptsRemaining: quota.attemptsRemaining,
+        hasCompletedWithFeedback: quota.hasCompletedWithFeedback,
         messages: (storedMessages ?? []).map((message) => ({
           id: message.id,
           role: message.role,
@@ -345,8 +282,9 @@ export async function POST(req: Request) {
         .limit(1000);
 
       const quota = computeAttemptLimitStatus({
-        attemptsUsed: Math.max(1, priorQuota.count),
+        attemptsUsed: Math.max(1, priorQuota.attemptsUsed),
         maxAttempts,
+        hasCompletedWithFeedback: priorQuota.hasCompletedWithFeedback,
       });
 
       return NextResponse.json({
@@ -357,6 +295,7 @@ export async function POST(req: Request) {
         attemptsUsed: quota.attemptsUsed,
         maxAttempts: quota.maxAttempts,
         attemptsRemaining: quota.attemptsRemaining,
+        hasCompletedWithFeedback: quota.hasCompletedWithFeedback,
         messages: (storedMessages ?? []).map((message) => ({
           id: message.id,
           role: message.role,
@@ -397,8 +336,9 @@ export async function POST(req: Request) {
     }
 
     const quota = computeAttemptLimitStatus({
-      attemptsUsed: priorQuota.count + 1,
+      attemptsUsed: priorQuota.attemptsUsed + 1,
       maxAttempts,
+      hasCompletedWithFeedback: priorQuota.hasCompletedWithFeedback,
     });
 
     return NextResponse.json({
@@ -408,6 +348,7 @@ export async function POST(req: Request) {
       attemptsUsed: quota.attemptsUsed,
       maxAttempts: quota.maxAttempts,
       attemptsRemaining: quota.attemptsRemaining,
+      hasCompletedWithFeedback: quota.hasCompletedWithFeedback,
       messages: [],
     });
   } catch (err: unknown) {

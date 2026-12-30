@@ -34,6 +34,8 @@ type ProgressSidebarProps = {
   attemptsUsed?: number;
   /** Maximum attempts allowed (null/undefined = unlimited, e.g. educators/admins). */
   maxAttempts?: number | null;
+  /** Whether feedback has already been generated for this case. */
+  hasCompletedWithFeedback?: boolean;
   /** Live sessions: remaining seconds for the active stage (negative when in overtime). */
   stageSecondsLeft?: number;
   /** Live sessions: total configured/suggested seconds for the active stage. */
@@ -58,6 +60,7 @@ export function ProgressSidebar({
   isRestarting,
   attemptsUsed,
   maxAttempts,
+  hasCompletedWithFeedback = false,
   stageSecondsLeft,
   stageDurationSeconds,
   stageTimerMode,
@@ -92,7 +95,11 @@ export function ProgressSidebar({
     ? formatStageTimerDisplay(stageSecondsLeft, stageTimerMode)
     : null;
   const completedCount = stages.filter((s) => s.completed).length;
-  const attemptStatus = computeAttemptLimitStatus({ attemptsUsed, maxAttempts });
+  const attemptStatus = computeAttemptLimitStatus({
+    attemptsUsed,
+    maxAttempts,
+    hasCompletedWithFeedback,
+  });
   const remainingAttemptsLabel = formatRemainingAttemptsBadge(attemptStatus.attemptsRemaining);
 
   return (

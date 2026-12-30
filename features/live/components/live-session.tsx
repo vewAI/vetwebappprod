@@ -99,6 +99,7 @@ type LiveSessionProps = {
   initialTimeSpentSeconds?: number;
   attemptsUsed?: number;
   maxAttempts?: number | null;
+  hasCompletedWithFeedback?: boolean;
   onSessionEnd?: (messages?: Message[], meta?: { revealedFindings?: RevealedFinding[] }) => void;
 };
 
@@ -150,6 +151,7 @@ export function LiveSession({
   initialTimeSpentSeconds = 0,
   attemptsUsed,
   maxAttempts = null,
+  hasCompletedWithFeedback = false,
   onSessionEnd,
 }: LiveSessionProps) {
   const [isMuted, setIsMuted] = useState(false);
@@ -333,7 +335,11 @@ export function LiveSession({
   const [isRestarting, setIsRestarting] = useState(false);
   const [showRestartConfirm, setShowRestartConfirm] = useState(false);
   const [showResumeBanner, setShowResumeBanner] = useState(initialMessages.length > 0);
-  const attemptLimitStatus = computeAttemptLimitStatus({ attemptsUsed, maxAttempts });
+  const attemptLimitStatus = computeAttemptLimitStatus({
+    attemptsUsed,
+    maxAttempts,
+    hasCompletedWithFeedback,
+  });
 
   // Stage durations guide pacing. Students control when the conversation ends.
   const caseTimingSourceText = useMemo(
@@ -2832,6 +2838,7 @@ export function LiveSession({
           isRestarting={isRestarting}
           attemptsUsed={attemptsUsed}
           maxAttempts={maxAttempts}
+          hasCompletedWithFeedback={hasCompletedWithFeedback}
           stageSecondsLeft={effectiveStageSecondsLeft}
           stageDurationSeconds={effectiveStageDuration}
           stageTimerMode={stageTimerMode}
@@ -2865,6 +2872,7 @@ export function LiveSession({
               isRestarting={isRestarting}
               attemptsUsed={attemptsUsed}
               maxAttempts={maxAttempts}
+              hasCompletedWithFeedback={hasCompletedWithFeedback}
               stageSecondsLeft={effectiveStageSecondsLeft}
               stageDurationSeconds={effectiveStageDuration}
               stageTimerMode={stageTimerMode}
@@ -3175,6 +3183,7 @@ export function LiveSession({
         onOpenChange={setShowRestartConfirm}
         attemptsUsed={attemptsUsed}
         maxAttempts={maxAttempts}
+        hasCompletedWithFeedback={hasCompletedWithFeedback}
         isRestarting={isRestarting}
         onConfirmRestart={handleConfirmRestartCase}
       />

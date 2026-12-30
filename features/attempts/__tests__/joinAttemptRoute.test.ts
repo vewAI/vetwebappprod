@@ -148,4 +148,61 @@ describe("POST /api/attempts/join", () => {
     requireUserMock.mockResolvedValue({ error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) });
     expect((await join("K7P2QX")).status).toBe(401);
   });
+
+  it("blocks joining a new group attempt once the student already received feedback or used 2 attempts for the case", async () => {
+    const db = seed();
+    db.tables.attempts.push({
+      id: "prior-feedback-attempt",
+      user_id: TEAMMATE,
+      case_id: "case-1",
+      completion_status: "completed",
+      overall_feedback: "<p>Great clinical reasoning.</p>",
+    });
+    signIn(TEAMMATE, db);
+
+    const blockedFeedback = await join("K7P2QX");
+    expect(blockedFeedback.status).toBe(403);
+    expect(await blockedFeedback.json()).toMatchObject({
+      code: "ATTEMPT_LIMIT_REACHED",
+      reason: "feedback_generated",
+      attemptsRemaining: 0,
+      hasCompletedWithFeedback: true,
+    });
+    expect(db.tables.attempt_collaborators).toHaveLength(0);
+
+    // A student who already used 2 attempts (e.g. 1 solo + 1 prior group) without feedback cannot join a 3rd
+    const dbMax = seed();
+    dbMax.tables.attempts.push(
+      { id: "solo-1", user_id: TEAMMATE, case_id: "case-1", completion_status: "completed", overall_feedback: null },
+      { id: "group-1", user_id: "other-host", case_id: "case-1", completion_status: "completed", overall_feedback: null },
+    );
+    dbMax.tables.attempt_collaborators.push({ attempt_id: "group-1", user_id: TEAMMATE });
+    signIn(TEAMMATE, dbMax);
+
+    const blockedMax = await join("K7P2QX");
+    expect(blockedMax.status).toBe(403);
+    expect(await blockedMax.json()).toMatchObject({
+      code: "ATTEMPT_LIMIT_REACHED",
+      reason: "max_attempts_reached",
+      attemptsUsed: 2,
+      maxAttempts: 2,
+      attemptsRemaining: 0,
+    });
+  });
+
+  it("still allows re-joining an attempt the student is already checked into even after feedback is generated", async () => {
+    const db = seed();
+    db.tables.attempts[0].completion_status = "completed";
+    db.tables.attempts[0].overall_feedback = "<p>Feedback complete.</p>";
+    db.tables.attempt_collaborators.push({ attempt_id: "attempt-1", user_id: TEAMMATE });
+    signIn(TEAMMATE, db);
+
+    const res = await join("K7P2QX");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      attemptId: "attempt-1",
+      alreadyJoined: true,
+      status: "completed",
+    });
+  });
 });

@@ -22,6 +22,7 @@ import {
   computeAttemptLimitStatus,
   formatRemainingAttemptsBadge,
   getRestartConfirmationCopy,
+  hasGeneratedAttemptFeedback,
   resolveEffectiveMaxAttempts,
 } from "@/features/attempts/utils/attemptLimit";
 import { ProgressSidebar } from "@/features/chat/components/progress-sidebar";
@@ -38,26 +39,42 @@ function makeSessionRequest(body: Record<string, unknown>) {
   });
 }
 
-function makeMockSupabase(initialAttempts: Array<Record<string, unknown>>) {
+function makeMockSupabase(
+  initialAttempts: Array<Record<string, unknown>>,
+  initialCollaborators: Array<{ attempt_id: string; user_id: string; joined_at?: string }> = [],
+) {
   const attempts = [...initialAttempts];
+  const collaborators = [...initialCollaborators];
   let insertCounter = attempts.length;
   const insertSpy = vi.fn();
 
   const from = vi.fn((table: string) => {
-    const filters: Array<[string, unknown]> = [];
+    const filters: Array<["eq" | "in", string, unknown]> = [];
     let isInsert = false;
     let insertRow: Record<string, unknown> | null = null;
 
     const matchRows = () => {
-      if (table === "attempt_messages") return [];
-      if (table !== "attempts") return [];
-      return attempts.filter((row) => filters.every(([col, val]) => row[col] === val));
+      const source =
+        table === "attempts"
+          ? attempts
+          : table === "attempt_collaborators"
+            ? collaborators
+            : [];
+      return source.filter((row) =>
+        filters.every(([op, col, val]) =>
+          op === "eq" ? row[col] === val : (val as unknown[]).includes(row[col]),
+        ),
+      );
     };
 
     const builder: Record<string, unknown> = {
       select: () => builder,
       eq: (col: string, val: unknown) => {
-        filters.push([col, val]);
+        filters.push(["eq", col, val]);
+        return builder;
+      },
+      in: (col: string, vals: unknown[]) => {
+        filters.push(["in", col, vals]);
         return builder;
       },
       order: () => builder,
@@ -91,6 +108,7 @@ function makeMockSupabase(initialAttempts: Array<Record<string, unknown>>) {
   return {
     client: { from },
     attempts,
+    collaborators,
     insertSpy,
   };
 }
@@ -240,6 +258,108 @@ describe("attempt limit rules & server enforcement", () => {
       attemptsRemaining: null,
     });
     expect(db4.insertSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops remaining attempts to 0 once feedback is generated (even on attempt 1) and counts checked-in group attempts for teammates", async () => {
+    // Helper check: real HTML feedback counts; upstream-unavailable fallback does not
+    expect(hasGeneratedAttemptFeedback({ overall_feedback: "<p>Strong clinical reasoning.</p>" })).toBe(true);
+    expect(
+      hasGeneratedAttemptFeedback({
+        overall_feedback: "<p>Live session completed. Automated detailed feedback is currently unavailable due to an upstream error.</p>",
+      }),
+    ).toBe(false);
+    expect(hasGeneratedAttemptFeedback({ overall_feedback: null })).toBe(false);
+
+    // 1. Solo student completed Attempt 1 WITH feedback -> remaining immediately drops to 0 (blocked from Attempt 2)
+    const dbSoloFeedback = makeMockSupabase([
+      {
+        id: "a1",
+        user_id: "stu-1",
+        case_id: "case-peggy",
+        completion_status: "completed",
+        overall_feedback: "<p>Thorough history and sound diagnostic plan.</p>",
+      },
+    ]);
+    requireUserMock.mockResolvedValue({
+      role: "student",
+      user: { id: "stu-1" },
+      supabase: dbSoloFeedback.client,
+      adminSupabase: dbSoloFeedback.client,
+    });
+    const resSoloFeedback = await POST(makeSessionRequest({ caseId: "case-peggy" }));
+    expect(resSoloFeedback.status).toBe(403);
+    expect(await resSoloFeedback.json()).toMatchObject({
+      code: "ATTEMPT_LIMIT_REACHED",
+      reason: "feedback_generated",
+      attemptsUsed: 1,
+      maxAttempts: 2,
+      attemptsRemaining: 0,
+      hasCompletedWithFeedback: true,
+    });
+    expect(dbSoloFeedback.insertSpy).not.toHaveBeenCalled();
+
+    // 2. Teammate checked into Host's group Attempt 1 (completed WITHOUT feedback, e.g. restarted)
+    //    -> that group attempt counts as 1 of 2 for the teammate, so teammate's solo attempt is 2 of 2 (0 remaining)
+    const dbGroupNoFeedback = makeMockSupabase(
+      [
+        {
+          id: "group-a1",
+          user_id: "host-1",
+          case_id: "case-peggy",
+          completion_status: "completed",
+          overall_feedback: null,
+        },
+      ],
+      [{ attempt_id: "group-a1", user_id: "teammate-1" }],
+    );
+    requireUserMock.mockResolvedValue({
+      role: "student",
+      user: { id: "teammate-1" },
+      supabase: dbGroupNoFeedback.client,
+      adminSupabase: dbGroupNoFeedback.client,
+    });
+    const resGroupNoFeedback = await POST(makeSessionRequest({ caseId: "case-peggy" }));
+    expect(resGroupNoFeedback.status).toBe(200);
+    expect(await resGroupNoFeedback.json()).toMatchObject({
+      resumed: false,
+      attemptsUsed: 2,
+      maxAttempts: 2,
+      attemptsRemaining: 0,
+      hasCompletedWithFeedback: false,
+    });
+    expect(dbGroupNoFeedback.insertSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Teammate checked into Host's group Attempt 1 which completed WITH feedback
+    //    -> teammate's remaining attempts drop to 0 and starting a new attempt is blocked (403)
+    const dbGroupWithFeedback = makeMockSupabase(
+      [
+        {
+          id: "group-a1",
+          user_id: "host-1",
+          case_id: "case-peggy",
+          completion_status: "completed",
+          overall_feedback: "<p>Well-structured group discussion.</p>",
+        },
+      ],
+      [{ attempt_id: "group-a1", user_id: "teammate-1" }],
+    );
+    requireUserMock.mockResolvedValue({
+      role: "student",
+      user: { id: "teammate-1" },
+      supabase: dbGroupWithFeedback.client,
+      adminSupabase: dbGroupWithFeedback.client,
+    });
+    const resGroupWithFeedback = await POST(makeSessionRequest({ caseId: "case-peggy" }));
+    expect(resGroupWithFeedback.status).toBe(403);
+    expect(await resGroupWithFeedback.json()).toMatchObject({
+      code: "ATTEMPT_LIMIT_REACHED",
+      reason: "feedback_generated",
+      attemptsUsed: 1,
+      maxAttempts: 2,
+      attemptsRemaining: 0,
+      hasCompletedWithFeedback: true,
+    });
+    expect(dbGroupWithFeedback.insertSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -393,5 +513,26 @@ describe("Restart case UI: sidebar badge, confirmation dialog, and completion di
     expect(restartBtn2).toBeTruthy();
     expect(restartBtn2.textContent).toContain("No attempts left (2/2)");
     expect(restartBtn2.disabled).toBe(true);
+
+    // Completing Attempt 1 WITH feedback immediately drops remaining attempts to 0 on CompletionDialog
+    await act(async () => {
+      root.render(
+        <CompletionDialog
+          isOpen={true}
+          onClose={vi.fn()}
+          feedback="<p>Well done</p>"
+          isLoading={false}
+          caseId="case-peggy"
+          attemptsUsed={1}
+          maxAttempts={2}
+          hasCompletedWithFeedback={true}
+        />,
+      );
+    });
+    const restartBtnFeedback = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("No attempts left (feedback generated)"),
+    ) as HTMLButtonElement;
+    expect(restartBtnFeedback).toBeTruthy();
+    expect(restartBtnFeedback.disabled).toBe(true);
   });
 });
